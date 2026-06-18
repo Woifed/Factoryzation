@@ -44,6 +44,10 @@ public sealed class GLRenderer : IDisposable
     private uint _hudVao;
     private uint _hudVbo;
 
+    private uint _blockProgram;
+    private uint _blockVao;
+    private uint _blockVbo;
+
     private TextureAtlas? _atlas;
 
     private struct ChunkBuffer
@@ -70,6 +74,7 @@ public sealed class GLRenderer : IDisposable
         CompileHighlightShader();
         SetupHighlightVAO();
         SetupHUD();
+        SetupIsometricBlock();
 
         _atlas = new TextureAtlas();
         _atlas.Load(_gl, [
@@ -421,25 +426,131 @@ public sealed class GLRenderer : IDisposable
         _hudVbo = _gl.GenBuffer();
     }
 
+    private unsafe void SetupIsometricBlock()
+    {
+        _blockProgram = CompileProgram("Shaders/block.vert", "Shaders/block.frag");
+
+        _blockVao = _gl.GenVertexArray();
+        _gl.BindVertexArray(_blockVao);
+
+        _blockVbo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _blockVbo);
+
+        uint stride = (2 + 2 + 1) * 4;
+        _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, stride, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, stride, (void*)8);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 1, VertexAttribPointerType.Float, false, stride, (void*)16);
+        _gl.EnableVertexAttribArray(2);
+
+        _gl.BindVertexArray(0);
+    }
+
+    private static (float x, float y) IsoProject(float x, float y, float z)
+    {
+        return ((x - z) * 0.866f, y - (x + z) * 0.5f);
+    }
+
+    private unsafe void RenderIsometricBlock(float centerX, float centerY, float slotSize, BlockId blockId)
+    {
+        var data = BlockRegistry.Get(blockId);
+
+        _gl.Disable(EnableCap.CullFace);
+
+        _gl.UseProgram(_blockProgram);
+        _gl.BindVertexArray(_blockVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _blockVbo);
+
+        _atlas?.Bind(TextureUnit.Texture0);
+
+        int atlasCols = _atlas?.Columns ?? 3;
+        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
+
+        int topTex = data.TopTex;
+        int sideTex = data.SideTex;
+
+        float topUMin = (float)(topTex % atlasCols) / atlasCols;
+        float topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
+        float topVMin = (float)(topTex / atlasCols) / atlasRows;
+        float topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
+
+        float sideUMin = (float)(sideTex % atlasCols) / atlasCols;
+        float sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
+        float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
+        float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
+
+        float s = slotSize * 0.3f;
+
+        var (tx0, ty0) = IsoProject(-0.5f, 0.5f, -0.5f);
+        var (tx1, ty1) = IsoProject(0.5f, 0.5f, -0.5f);
+        var (tx2, ty2) = IsoProject(0.5f, 0.5f, 0.5f);
+        var (tx3, ty3) = IsoProject(-0.5f, 0.5f, 0.5f);
+
+        var (rx0, ry0) = IsoProject(0.5f, -0.5f, -0.5f);
+        var (rx1, ry1) = IsoProject(0.5f, 0.5f, -0.5f);
+        var (rx2, ry2) = IsoProject(0.5f, 0.5f, 0.5f);
+        var (rx3, ry3) = IsoProject(0.5f, -0.5f, 0.5f);
+
+        var (lx0, ly0) = IsoProject(-0.5f, -0.5f, 0.5f);
+        var (lx1, ly1) = IsoProject(-0.5f, 0.5f, 0.5f);
+        var (lx2, ly2) = IsoProject(0.5f, 0.5f, 0.5f);
+        var (lx3, ly3) = IsoProject(0.5f, -0.5f, 0.5f);
+
+        float[] verts = [
+            tx0 * s + centerX, ty0 * s + centerY, topUMin, topVMin, 2f,
+            tx1 * s + centerX, ty1 * s + centerY, topUMax, topVMin, 2f,
+            tx2 * s + centerX, ty2 * s + centerY, topUMax, topVMax, 2f,
+            tx0 * s + centerX, ty0 * s + centerY, topUMin, topVMin, 2f,
+            tx2 * s + centerX, ty2 * s + centerY, topUMax, topVMax, 2f,
+            tx3 * s + centerX, ty3 * s + centerY, topUMin, topVMax, 2f,
+
+            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMin, 1f,
+            rx1 * s + centerX, ry1 * s + centerY, sideUMax, sideVMin, 1f,
+            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMax, 1f,
+            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMin, 1f,
+            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMax, 1f,
+            rx3 * s + centerX, ry3 * s + centerY, sideUMin, sideVMax, 1f,
+
+            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMin, 0f,
+            lx1 * s + centerX, ly1 * s + centerY, sideUMax, sideVMin, 0f,
+            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMax, 0f,
+            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMin, 0f,
+            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMax, 0f,
+            lx3 * s + centerX, ly3 * s + centerY, sideUMin, sideVMax, 0f
+        ];
+
+        fixed (float* ptr = verts)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+        }
+
+        _gl.DrawArrays(PrimitiveType.Triangles, 0, 18);
+
+        _gl.BindVertexArray(0);
+        _gl.Enable(EnableCap.CullFace);
+    }
+
     public unsafe void RenderHotbar(BlockId[] hotbar, int selectedSlot, float miningProgress, float miningTime)
     {
         _gl.Disable(EnableCap.DepthTest);
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
 
+        float slotW = 0.08f;
+        float slotH = slotW * 16f / 9f;
+        float gap = 0.006f;
+        float totalWidth = HotbarSize * slotW + (HotbarSize - 1) * gap;
+        float startX = -totalWidth / 2f;
+        float startY = -0.55f;
+
         _gl.UseProgram(_hudProgram);
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        float slotSize = 0.06f;
-        float gap = 0.005f;
-        float totalWidth = HotbarSize * slotSize + (HotbarSize - 1) * gap;
-        float startX = -totalWidth / 2f;
-        float startY = -0.42f;
-
         for (int i = 0; i < HotbarSize; i++)
         {
-            float x = startX + i * (slotSize + gap);
+            float x = startX + i * (slotW + gap);
             float y = startY;
 
             float bgR = 0.2f, bgG = 0.2f, bgB = 0.2f, bgA = 0.7f;
@@ -450,11 +561,11 @@ public sealed class GLRenderer : IDisposable
 
             float[] bgVerts = [
                 x, y, bgR, bgG, bgB, bgA,
-                x + slotSize, y, bgR, bgG, bgB, bgA,
-                x + slotSize, y + slotSize, bgR, bgG, bgB, bgA,
+                x + slotW, y, bgR, bgG, bgB, bgA,
+                x + slotW, y + slotH, bgR, bgG, bgB, bgA,
                 x, y, bgR, bgG, bgB, bgA,
-                x + slotSize, y + slotSize, bgR, bgG, bgB, bgA,
-                x, y + slotSize, bgR, bgG, bgB, bgA
+                x + slotW, y + slotH, bgR, bgG, bgB, bgA,
+                x, y + slotH, bgR, bgG, bgB, bgA
             ];
 
             fixed (float* ptr = bgVerts)
@@ -468,31 +579,16 @@ public sealed class GLRenderer : IDisposable
             _gl.EnableVertexAttribArray(1);
 
             _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+        }
 
+        for (int i = 0; i < HotbarSize; i++)
+        {
             if (hotbar[i] != BlockId.Air)
             {
-                var data = BlockRegistry.Get(hotbar[i]);
-                float cR = data.Color.X, cG = data.Color.Y, cB = data.Color.Z;
-                float pad = slotSize * 0.2f;
-                float ix = x + pad;
-                float iy = y + pad;
-                float is_ = slotSize - pad * 2;
-
-                float[] iconVerts = [
-                    ix, iy, cR, cG, cB, 1f,
-                    ix + is_, iy, cR, cG, cB, 1f,
-                    ix + is_, iy + is_, cR, cG, cB, 1f,
-                    ix, iy, cR, cG, cB, 1f,
-                    ix + is_, iy + is_, cR, cG, cB, 1f,
-                    ix, iy + is_, cR, cG, cB, 1f
-                ];
-
-                fixed (float* ptr = iconVerts)
-                {
-                    _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(iconVerts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
-                }
-
-                _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+                float x = startX + i * (slotW + gap);
+                float blockCenterX = x + slotW * 0.5f;
+                float blockCenterY = startY + slotH * 0.5f;
+                RenderIsometricBlock(blockCenterX, blockCenterY, slotW, hotbar[i]);
             }
         }
 
@@ -501,8 +597,12 @@ public sealed class GLRenderer : IDisposable
             float barWidth = 0.12f;
             float barHeight = 0.008f;
             float barX = -barWidth / 2f;
-            float barY = startY + slotSize + 0.02f;
+            float barY = startY + slotH + 0.02f;
             float fill = MathF.Min(miningProgress / miningTime, 1f);
+
+            _gl.UseProgram(_hudProgram);
+            _gl.BindVertexArray(_hudVao);
+            _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
             float[] bgBar = [
                 barX, barY, 0.1f, 0.1f, 0.1f, 0.8f,
@@ -569,6 +669,10 @@ public sealed class GLRenderer : IDisposable
         _gl.DeleteVertexArray(_hudVao);
         _gl.DeleteBuffer(_hudVbo);
         _gl.DeleteProgram(_hudProgram);
+
+        _gl.DeleteVertexArray(_blockVao);
+        _gl.DeleteBuffer(_blockVbo);
+        _gl.DeleteProgram(_blockProgram);
 
         _atlas?.Dispose();
     }
