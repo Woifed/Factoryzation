@@ -1,0 +1,55 @@
+using System.Numerics;
+
+namespace Factoryzation.Core.World;
+
+public struct Vertex
+{
+    public Vector3 Position;
+    public Vector3 Normal;
+    public Vector3 Color;
+    public float AO;
+    public Vector2 UV;
+
+    public const uint Stride = 48;
+
+    public Vertex(Vector3 pos, Vector3 normal, Vector3 color, float ao, Vector2 uv)
+    {
+        Position = pos;
+        Normal = normal;
+        Color = color;
+        AO = ao;
+        UV = uv;
+    }
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            int hash = 17;
+            hash = hash * 31 + Position.GetHashCode();
+            hash = hash * 31 + Normal.GetHashCode();
+            hash = hash * 31 + Color.GetHashCode();
+            hash = hash * 31 + AO.GetHashCode();
+            hash = hash * 31 + UV.GetHashCode();
+            return hash;
+        }
+    }
+
+    public override bool Equals(object? obj)
+        => obj is Vertex other &&
+           Position == other.Position &&
+           Normal == other.Normal &&
+           Color == other.Color &&
+           System.MathF.Abs(AO - other.AO) < 0.0001f &&
+           UV == other.UV;
+}
+
+public struct ChunkMeshData
+{
+    public Vertex[] Vertices;
+    public uint[] Indices;
+    public int VertexCount;
+    public int IndexCount;
+
+    public bool IsValid => VertexCount > 0;
+}
