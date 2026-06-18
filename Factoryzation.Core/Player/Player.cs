@@ -268,44 +268,60 @@ public class Player
 
     private void ResolveCollisions(VoxelWorld world, float dt)
     {
-        Position += Velocity * dt;
         IsGrounded = false;
 
-        for (int i = 0; i < 3; i++)
+        Vector3 displacement = Velocity * dt;
+
+        float maxStep = Width * 0.9f;
+        float maxDisp = MathF.Max(MathF.Abs(displacement.X), MathF.Max(MathF.Abs(displacement.Y), MathF.Abs(displacement.Z)));
+        int steps = (int)MathF.Ceiling(maxDisp / maxStep);
+        if (steps < 1) steps = 1;
+
+        Vector3 stepDisp = displacement / steps;
+
+        for (int s = 0; s < steps; s++)
         {
-            AABB box = BoundingBox;
+            Position.X += stepDisp.X;
+            ResolveAxisCollisions(world, 0);
 
-            int minX = (int)MathF.Floor(box.Min.X) - 1;
-            int minY = (int)MathF.Floor(box.Min.Y) - 1;
-            int minZ = (int)MathF.Floor(box.Min.Z) - 1;
-            int maxX = (int)MathF.Floor(box.Max.X) + 1;
-            int maxY = (int)MathF.Floor(box.Max.Y) + 1;
-            int maxZ = (int)MathF.Floor(box.Max.Z) + 1;
+            Position.Y += stepDisp.Y;
+            ResolveAxisCollisions(world, 1);
 
-            for (int x = minX; x <= maxX; x++)
-            for (int y = minY; y <= maxY; y++)
-            for (int z = minZ; z <= maxZ; z++)
+            Position.Z += stepDisp.Z;
+            ResolveAxisCollisions(world, 2);
+        }
+    }
+
+    private void ResolveAxisCollisions(VoxelWorld world, int axis)
+    {
+        AABB box = BoundingBox;
+
+        int minX = (int)MathF.Floor(box.Min.X);
+        int minY = (int)MathF.Floor(box.Min.Y);
+        int minZ = (int)MathF.Floor(box.Min.Z);
+        int maxX = (int)MathF.Floor(box.Max.X);
+        int maxY = (int)MathF.Floor(box.Max.Y);
+        int maxZ = (int)MathF.Floor(box.Max.Z);
+
+        for (int x = minX; x <= maxX; x++)
+        for (int y = minY; y <= maxY; y++)
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            if (!BlockRegistry.IsSolid(world.GetBlock(x, y, z))) continue;
+
+            AABB blockBox = new(new Vector3(x, y, z), new Vector3(x + 1, y + 1, z + 1));
+            if (!BoundingBox.Intersects(blockBox)) continue;
+
+            switch (axis)
             {
-                BlockId block = world.GetBlock(x, y, z);
-                if (!BlockRegistry.IsSolid(block)) continue;
-
-                AABB blockBox = new(new Vector3(x, y, z), new Vector3(x + 1, y + 1, z + 1));
-                if (!BoundingBox.Intersects(blockBox)) continue;
-
-                float overlapX = MathF.Min(BoundingBox.Max.X - blockBox.Min.X, blockBox.Max.X - BoundingBox.Min.X);
-                float overlapY = MathF.Min(BoundingBox.Max.Y - blockBox.Min.Y, blockBox.Max.Y - BoundingBox.Min.Y);
-                float overlapZ = MathF.Min(BoundingBox.Max.Z - blockBox.Min.Z, blockBox.Max.Z - BoundingBox.Min.Z);
-
-                if (overlapX <= overlapY && overlapX <= overlapZ)
-                {
-                    if (Position.X < x + 0.5f)
+                case 0:
+                    if (Velocity.X > 0)
                         Position.X = blockBox.Min.X - Width * 0.5f - 0.001f;
                     else
                         Position.X = blockBox.Max.X + Width * 0.5f + 0.001f;
                     Velocity.X = 0;
-                }
-                else if (overlapY <= overlapX && overlapY <= overlapZ)
-                {
+                    break;
+                case 1:
                     if (Velocity.Y <= 0)
                     {
                         Position.Y = blockBox.Max.Y + 0.001f;
@@ -316,15 +332,14 @@ public class Player
                         Position.Y = blockBox.Min.Y - Height - 0.001f;
                     }
                     Velocity.Y = 0;
-                }
-                else
-                {
-                    if (Position.Z < z + 0.5f)
+                    break;
+                case 2:
+                    if (Velocity.Z > 0)
                         Position.Z = blockBox.Min.Z - Width * 0.5f - 0.001f;
                     else
                         Position.Z = blockBox.Max.Z + Width * 0.5f + 0.001f;
                     Velocity.Z = 0;
-                }
+                    break;
             }
         }
     }

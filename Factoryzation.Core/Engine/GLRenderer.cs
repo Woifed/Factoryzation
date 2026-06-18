@@ -57,7 +57,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.CullFace);
         _gl.CullFace(TriangleFace.Back);
         _gl.FrontFace(FrontFaceDirection.Ccw);
-        _gl.ClearColor(0.52f, 0.73f, 0.92f, 1.0f);
+        _gl.ClearColor(0.74f, 0.86f, 0.96f, 1.0f);
 
         CompileShaders();
         SetupVAO();

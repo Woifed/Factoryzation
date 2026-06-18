@@ -33,7 +33,12 @@ public class VoxelWorld
         => _chunks.TryGetValue(coord, out var chunk) ? chunk : null;
 
     public Chunk GetOrCreateChunk(Vector3Int coord)
-        => _chunks.GetOrAdd(coord, c => _generator.GenerateChunk(c));
+        => _chunks.GetOrAdd(coord, c =>
+        {
+            var chunk = _generator.GenerateChunk(c);
+            EnqueueMesh(chunk);
+            return chunk;
+        });
 
     public BlockId GetBlock(int wx, int wy, int wz)
     {

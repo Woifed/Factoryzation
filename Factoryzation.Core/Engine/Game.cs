@@ -36,6 +36,8 @@ public class Game
     private Vector3Int? _miningTarget;
     private float _miningProgress;
     private bool _lastLeftButton;
+    private float _holdBreakTimer;
+    private const float HoldBreakInterval = 0.5f;
 
     private const int WindowWidth = 1280;
     private const int WindowHeight = 720;
@@ -78,6 +80,7 @@ public class Game
 
             _world = new VoxelWorld(seed: 42);
             _world.RenderDistance = 4;
+            _world.UpdateChunksAroundPlayer(Vector3.Zero);
 
             var spawnPos = FindSpawnPosition();
             _player = new Player.Player(spawnPos);
@@ -122,9 +125,15 @@ public class Game
 
     private Vector3 FindSpawnPosition()
     {
+        int spawnCX = (int)MathF.Floor(0f / Chunk.Size);
+        int spawnCZ = (int)MathF.Floor(0f / Chunk.Size);
+
         for (int y = 128; y >= 0; y--)
         {
-            var block = _world!.GetBlock(0, y, 0);
+            int spawnCY = (int)MathF.Floor((float)y / Chunk.Size);
+            _world!.GetOrCreateChunk(new Vector3Int(spawnCX, spawnCY, spawnCZ));
+
+            var block = _world.GetBlock(0, y, 0);
             if (block != BlockId.Air && block != BlockId.Water)
                 return new Vector3(0.5f, y + 2f, 0.5f);
         }
@@ -171,7 +180,7 @@ public class Game
             _player.Update(deltaTime, _world, jumpPressed, sprintHeld, crouchHeld, flyHeld, dashPressed, moveInput, _yaw, _pitch);
 
             _world.UpdateChunksAroundPlayer(_player.Position);
-            ProcessMining();
+            ProcessMining(deltaTime);
             UpdateTargetedBlock();
         }
         catch (Exception ex)
@@ -180,7 +189,7 @@ public class Game
         }
     }
 
-    private void ProcessMining()
+    private void ProcessMining(float deltaTime)
     {
         if (_mouse == null || !_mouseCaptured || _player == null || _world == null) return;
 
@@ -188,43 +197,31 @@ public class Game
         bool leftClicked = leftDown && !_lastLeftButton;
         _lastLeftButton = leftDown;
 
-        if (leftDown)
+        if (leftClicked)
         {
             var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
             {
-                bool targetChanged = !_miningTarget.HasValue || _miningTarget.Value != hitBlock;
-
-                if (targetChanged)
-                {
-                    _miningTarget = hitBlock;
-                    _miningProgress = 0f;
-                }
-
-                float miningTime = BlockRegistry.GetMiningTime(_world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z));
-                if (miningTime <= 0f) miningTime = 0.1f;
-
-                float speedMultiplier = _player.ToolSpeedMultiplier;
-                float effectiveTime = miningTime / speedMultiplier;
-
-                _miningProgress += (1f / 60f);
-
-                if (_miningProgress >= effectiveTime)
+                _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+            }
+            _holdBreakTimer = 0f;
+        }
+        else if (leftDown)
+        {
+            _holdBreakTimer += deltaTime;
+            if (_holdBreakTimer >= HoldBreakInterval)
+            {
+                _holdBreakTimer -= HoldBreakInterval;
+                var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
+                if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
                 {
                     _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
-                    _miningProgress = 0f;
                 }
-            }
-            else
-            {
-                _miningTarget = null;
-                _miningProgress = 0f;
             }
         }
         else
         {
-            _miningTarget = null;
-            _miningProgress = 0f;
+            _holdBreakTimer = 0f;
         }
 
         if (_mouse.IsButtonPressed(MouseButton.Right))
