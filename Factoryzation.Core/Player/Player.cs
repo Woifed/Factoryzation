@@ -60,14 +60,13 @@ public class Player
     private Vector3 _wallNormal;
     private int _wallRunSide;
 
-    private Vector3 _lastGroundPosition;
     private float _timeSinceGrounded;
 
     public Player(Vector3 spawnPosition)
     {
         Position = spawnPosition;
         Camera = new Camera(spawnPosition + Vector3.UnitY * EyeHeight);
-        _lastGroundPosition = spawnPosition;
+
     }
 
     public float Height => IsCrouching ? CrouchHeight : DefaultHeight;
@@ -94,7 +93,6 @@ public class Player
         if (IsGrounded)
         {
             _jumpCount = 0;
-            _lastGroundPosition = Position;
             _timeSinceGrounded = 0;
         }
 

@@ -60,21 +60,21 @@ public static class BlockRegistry
     {
         //                                                id                          name              solid  trans  mine   color                         top side bot
         Register(new BlockData(BlockId.Air,            "Air",            false, true,  0f,    Vector3.Zero));
-        Register(new BlockData(BlockId.Stone,          "Stone",          true,  false, 3.0f,  new Vector3(0.5f, 0.5f, 0.5f),            0, 0, 0));
-        Register(new BlockData(BlockId.Dirt,           "Dirt",           true,  false, 0.75f, new Vector3(0.55f, 0.35f, 0.15f),         1, 1, 1));
-        Register(new BlockData(BlockId.Grass,          "Grass",          true,  false, 0.9f,  new Vector3(0.3f, 0.65f, 0.2f),           1, 1, 1));
-        Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  new Vector3(0.45f, 0.3f, 0.15f),          2, 2, 2));
-        Register(new BlockData(BlockId.Leaves,         "Leaves",         true,  false, 0.3f,  new Vector3(0.1f, 0.5f, 0.1f),            1, 1, 1));
-        Register(new BlockData(BlockId.Sand,           "Sand",           true,  false, 0.5f,  new Vector3(0.85f, 0.8f, 0.55f),          1, 1, 1));
-        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),            1, 1, 1));
-        Register(new BlockData(BlockId.IronOre,        "Iron Ore",       true,  false, 4.0f,  new Vector3(0.6f, 0.5f, 0.4f),            0, 0, 0));
-        Register(new BlockData(BlockId.CoalOre,        "Coal Ore",       true,  false, 3.5f,  new Vector3(0.2f, 0.2f, 0.2f),            0, 0, 0));
-        Register(new BlockData(BlockId.CopperOre,      "Copper Ore",     true,  false, 3.8f,  new Vector3(0.75f, 0.45f, 0.2f),          0, 0, 0));
-        Register(new BlockData(BlockId.FactoryBlock,   "Factory Block",  true,  false, 5.0f,  new Vector3(0.6f, 0.6f, 0.65f),           0, 0, 0));
-        Register(new BlockData(BlockId.ConveyorBelt,   "Conveyor Belt",  true,  false, 2.5f,  new Vector3(0.4f, 0.4f, 0.1f),            1, 1, 1));
-        Register(new BlockData(BlockId.Assembler,      "Assembler",      true,  false, 8.0f,  new Vector3(0.5f, 0.5f, 0.7f),            0, 0, 0));
-        Register(new BlockData(BlockId.Bed,            "Bed",            true,  false, 1.0f,  new Vector3(0.7f, 0.15f, 0.15f),          1, 1, 1));
-        Register(new BlockData(BlockId.Glass,          "Glass",          true,  true,  0.5f,  new Vector3(0.8f, 0.9f, 1.0f),            0, 0, 0));
+        Register(new BlockData(BlockId.Stone,          "Stone",          true,  false, 3.0f,  Vector3.One,                         0, 0, 0));
+        Register(new BlockData(BlockId.Dirt,           "Dirt",           true,  false, 0.75f, Vector3.One,                         1, 1, 1));
+        Register(new BlockData(BlockId.Grass,          "Grass",          true,  false, 0.9f,  Vector3.One,                         3, 4, 1));
+        Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  Vector3.One,                         6, 2, 6));
+        Register(new BlockData(BlockId.Leaves,         "Leaves",         true,  true,  0.3f,  Vector3.One,                         5, 5, 5));
+        Register(new BlockData(BlockId.Sand,           "Sand",           true,  false, 0.5f,  Vector3.One,                         7, 7, 7));
+        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),       1, 1, 1));
+        Register(new BlockData(BlockId.IronOre,        "Iron Ore",       true,  false, 4.0f,  new Vector3(0.6f, 0.5f, 0.4f),       0, 0, 0));
+        Register(new BlockData(BlockId.CoalOre,        "Coal Ore",       true,  false, 3.5f,  new Vector3(0.2f, 0.2f, 0.2f),       0, 0, 0));
+        Register(new BlockData(BlockId.CopperOre,      "Copper Ore",     true,  false, 3.8f,  new Vector3(0.75f, 0.45f, 0.2f),     0, 0, 0));
+        Register(new BlockData(BlockId.FactoryBlock,   "Factory Block",  true,  false, 5.0f,  new Vector3(0.6f, 0.6f, 0.65f),      0, 0, 0));
+        Register(new BlockData(BlockId.ConveyorBelt,   "Conveyor Belt",  true,  false, 2.5f,  new Vector3(0.4f, 0.4f, 0.1f),       1, 1, 1));
+        Register(new BlockData(BlockId.Assembler,      "Assembler",      true,  false, 8.0f,  new Vector3(0.5f, 0.5f, 0.7f),       0, 0, 0));
+        Register(new BlockData(BlockId.Bed,            "Bed",            true,  false, 1.0f,  new Vector3(0.7f, 0.15f, 0.15f),     1, 1, 1));
+        Register(new BlockData(BlockId.Glass,          "Glass",          true,  true,  0.5f,  Vector3.One,                         0, 0, 0));
 
         _blockArray = new BlockData[_blocks.Count + 1];
         foreach (var kvp in _blocks)

@@ -21,12 +21,67 @@ public class VoxelWorld
     private readonly object _meshLock = new();
     private readonly Dictionary<Vector3Int, ChunkMeshData> _chunkMeshes = new();
 
+    private readonly Thread _meshThread;
+    private readonly ManualResetEventSlim _meshSignal = new(true);
+    private volatile bool _running = true;
+
     public int RenderDistance { get; set; } = 4;
     public int LoadedChunkCount => _chunks.Count;
 
     public VoxelWorld(int seed = 42)
     {
         _generator = new WorldGenerator(seed);
+
+        _meshThread = new Thread(MeshWorkerLoop)
+        {
+            IsBackground = true,
+            Name = "ChunkMeshWorker"
+        };
+        _meshThread.Start();
+    }
+
+    private void MeshWorkerLoop()
+    {
+        while (_running)
+        {
+            _meshSignal.Wait();
+            if (!_running) break;
+
+            bool didWork = false;
+            while (_chunksToMesh.TryDequeue(out var chunk))
+            {
+                lock (_meshQueueSet)
+                {
+                    _meshQueueSet.Remove(chunk.ChunkCoord);
+                }
+
+                if (!chunk.IsDirty) continue;
+
+                if (chunk.IsEmpty)
+                {
+                    lock (_meshLock)
+                    {
+                        _chunkMeshes.Remove(chunk.ChunkCoord);
+                    }
+                    chunk.IsDirty = false;
+                }
+                else
+                {
+                    var mesh = GenerateChunkMesh(chunk);
+                    lock (_meshLock)
+                    {
+                        _chunkMeshes[chunk.ChunkCoord] = mesh;
+                    }
+                    chunk.IsDirty = false;
+                }
+                didWork = true;
+            }
+
+            if (!didWork)
+            {
+                _meshSignal.Reset();
+            }
+        }
     }
 
     public Chunk? GetChunk(Vector3Int coord)
@@ -104,6 +159,7 @@ public class VoxelWorld
             if (_meshQueueSet.Add(chunk.ChunkCoord))
                 _chunksToMesh.Enqueue(chunk);
         }
+        _meshSignal.Set();
     }
 
     public void UpdateChunksAroundPlayer(Vector3 playerPos)
@@ -124,8 +180,43 @@ public class VoxelWorld
         }
 
         ProcessGenerationQueue(4);
-        ProcessMeshQueue(2);
+        UnloadDistantChunks(playerChunk);
     }
+
+    private void UnloadDistantChunks(Vector3Int playerChunk)
+    {
+        int unloadDistance = RenderDistance + 2;
+        int unloadDistSq = unloadDistance * unloadDistance;
+
+        var keysToRemove = new List<Vector3Int>();
+        foreach (var key in _chunks.Keys)
+        {
+            int dx = key.X - playerChunk.X;
+            int dz = key.Z - playerChunk.Z;
+            if (dx * dx + dz * dz > unloadDistSq)
+            {
+                keysToRemove.Add(key);
+            }
+        }
+
+        foreach (var key in keysToRemove)
+        {
+            if (_chunks.TryRemove(key, out _))
+            {
+                lock (_meshLock)
+                {
+                    _chunkMeshes.Remove(key);
+                }
+                lock (_meshQueueSet)
+                {
+                    _meshQueueSet.Remove(key);
+                }
+                OnChunkUnloaded?.Invoke(key);
+            }
+        }
+    }
+
+    public event Action<Vector3Int>? OnChunkUnloaded;
 
     private void ProcessGenerationQueue(int maxCount)
     {
@@ -139,39 +230,6 @@ public class VoxelWorld
                 EnqueueMesh(chunk);
                 count++;
             }
-        }
-    }
-
-    private void ProcessMeshQueue(int maxCount)
-    {
-        int count = 0;
-        while (count < maxCount && _chunksToMesh.TryDequeue(out var chunk))
-        {
-            lock (_meshQueueSet)
-            {
-                _meshQueueSet.Remove(chunk.ChunkCoord);
-            }
-
-            if (!chunk.IsDirty) continue;
-
-            if (chunk.IsEmpty)
-            {
-                lock (_meshLock)
-                {
-                    _chunkMeshes.Remove(chunk.ChunkCoord);
-                }
-                chunk.IsDirty = false;
-            }
-            else
-            {
-                var mesh = GenerateChunkMesh(chunk);
-                lock (_meshLock)
-                {
-                    _chunkMeshes[chunk.ChunkCoord] = mesh;
-                }
-                chunk.IsDirty = false;
-            }
-            count++;
         }
     }
 
@@ -194,6 +252,14 @@ public class VoxelWorld
         {
             return new Dictionary<Vector3Int, ChunkMeshData>(_chunkMeshes);
         }
+    }
+
+    public void Dispose()
+    {
+        _running = false;
+        _meshSignal.Set();
+        _meshThread.Join(TimeSpan.FromSeconds(2));
+        _meshSignal.Dispose();
     }
 
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out Vector3Int hitBlock, out Vector3Int hitNormal)

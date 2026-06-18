@@ -91,7 +91,14 @@ public sealed class TextureAtlas : IDisposable
         path = Path.Combine(projectDir, texturePath);
         if (File.Exists(path)) return path;
 
-        throw new FileNotFoundException($"Texture not found: {texturePath}");
+        Console.Error.WriteLine($"[TextureAtlas] Warning: Texture not found: {texturePath}, using fallback");
+        path = Path.Combine(AppContext.BaseDirectory, "Textures/stone.png");
+        if (File.Exists(path)) return path;
+
+        path = Path.Combine(projectDir, "Textures/stone.png");
+        if (File.Exists(path)) return path;
+
+        throw new FileNotFoundException($"Texture not found and no fallback available: {texturePath}");
     }
 
     public void Bind(TextureUnit unit = TextureUnit.Texture0)

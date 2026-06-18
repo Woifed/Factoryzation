@@ -36,5 +36,13 @@ void main() {
 
     color = mix(color, uFogColor.rgb, fogFactor);
     color = pow(color, vec3(1.0 / 2.2));
-    outColor = vec4(color, texColor.a);
+
+    float alpha = texColor.a;
+    if (fragColor.b > 0.8 && fragColor.r < 0.3 && fragColor.g < 0.5) {
+        alpha = 0.7;
+    }
+
+    if (alpha < 0.02) discard;
+
+    outColor = vec4(color, alpha);
 }

@@ -33,11 +33,15 @@ public class Game
 
     private Vector3Int? _targetedBlock;
 
+    private bool _lastLeftButton;
+    private bool _lastRightButton;
+
     private Vector3Int? _miningTarget;
     private float _miningProgress;
-    private bool _lastLeftButton;
-    private float _holdBreakTimer;
-    private const float HoldBreakInterval = 0.5f;
+
+    private const int HotbarSize = 9;
+    private BlockId[] _hotbar = new BlockId[HotbarSize];
+    private int _selectedSlot;
 
     private const int WindowWidth = 1280;
     private const int WindowHeight = 720;
@@ -80,12 +84,25 @@ public class Game
 
             _world = new VoxelWorld(seed: 42);
             _world.RenderDistance = 4;
+            _world.OnChunkUnloaded += coord => _renderer?.DestroyChunkBuffer(coord);
             _world.UpdateChunksAroundPlayer(Vector3.Zero);
 
             var spawnPos = FindSpawnPosition();
             _player = new Player.Player(spawnPos);
             _yaw = -90f;
             _pitch = 0f;
+
+            _hotbar[0] = BlockId.Stone;
+            _hotbar[1] = BlockId.Dirt;
+            _hotbar[2] = BlockId.Grass;
+            _hotbar[3] = BlockId.Wood;
+            _hotbar[4] = BlockId.Leaves;
+            _hotbar[5] = BlockId.Sand;
+            _hotbar[6] = BlockId.Glass;
+            _hotbar[7] = BlockId.FactoryBlock;
+            _hotbar[8] = BlockId.ConveyorBelt;
+            _selectedSlot = 0;
+
             Console.WriteLine($"[Game] Player at {_player.Position}");
 
             _inputContext = _window.CreateInput();
@@ -110,6 +127,31 @@ public class Game
                         if (_mouse != null)
                             _mouse.Cursor.CursorMode = _mouseCaptured ? CursorMode.Disabled : CursorMode.Normal;
                     }
+
+                    int slot = key switch
+                    {
+                        Key.Number1 => 0,
+                        Key.Number2 => 1,
+                        Key.Number3 => 2,
+                        Key.Number4 => 3,
+                        Key.Number5 => 4,
+                        Key.Number6 => 5,
+                        Key.Number7 => 6,
+                        Key.Number8 => 7,
+                        Key.Number9 => 8,
+                        _ => -1
+                    };
+                    if (slot >= 0) _selectedSlot = slot;
+                };
+            }
+
+            if (_mouse != null)
+            {
+                _mouse.Scroll += (_, scroll) =>
+                {
+                    int delta = scroll.Y > 0 ? 1 : scroll.Y < 0 ? -1 : 0;
+                    if (delta != 0)
+                        _selectedSlot = ((_selectedSlot - delta) % HotbarSize + HotbarSize) % HotbarSize;
                 };
             }
 
@@ -153,8 +195,8 @@ public class Game
                 var currentPos = _mouse.Position;
                 float deltaX = currentPos.X - _lastMousePos.X;
                 float deltaY = currentPos.Y - _lastMousePos.Y;
-                _yaw += deltaX * 0.08f;
-                _pitch -= deltaY * 0.08f;
+                _yaw += deltaX * _player.Camera.Sensitivity;
+                _pitch -= deltaY * _player.Camera.Sensitivity;
                 _pitch = MathHelper.Clamp(_pitch, -89f, 89f);
                 _lastMousePos = currentPos;
             }
@@ -197,34 +239,46 @@ public class Game
         bool leftClicked = leftDown && !_lastLeftButton;
         _lastLeftButton = leftDown;
 
-        if (leftClicked)
+        bool rightDown = _mouse.IsButtonPressed(MouseButton.Right);
+        bool rightClicked = rightDown && !_lastRightButton;
+        _lastRightButton = rightDown;
+
+        if (leftDown)
         {
             var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
             {
-                _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
-            }
-            _holdBreakTimer = 0f;
-        }
-        else if (leftDown)
-        {
-            _holdBreakTimer += deltaTime;
-            if (_holdBreakTimer >= HoldBreakInterval)
-            {
-                _holdBreakTimer -= HoldBreakInterval;
-                var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
-                if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
+                if (!_miningTarget.HasValue || _miningTarget.Value != hitBlock)
+                {
+                    _miningTarget = hitBlock;
+                    _miningProgress = 0f;
+                }
+
+                float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _player.ToolSpeedMultiplier);
+                if (miningTime <= 0f) miningTime = 0.1f;
+
+                _miningProgress += deltaTime;
+
+                if (_miningProgress >= miningTime)
                 {
                     _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+                    _miningTarget = null;
+                    _miningProgress = 0f;
                 }
+            }
+            else
+            {
+                _miningTarget = null;
+                _miningProgress = 0f;
             }
         }
         else
         {
-            _holdBreakTimer = 0f;
+            _miningTarget = null;
+            _miningProgress = 0f;
         }
 
-        if (_mouse.IsButtonPressed(MouseButton.Right))
+        if (rightClicked)
         {
             var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal))
@@ -237,7 +291,7 @@ public class Game
                 var blockBox = new AABB(new Vector3(px, py, pz), new Vector3(px + 1, py + 1, pz + 1));
 
                 if (!playerBox.Intersects(blockBox))
-                    _world.SetBlock(px, py, pz, BlockId.Stone);
+                    _world.SetBlock(px, py, pz, _hotbar[_selectedSlot]);
             }
         }
     }
@@ -290,6 +344,15 @@ public class Game
             }
 
             _renderer.RenderCrosshair();
+
+            float miningTime = 0f;
+            float miningProgress = 0f;
+            if (_miningTarget.HasValue && _world != null)
+            {
+                miningTime = _world.GetBlockMiningTime(_miningTarget.Value.X, _miningTarget.Value.Y, _miningTarget.Value.Z, _player.ToolSpeedMultiplier);
+                miningProgress = _miningProgress;
+            }
+            _renderer.RenderHotbar(_hotbar, _selectedSlot, miningProgress, miningTime);
         }
         catch (Exception ex)
         {
@@ -299,6 +362,7 @@ public class Game
 
     private void OnClose()
     {
+        _world?.Dispose();
         _renderer?.Dispose();
         _inputContext?.Dispose();
     }

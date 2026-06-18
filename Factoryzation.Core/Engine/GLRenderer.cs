@@ -40,6 +40,10 @@ public sealed class GLRenderer : IDisposable
     private int _highlightProjLoc;
     private int _highlightBlockPosLoc;
 
+    private uint _hudProgram;
+    private uint _hudVao;
+    private uint _hudVbo;
+
     private TextureAtlas? _atlas;
 
     private struct ChunkBuffer
@@ -65,9 +69,19 @@ public sealed class GLRenderer : IDisposable
         SetupCrosshairVAO();
         CompileHighlightShader();
         SetupHighlightVAO();
+        SetupHUD();
 
         _atlas = new TextureAtlas();
-        _atlas.Load(_gl, ["Textures/stone.png", "Textures/dirt.png", "Textures/wood.png"], 3);
+        _atlas.Load(_gl, [
+            "Textures/stone.png",
+            "Textures/dirt.png",
+            "Textures/wood.png",
+            "Textures/grassblocktop.png",
+            "Textures/grassblockside.png",
+            "Textures/leaves.png",
+            "Textures/logtop.png",
+            "Textures/sand.png"
+        ], 3);
     }
 
     private void CompileShaders()
@@ -326,6 +340,9 @@ public sealed class GLRenderer : IDisposable
 
         _atlas?.Bind(TextureUnit.Texture0);
 
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
         _gl.BindVertexArray(_vao);
 
         foreach (var (_, buf) in _chunkBuffers)
@@ -339,6 +356,7 @@ public sealed class GLRenderer : IDisposable
         }
 
         _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
     }
 
     public unsafe void RenderCrosshair()
@@ -396,6 +414,136 @@ public sealed class GLRenderer : IDisposable
         _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
     }
 
+    private void SetupHUD()
+    {
+        _hudProgram = CompileProgram("Shaders/hud.vert", "Shaders/hud.frag");
+        _hudVao = _gl.GenVertexArray();
+        _hudVbo = _gl.GenBuffer();
+    }
+
+    public unsafe void RenderHotbar(BlockId[] hotbar, int selectedSlot, float miningProgress, float miningTime)
+    {
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
+        float slotSize = 0.06f;
+        float gap = 0.005f;
+        float totalWidth = HotbarSize * slotSize + (HotbarSize - 1) * gap;
+        float startX = -totalWidth / 2f;
+        float startY = -0.42f;
+
+        for (int i = 0; i < HotbarSize; i++)
+        {
+            float x = startX + i * (slotSize + gap);
+            float y = startY;
+
+            float bgR = 0.2f, bgG = 0.2f, bgB = 0.2f, bgA = 0.7f;
+            if (i == selectedSlot)
+            {
+                bgR = 0.9f; bgG = 0.9f; bgB = 0.9f; bgA = 0.9f;
+            }
+
+            float[] bgVerts = [
+                x, y, bgR, bgG, bgB, bgA,
+                x + slotSize, y, bgR, bgG, bgB, bgA,
+                x + slotSize, y + slotSize, bgR, bgG, bgB, bgA,
+                x, y, bgR, bgG, bgB, bgA,
+                x + slotSize, y + slotSize, bgR, bgG, bgB, bgA,
+                x, y + slotSize, bgR, bgG, bgB, bgA
+            ];
+
+            fixed (float* ptr = bgVerts)
+            {
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(bgVerts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+            }
+
+            _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 24, (void*)0);
+            _gl.EnableVertexAttribArray(0);
+            _gl.VertexAttribPointer(1, 4, VertexAttribPointerType.Float, false, 24, (void*)8);
+            _gl.EnableVertexAttribArray(1);
+
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+
+            if (hotbar[i] != BlockId.Air)
+            {
+                var data = BlockRegistry.Get(hotbar[i]);
+                float cR = data.Color.X, cG = data.Color.Y, cB = data.Color.Z;
+                float pad = slotSize * 0.2f;
+                float ix = x + pad;
+                float iy = y + pad;
+                float is_ = slotSize - pad * 2;
+
+                float[] iconVerts = [
+                    ix, iy, cR, cG, cB, 1f,
+                    ix + is_, iy, cR, cG, cB, 1f,
+                    ix + is_, iy + is_, cR, cG, cB, 1f,
+                    ix, iy, cR, cG, cB, 1f,
+                    ix + is_, iy + is_, cR, cG, cB, 1f,
+                    ix, iy + is_, cR, cG, cB, 1f
+                ];
+
+                fixed (float* ptr = iconVerts)
+                {
+                    _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(iconVerts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+                }
+
+                _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+            }
+        }
+
+        if (miningTime > 0f && miningProgress > 0f)
+        {
+            float barWidth = 0.12f;
+            float barHeight = 0.008f;
+            float barX = -barWidth / 2f;
+            float barY = startY + slotSize + 0.02f;
+            float fill = MathF.Min(miningProgress / miningTime, 1f);
+
+            float[] bgBar = [
+                barX, barY, 0.1f, 0.1f, 0.1f, 0.8f,
+                barX + barWidth, barY, 0.1f, 0.1f, 0.1f, 0.8f,
+                barX + barWidth, barY + barHeight, 0.1f, 0.1f, 0.1f, 0.8f,
+                barX, barY, 0.1f, 0.1f, 0.1f, 0.8f,
+                barX + barWidth, barY + barHeight, 0.1f, 0.1f, 0.1f, 0.8f,
+                barX, barY + barHeight, 0.1f, 0.1f, 0.1f, 0.8f
+            ];
+
+            fixed (float* ptr = bgBar)
+            {
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(bgBar.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+            }
+
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+
+            float[] fillBar = [
+                barX, barY, 0.9f, 0.3f, 0.1f, 1f,
+                barX + barWidth * fill, barY, 0.9f, 0.3f, 0.1f, 1f,
+                barX + barWidth * fill, barY + barHeight, 0.9f, 0.3f, 0.1f, 1f,
+                barX, barY, 0.9f, 0.3f, 0.1f, 1f,
+                barX + barWidth * fill, barY + barHeight, 0.9f, 0.3f, 0.1f, 1f,
+                barX, barY + barHeight, 0.9f, 0.3f, 0.1f, 1f
+            ];
+
+            fixed (float* ptr = fillBar)
+            {
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(fillBar.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+            }
+
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+        }
+
+        _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.DepthTest);
+    }
+
+    private const int HotbarSize = 9;
+
     public void Dispose()
     {
         foreach (var (_, buf) in _chunkBuffers)
@@ -417,6 +565,10 @@ public sealed class GLRenderer : IDisposable
         _gl.DeleteVertexArray(_highlightVao);
         _gl.DeleteBuffer(_highlightVbo);
         _gl.DeleteProgram(_highlightProgram);
+
+        _gl.DeleteVertexArray(_hudVao);
+        _gl.DeleteBuffer(_hudVbo);
+        _gl.DeleteProgram(_hudProgram);
 
         _atlas?.Dispose();
     }
