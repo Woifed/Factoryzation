@@ -21,7 +21,20 @@ public enum BlockId : ushort
     ConveyorBelt = 12,
     Assembler = 13,
     Bed = 14,
-    Glass = 15
+    Glass = 15,
+    Branch = 16,
+    DynamicLeaves = 17,
+    Sapling = 18,
+    RootyDirt = 19,
+    Trunk16 = 20,
+    Trunk14 = 21,
+    Trunk12 = 22,
+    Trunk10 = 23,
+    Trunk8 = 24,
+    Trunk4 = 25,
+    Branch8 = 26,
+    Branch6 = 27,
+    Branch4 = 28
 }
 
 public struct BlockData
@@ -30,24 +43,30 @@ public struct BlockData
     public string Name;
     public bool IsSolid;
     public bool IsTransparent;
+    public bool IsBreakable;
     public float MiningTime;
     public Vector3 Color;
     public int TopTex;
     public int SideTex;
     public int BottomTex;
+    public float Size;
+    public bool ScaleWidthOnly;
 
     public BlockData(BlockId id, string name, bool solid, bool transparent, float miningTime, Vector3 color,
-        int topTex = 0, int sideTex = 0, int bottomTex = 0)
+        int topTex = 0, int sideTex = 0, int bottomTex = 0, bool breakable = true, float size = 1.0f, bool scaleWidthOnly = false)
     {
         Id = id;
         Name = name;
         IsSolid = solid;
         IsTransparent = transparent;
+        IsBreakable = breakable;
         MiningTime = miningTime;
         Color = color;
         TopTex = topTex;
         SideTex = sideTex;
         BottomTex = bottomTex;
+        Size = size;
+        ScaleWidthOnly = scaleWidthOnly;
     }
 }
 
@@ -63,10 +82,10 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Stone,          "Stone",          true,  false, 3.0f,  Vector3.One,                         0, 0, 0));
         Register(new BlockData(BlockId.Dirt,           "Dirt",           true,  false, 0.75f, Vector3.One,                         1, 1, 1));
         Register(new BlockData(BlockId.Grass,          "Grass",          true,  false, 0.9f,  Vector3.One,                         3, 4, 1));
-        Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  Vector3.One,                         6, 2, 6));
+        Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  Vector3.One,                         2, 2, 2));
         Register(new BlockData(BlockId.Leaves,         "Leaves",         true,  true,  0.3f,  Vector3.One,                         5, 5, 5));
         Register(new BlockData(BlockId.Sand,           "Sand",           true,  false, 0.5f,  Vector3.One,                         7, 7, 7));
-        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),       1, 1, 1));
+        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),       8, 8, 8, false));
         Register(new BlockData(BlockId.IronOre,        "Iron Ore",       true,  false, 4.0f,  new Vector3(0.6f, 0.5f, 0.4f),       0, 0, 0));
         Register(new BlockData(BlockId.CoalOre,        "Coal Ore",       true,  false, 3.5f,  new Vector3(0.2f, 0.2f, 0.2f),       0, 0, 0));
         Register(new BlockData(BlockId.CopperOre,      "Copper Ore",     true,  false, 3.8f,  new Vector3(0.75f, 0.45f, 0.2f),     0, 0, 0));
@@ -75,6 +94,19 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Assembler,      "Assembler",      true,  false, 8.0f,  new Vector3(0.5f, 0.5f, 0.7f),       0, 0, 0));
         Register(new BlockData(BlockId.Bed,            "Bed",            true,  false, 1.0f,  new Vector3(0.7f, 0.15f, 0.15f),     1, 1, 1));
         Register(new BlockData(BlockId.Glass,          "Glass",          true,  true,  0.5f,  Vector3.One,                         0, 0, 0));
+        Register(new BlockData(BlockId.Branch,         "Branch",         true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.5f, true));
+        Register(new BlockData(BlockId.Branch8,        "Branch 8px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.4f, true));
+        Register(new BlockData(BlockId.Branch6,        "Branch 6px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.3f, true));
+        Register(new BlockData(BlockId.Branch4,        "Branch 4px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.2f, true));
+        Register(new BlockData(BlockId.DynamicLeaves,  "Dynamic Leaves", true,  true,  0.3f,  Vector3.One,                         5, 5, 5, true, 1.0f));
+        Register(new BlockData(BlockId.Sapling,        "Sapling",        false, true,  0.1f,  new Vector3(0.4f, 0.6f, 0.2f),      5, 5, 5, false, 0.15f));
+        Register(new BlockData(BlockId.RootyDirt,      "Rooty Dirt",     true,  false, 0.75f, new Vector3(0.6f, 0.45f, 0.3f),     1, 1, 1, true, 0.9f));
+        Register(new BlockData(BlockId.Trunk16,        "Trunk 16px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 1.0f, true));
+        Register(new BlockData(BlockId.Trunk14,        "Trunk 14px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.875f, true));
+        Register(new BlockData(BlockId.Trunk12,        "Trunk 12px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.75f, true));
+        Register(new BlockData(BlockId.Trunk10,        "Trunk 10px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.625f, true));
+        Register(new BlockData(BlockId.Trunk8,         "Trunk 8px",     true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.5f, true));
+        Register(new BlockData(BlockId.Trunk4,         "Trunk 4px",     true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.25f, true));
 
         _blockArray = new BlockData[_blocks.Count + 1];
         foreach (var kvp in _blocks)
@@ -96,8 +128,11 @@ public static class BlockRegistry
 
     public static bool IsSolid(BlockId id) => Get(id).IsSolid;
     public static bool IsTransparent(BlockId id) => Get(id).IsTransparent;
+    public static bool IsBreakable(BlockId id) => Get(id).IsBreakable;
     public static float GetMiningTime(BlockId id) => Get(id).MiningTime;
     public static Vector3 GetColor(BlockId id) => Get(id).Color;
+    public static float GetSize(BlockId id) => Get(id).Size;
+    public static bool GetScaleWidthOnly(BlockId id) => Get(id).ScaleWidthOnly;
 
     public static int GetTextureIndex(BlockId id, int face)
     {

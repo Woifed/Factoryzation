@@ -45,6 +45,7 @@ public class Game
     private int _frameCount;
     private double _fpsTimer;
     private int _currentFps;
+    private float _totalTime;
 
     private const int HotbarSize = 9;
     private BlockId[] _hotbar = new BlockId[HotbarSize];
@@ -115,8 +116,8 @@ public class Game
             _hotbar[4] = BlockId.Leaves;
             _hotbar[5] = BlockId.Sand;
             _hotbar[6] = BlockId.Glass;
-            _hotbar[7] = BlockId.FactoryBlock;
-            _hotbar[8] = BlockId.ConveyorBelt;
+            _hotbar[7] = BlockId.Sapling;
+            _hotbar[8] = BlockId.Branch;
             _selectedSlot = 0;
 
             Console.WriteLine($"[Game] Player at {_ecs.GetPlayerPosition()}");
@@ -213,6 +214,7 @@ public class Game
         try
         {
             float deltaTime = MathF.Min((float)dt, 0.1f);
+            _totalTime += deltaTime;
 
             _frameCount++;
             _fpsTimer += dt;
@@ -268,6 +270,7 @@ public class Game
             _ecs.UpdateSystems(deltaTime, _world);
 
             _world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition());
+            _world.UpdateTreeGrowth(deltaTime);
             ProcessMining(deltaTime);
             UpdateTargetedBlock();
         }
@@ -298,6 +301,13 @@ public class Game
             var ray = new Ray(eye.Value, forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
             {
+                if (!BlockRegistry.IsBreakable(_world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z)))
+                {
+                    _miningTarget = null;
+                    _miningProgress = 0f;
+                    return;
+                }
+
                 if (!_miningTarget.HasValue || _miningTarget.Value != hitBlock)
                 {
                     _miningTarget = hitBlock;
@@ -396,7 +406,8 @@ public class Game
                 matrices.Projection,
                 new Vector3(0.5f, 1.0f, 0.3f),
                 new Vector3(0.52f, 0.73f, 0.92f),
-                200f);
+                200f,
+                _totalTime);
 
             if (_targetedBlock.HasValue)
             {
@@ -416,6 +427,17 @@ public class Game
                 miningProgress = _miningProgress;
             }
             _renderer.RenderHotbar(_hotbar, _selectedSlot, miningProgress, miningTime);
+
+            var eye = _ecs.GetPlayerEyePosition();
+            int eyeBX = (int)MathF.Floor(eye.Value.X);
+            int eyeBY = (int)MathF.Floor(eye.Value.Y);
+            int eyeBZ = (int)MathF.Floor(eye.Value.Z);
+            if (_world.GetBlock(eyeBX, eyeBY, eyeBZ) == BlockId.Water)
+            {
+                float depth = 32f - eye.Value.Y;
+                float waterAlpha = MathF.Min(MathF.Max(depth * 0.06f, 0.0f), 0.65f);
+                _renderer.RenderWaterOverlay(waterAlpha);
+            }
 
             if (_showFps)
             {

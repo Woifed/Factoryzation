@@ -17,8 +17,11 @@ public class VoxelWorld
     private readonly ConcurrentQueue<Chunk> _chunksToMesh = new();
     private readonly HashSet<Vector3Int> _meshQueueSet = new();
     private readonly HashSet<Vector3Int> _genQueueSet = new();
+    private readonly HashSet<(int X, int Y, int Z)> _exposedLogTops = new();
+    private readonly object _exposedLogTopsLock = new();
 
     private readonly WorldGenerator _generator;
+    private readonly TreeGrowthManager _treeGrowth;
     private readonly object _meshLock = new();
     private readonly Dictionary<Vector3Int, ChunkMeshData> _chunkMeshes = new();
 
@@ -46,6 +49,7 @@ public class VoxelWorld
     public VoxelWorld(int seed = 42)
     {
         _generator = new WorldGenerator(seed);
+        _treeGrowth = new TreeGrowthManager(seed);
 
         _meshThread = new Thread(MeshWorkerLoop)
         {
@@ -132,6 +136,7 @@ public class VoxelWorld
                 {
                     var chunk = _generator.GenerateChunk(coord);
                     _chunks[coord] = chunk;
+                    ScanChunkForSaplings(chunk, coord);
                     EnqueueMesh(chunk);
                     didWork = true;
                 }
@@ -192,6 +197,9 @@ public class VoxelWorld
 
         chunk.SetVoxel(lx, ly, lz, block);
 
+        if (block == BlockId.Sapling)
+            _treeGrowth.AddSapling(wx, wy, wz);
+
         EnqueueMesh(chunk);
 
         if (lx == 0) MarkDirty(new Vector3Int(cx - 1, cy, cz));
@@ -200,7 +208,35 @@ public class VoxelWorld
         if (ly == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy + 1, cz));
         if (lz == 0) MarkDirty(new Vector3Int(cx, cy, cz - 1));
         if (lz == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy, cz + 1));
+
+        UpdateExposedLogTops(wx, wy, wz, block);
     }
+
+    private void UpdateExposedLogTops(int wx, int wy, int wz, BlockId newBlock)
+    {
+        BlockId below = GetBlock(wx, wy - 1, wz);
+        BlockId above = GetBlock(wx, wy + 1, wz);
+
+        lock (_exposedLogTopsLock)
+        {
+            if (newBlock == BlockId.Air && IsWoodTypeStatic(below))
+                _exposedLogTops.Add((wx, wy - 1, wz));
+            else
+                _exposedLogTops.Remove((wx, wy - 1, wz));
+
+            if (IsWoodTypeStatic(newBlock) && above == BlockId.Air)
+                _exposedLogTops.Add((wx, wy, wz));
+            else
+                _exposedLogTops.Remove((wx, wy, wz));
+        }
+    }
+
+    private static bool IsWoodTypeStatic(BlockId id)
+        => id == BlockId.Wood || id == BlockId.Branch || id == BlockId.Branch8 ||
+           id == BlockId.Branch6 || id == BlockId.Branch4 ||
+           id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
+           id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
+           id == BlockId.Trunk8 || id == BlockId.Trunk4;
 
     public float GetBlockMiningTime(int wx, int wy, int wz, float toolSpeedMultiplier = 1.0f)
     {
@@ -299,15 +335,12 @@ public class VoxelWorld
 
     private ChunkMeshData GenerateChunkMesh(Chunk chunk)
     {
-        var coord = chunk.ChunkCoord;
-        Chunk? xp = GetChunk(coord + Vector3Int.UnitX);
-        Chunk? xn = GetChunk(coord - Vector3Int.UnitX);
-        Chunk? yp = GetChunk(coord + Vector3Int.UnitY);
-        Chunk? yn = GetChunk(coord - Vector3Int.UnitY);
-        Chunk? zp = GetChunk(coord + Vector3Int.UnitZ);
-        Chunk? zn = GetChunk(coord - Vector3Int.UnitZ);
-
-        return ChunkMesher.GenerateMesh(chunk, xp, xn, yp, yn, zp, zn);
+        HashSet<(int X, int Y, int Z)> snapshot;
+        lock (_exposedLogTopsLock)
+        {
+            snapshot = new HashSet<(int, int, int)>(_exposedLogTops);
+        }
+        return ChunkMesher.GenerateMesh(chunk, GetBlock, snapshot);
     }
 
     public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> result)
@@ -334,6 +367,42 @@ public class VoxelWorld
         _genThread.Join(TimeSpan.FromSeconds(2));
         _meshSignal.Dispose();
         _genSignal.Dispose();
+    }
+
+    private void ScanChunkForSaplings(Chunk chunk, Vector3Int coord)
+    {
+        int originX = coord.X * ChunkSize;
+        int originY = coord.Y * ChunkSize;
+        int originZ = coord.Z * ChunkSize;
+
+        for (int z = 0; z < ChunkSize; z++)
+        for (int y = 0; y < ChunkSize; y++)
+        for (int x = 0; x < ChunkSize; x++)
+        {
+            if (chunk.GetVoxel(x, y, z) == BlockId.Sapling)
+            {
+                _treeGrowth.AddSapling(originX + x, originY + y, originZ + z);
+            }
+        }
+    }
+
+    public void UpdateTreeGrowth(float deltaTime)
+    {
+        if (!_treeGrowth.HasPendingGrowth) return;
+
+        bool changed = _treeGrowth.Update(deltaTime, GetBlock, SetBlock);
+
+        if (changed)
+        {
+            foreach (var coord in _treeGrowth.GetDirtyChunks())
+            {
+                if (_chunks.TryGetValue(coord, out var chunk))
+                {
+                    chunk.IsDirty = true;
+                    EnqueueMesh(chunk);
+                }
+            }
+        }
     }
 
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out Vector3Int hitBlock, out Vector3Int hitNormal)
@@ -367,7 +436,7 @@ public class VoxelWorld
 
         while (distance < maxDistance)
         {
-            if (GetBlock(x, y, z) != BlockId.Air)
+            if (GetBlock(x, y, z) != BlockId.Air && GetBlock(x, y, z) != BlockId.Water)
             {
                 hitBlock = new Vector3Int(x, y, z);
                 return true;

@@ -97,16 +97,56 @@ public static class ChunkMesher
     private static bool IsTransparent(BlockId id)
         => id == BlockId.Air || BlockRegistry.IsTransparent(id);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBranch(BlockId id)
+        => id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsTrunkOrBranch(BlockId id)
+        => IsBranch(id) || id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
+           id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
+           id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
+
+    private const int LogTopTexIndex = 6;
+
+    private static (float sizeA, float sizeB, float sizeC) GetBranchScaling(
+        BlockId block, float blockSize,
+        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        bool hasX = IsTrunkOrBranch(getWorldBlock(wx - 1, wy, wz)) || IsTrunkOrBranch(getWorldBlock(wx + 1, wy, wz));
+        bool hasY = IsTrunkOrBranch(getWorldBlock(wx, wy - 1, wz)) || IsTrunkOrBranch(getWorldBlock(wx, wy + 1, wz));
+        bool hasZ = IsTrunkOrBranch(getWorldBlock(wx, wy, wz - 1)) || IsTrunkOrBranch(getWorldBlock(wx, wy, wz + 1));
+
+        float sizeX, sizeY, sizeZ;
+
+        if (hasX && hasZ && !hasY)
+        {
+            sizeX = blockSize;
+            sizeY = blockSize;
+            sizeZ = blockSize;
+        }
+        else
+        {
+            sizeX = hasX ? 1.0f : blockSize;
+            sizeY = hasY ? 1.0f : blockSize;
+            sizeZ = hasZ ? 1.0f : blockSize;
+        }
+
+        return (sizeX, sizeY, sizeZ);
+    }
+
     public static ChunkMeshData GenerateMesh(
         Chunk chunk,
-        Chunk? neighborXP, Chunk? neighborXN,
-        Chunk? neighborYP, Chunk? neighborYN,
-        Chunk? neighborZP, Chunk? neighborZN)
+        Func<int, int, int, BlockId> getWorldBlock,
+        HashSet<(int X, int Y, int Z)> exposedLogTops)
     {
         var verts = new List<Vertex>(4096);
         var inds = new List<uint>(8192);
 
         Vector3 worldOrigin = chunk.WorldOrigin;
+        int originX = (int)worldOrigin.X;
+        int originY = (int)worldOrigin.Y;
+        int originZ = (int)worldOrigin.Z;
 
         for (int z = 0; z < Chunk.Size; z++)
         for (int y = 0; y < Chunk.Size; y++)
@@ -116,17 +156,57 @@ public static class ChunkMesher
             if (block == BlockId.Air) continue;
 
             Vector3 color = BlockRegistry.GetColor(block);
+            float blockSize = BlockRegistry.GetSize(block);
+            bool widthOnly = BlockRegistry.GetScaleWidthOnly(block);
+
+            float sizeX, sizeY, sizeZ;
+            float offsetX, offsetY, offsetZ;
+
+            if (IsBranch(block))
+            {
+                var (sA, sB, sC) = GetBranchScaling(block, blockSize, getWorldBlock, originX + x, originY + y, originZ + z);
+                sizeX = sA;
+                sizeY = sB;
+                sizeZ = sC;
+                offsetX = (1.0f - sizeX) * 0.5f;
+                offsetY = (1.0f - sizeY) * 0.5f;
+                offsetZ = (1.0f - sizeZ) * 0.5f;
+            }
+            else
+            {
+                float sizeXZ = blockSize;
+                float sizeYval = widthOnly ? 1.0f : blockSize;
+                sizeX = sizeXZ;
+                sizeY = sizeYval;
+                sizeZ = sizeXZ;
+                offsetX = (1.0f - sizeXZ) * 0.5f;
+                offsetY = (1.0f - sizeYval) * 0.5f;
+                offsetZ = offsetX;
+            }
 
             for (int face = 0; face < 6; face++)
             {
                 var (nx, ny, nz) = NeighborOffsets[face];
-                int wx = x + nx;
-                int wy = y + ny;
-                int wz = z + nz;
+                int wx = originX + x + nx;
+                int wy = originY + y + ny;
+                int wz = originZ + z + nz;
 
-                BlockId neighbor = GetNeighborBlock(chunk, neighborXP, neighborXN, neighborYP, neighborYN, neighborZP, neighborZN, wx, wy, wz);
+                BlockId neighbor = getWorldBlock(wx, wy, wz);
 
-                if (!IsTransparent(neighbor)) continue;
+                if (block == BlockId.Water && neighbor == BlockId.Water) continue;
+
+                float neighborSize = BlockRegistry.GetSize(neighbor);
+
+                float currentAxisSize = face switch
+                {
+                    0 or 1 => sizeX,
+                    2 or 3 => sizeY,
+                    4 or 5 => sizeZ,
+                    _ => sizeX
+                };
+
+                if (!IsTransparent(neighbor) && neighborSize >= currentAxisSize)
+                    continue;
 
                 uint baseIndex = (uint)verts.Count;
 
@@ -134,6 +214,8 @@ public static class ChunkMesher
                 Vector3 normal = FaceNormals[face];
 
                 int texIdx = BlockRegistry.GetTextureIndex(block, face);
+                if (face == 2 && exposedLogTops.Contains((originX + x, originY + y, originZ + z)))
+                    texIdx = LogTopTexIndex;
                 int texCol = texIdx % AtlasColumns;
                 int texRow = texIdx / AtlasColumns;
                 float uMin = (float)texCol / AtlasColumns;
@@ -144,11 +226,24 @@ public static class ChunkMesher
 
                 for (int v = 0; v < 4; v++)
                 {
-                    float ao = ComputeVertexAO(chunk, neighborXP, neighborXN, neighborYP, neighborYN, neighborZP, neighborZN, x, y, z, face, v);
-                    float uvU = uMin + faceUV[v].u * (uMax - uMin);
-                    float uvV = vMin + faceUV[v].v * (vMax - vMin);
+                    float ao;
+                    if (block == BlockId.Water)
+                        ao = ComputeWaterDepth(getWorldBlock, originX + x, originY + y, originZ + z);
+                    else
+                        ao = ComputeVertexAO(getWorldBlock, originX + x, originY + y, originZ + z, face, v);
+                    float uvCropX = (1.0f - sizeX) * 0.5f;
+                    float uvCropY = (1.0f - sizeY) * 0.5f;
+                    float uvCropZ = (1.0f - sizeZ) * 0.5f;
+                    float uvU = uMin + (uvCropX + faceUV[v].u * sizeX) * (uMax - uMin);
+                    float uvV = vMin + (uvCropY + faceUV[v].v * sizeY) * (vMax - vMin);
+
+                    Vector3 scaledVert = new Vector3(
+                        offsetX + faceVerts[v].X * sizeX,
+                        offsetY + faceVerts[v].Y * sizeY,
+                        offsetZ + faceVerts[v].Z * sizeZ);
+
                     verts.Add(new Vertex(
-                        worldOrigin + new Vector3(x + faceVerts[v].X, y + faceVerts[v].Y, z + faceVerts[v].Z),
+                        worldOrigin + new Vector3(x, y, z) + scaledVert,
                         normal, color, ao, new Vector2(uvU, uvV)));
                 }
 
@@ -172,16 +267,16 @@ public static class ChunkMesher
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float ComputeVertexAO(
-        Chunk chunk, Chunk? xp, Chunk? xn, Chunk? yp, Chunk? yn, Chunk? zp, Chunk? zn,
-        int x, int y, int z, int face, int vertex)
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, int face, int vertex)
     {
         var (dx1, dy1, dz1) = AOOffsets[face, vertex, 0];
         var (dx2, dy2, dz2) = AOOffsets[face, vertex, 1];
         var (dx3, dy3, dz3) = AOOffsets[face, vertex, 2];
 
-        bool side1 = IsBlockSolid(chunk, xp, xn, yp, yn, zp, zn, x + dx1, y + dy1, z + dz1);
-        bool side2 = IsBlockSolid(chunk, xp, xn, yp, yn, zp, zn, x + dx2, y + dy2, z + dz2);
-        bool corner = IsBlockSolid(chunk, xp, xn, yp, yn, zp, zn, x + dx3, y + dy3, z + dz3);
+        bool side1 = IsBlockSolid(getWorldBlock, wx + dx1, wy + dy1, wz + dz1);
+        bool side2 = IsBlockSolid(getWorldBlock, wx + dx2, wy + dy2, wz + dz2);
+        bool corner = IsBlockSolid(getWorldBlock, wx + dx3, wy + dy3, wz + dz3);
 
         if (side1 && side2) return 0.6f;
 
@@ -197,33 +292,26 @@ public static class ChunkMesher
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsBlockSolid(
-        Chunk chunk, Chunk? xp, Chunk? xn, Chunk? yp, Chunk? yn, Chunk? zp, Chunk? zn,
+        Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz)
     {
-        BlockId id = GetNeighborBlock(chunk, xp, xn, yp, yn, zp, zn, wx, wy, wz);
+        BlockId id = getWorldBlock(wx, wy, wz);
         return id != BlockId.Air && BlockRegistry.IsSolid(id);
     }
 
-    private static BlockId GetNeighborBlock(
-        Chunk chunk,
-        Chunk? xp, Chunk? xn,
-        Chunk? yp, Chunk? yn,
-        Chunk? zp, Chunk? zn,
+    private static float ComputeWaterDepth(
+        Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz)
     {
-        if ((uint)wx < Chunk.Size && (uint)wy < Chunk.Size && (uint)wz < Chunk.Size)
-            return chunk.GetVoxel(wx, wy, wz);
-
-        int lx = wx, ly = wy, lz = wz;
-        Chunk? target = null;
-
-        if (wx >= Chunk.Size) { lx = 0; target = xp; }
-        else if (wx < 0) { lx = Chunk.Size - 1; target = xn; }
-        else if (wy >= Chunk.Size) { ly = 0; target = yp; }
-        else if (wy < 0) { ly = Chunk.Size - 1; target = yn; }
-        else if (wz >= Chunk.Size) { lz = 0; target = zp; }
-        else if (wz < 0) { lz = Chunk.Size - 1; target = zn; }
-
-        return target?.GetVoxel(lx, ly, lz) ?? BlockId.Air;
+        int depth = 0;
+        for (int y = wy; y < wy + 8; y++)
+        {
+            if (getWorldBlock(wx, y, wz) == BlockId.Water)
+                depth++;
+            else
+                break;
+        }
+        float t = depth / 8f;
+        return t < 0f ? 0f : (t > 1f ? 1f : t);
     }
 }

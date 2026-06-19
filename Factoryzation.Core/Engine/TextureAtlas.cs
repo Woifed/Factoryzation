@@ -16,29 +16,39 @@ public sealed class TextureAtlas : IDisposable
     public int TileSize => _tileSize;
     public int Columns => _columns;
 
-    public unsafe void Load(GL gl, string[] texturePaths, int columns)
+    public unsafe void Load(GL gl, string[] texturePaths, int columns, (byte[] data, int size)[]? generatedTextures = null)
     {
         _gl = gl;
         _columns = columns;
 
-        ImageResult[] images = new ImageResult[texturePaths.Length];
+        int fileCount = texturePaths.Length;
+        int genCount = generatedTextures?.Length ?? 0;
+        int totalCount = fileCount + genCount;
+
+        ImageResult[] images = new ImageResult[fileCount];
         int maxSize = 0;
 
-        for (int i = 0; i < texturePaths.Length; i++)
+        for (int i = 0; i < fileCount; i++)
         {
             string path = FindTexturePath(texturePaths[i]);
             images[i] = ImageResult.FromMemory(File.ReadAllBytes(path), ColorComponents.RedGreenBlueAlpha);
             maxSize = System.Math.Max(maxSize, System.Math.Max(images[i].Width, images[i].Height));
         }
 
+        if (generatedTextures != null)
+        {
+            for (int i = 0; i < genCount; i++)
+                maxSize = System.Math.Max(maxSize, generatedTextures[i].size);
+        }
+
         _tileSize = maxSize;
-        int rows = (texturePaths.Length + columns - 1) / columns;
+        int rows = (totalCount + columns - 1) / columns;
         int atlasWidth = columns * _tileSize;
         int atlasHeight = rows * _tileSize;
 
         byte[] atlasData = new byte[atlasWidth * atlasHeight * 4];
 
-        for (int i = 0; i < images.Length; i++)
+        for (int i = 0; i < fileCount; i++)
         {
             ImageResult image = images[i];
             int col = i % columns;
@@ -60,6 +70,36 @@ public sealed class TextureAtlas : IDisposable
                     atlasData[dstIdx + 1] = image.Data[srcIdx + 1];
                     atlasData[dstIdx + 2] = image.Data[srcIdx + 2];
                     atlasData[dstIdx + 3] = image.Data[srcIdx + 3];
+                }
+            }
+        }
+
+        if (generatedTextures != null)
+        {
+            for (int i = 0; i < genCount; i++)
+            {
+                var gen = generatedTextures[i];
+                int idx = fileCount + i;
+                int col = idx % columns;
+                int row = idx / columns;
+
+                int copyW = System.Math.Min(gen.size, _tileSize);
+                int copyH = System.Math.Min(gen.size, _tileSize);
+
+                for (int y = 0; y < copyH; y++)
+                {
+                    for (int x = 0; x < copyW; x++)
+                    {
+                        int srcIdx = (y * gen.size + x) * 4;
+                        int dstX = col * _tileSize + x;
+                        int dstY = row * _tileSize + y;
+                        int dstIdx = (dstY * atlasWidth + dstX) * 4;
+
+                        atlasData[dstIdx + 0] = gen.data[srcIdx + 0];
+                        atlasData[dstIdx + 1] = gen.data[srcIdx + 1];
+                        atlasData[dstIdx + 2] = gen.data[srcIdx + 2];
+                        atlasData[dstIdx + 3] = gen.data[srcIdx + 3];
+                    }
                 }
             }
         }

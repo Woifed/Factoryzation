@@ -29,6 +29,8 @@ public sealed class GLRenderer : IDisposable
     private int _fogColorLoc;
     private int _fogDistLoc;
     private int _atlasLoc;
+    private int _isOpaqueLoc;
+    private int _timeLoc;
 
     private uint _crosshairProgram;
     private uint _crosshairVao;
@@ -73,6 +75,9 @@ public sealed class GLRenderer : IDisposable
         SetupIsometricBlock();
 
         _atlas = new TextureAtlas();
+
+        byte[] waterData = WaterTexture.Generate(16);
+
         _atlas.Load(_gl, [
             "Textures/stone.png",
             "Textures/dirt.png",
@@ -82,7 +87,9 @@ public sealed class GLRenderer : IDisposable
             "Textures/leaves.png",
             "Textures/logtop.png",
             "Textures/sand.png"
-        ], 3);
+        ], 3, [
+            (waterData, 16)
+        ]);
     }
 
     private void CompileShaders()
@@ -119,6 +126,8 @@ public sealed class GLRenderer : IDisposable
         _fogColorLoc = _gl.GetUniformLocation(_shaderProgram, "uFogColor");
         _fogDistLoc = _gl.GetUniformLocation(_shaderProgram, "uFogDistance");
         _atlasLoc = _gl.GetUniformLocation(_shaderProgram, "uAtlas");
+        _isOpaqueLoc = _gl.GetUniformLocation(_shaderProgram, "uIsOpaque");
+        _timeLoc = _gl.GetUniformLocation(_shaderProgram, "uTime");
     }
 
     private static string LoadShaderSource(string path)
@@ -314,7 +323,7 @@ public sealed class GLRenderer : IDisposable
         }
     }
 
-    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance)
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time)
     {
         _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
@@ -328,14 +337,34 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform3(_fogColorLoc, fogColor);
         _gl.Uniform1(_fogDistLoc, fogDistance);
         _gl.Uniform1(_atlasLoc, 0);
+        _gl.Uniform1(_timeLoc, time);
 
         _atlas?.Bind(TextureUnit.Texture0);
 
-        _gl.Enable(EnableCap.Blend);
-        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
-
         _gl.BindVertexArray(_vao);
 
+        // Pass 1: opaque — alpha=1.0, depth write ON
+        _gl.Uniform1(_isOpaqueLoc, 1);
+        _gl.Disable(EnableCap.Blend);
+        _gl.DepthMask(true);
+        DrawAllChunks();
+
+        // Pass 2: transparent — alpha from texture, depth write OFF, blend ON
+        _gl.Uniform1(_isOpaqueLoc, 0);
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        _gl.DepthMask(false);
+        _gl.DepthFunc(DepthFunction.Lequal);
+        DrawAllChunks();
+
+        _gl.BindVertexArray(0);
+        _gl.DepthMask(true);
+        _gl.DepthFunc(DepthFunction.Less);
+        _gl.Disable(EnableCap.Blend);
+    }
+
+    private unsafe void DrawAllChunks()
+    {
         uint stride = World.Vertex.Stride;
         foreach (var (coord, buf) in _chunkBuffers)
         {
@@ -357,9 +386,6 @@ public sealed class GLRenderer : IDisposable
 
             _gl.DrawElements(PrimitiveType.Triangles, (uint)buf.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
         }
-
-        _gl.BindVertexArray(0);
-        _gl.Disable(EnableCap.Blend);
     }
 
     public unsafe void RenderCrosshair()
@@ -631,6 +657,25 @@ public sealed class GLRenderer : IDisposable
     }
 
     private const int HotbarSize = 9;
+
+    public unsafe void RenderWaterOverlay(float alpha)
+    {
+        if (alpha <= 0f) return;
+
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
+        DrawQuad(-1f, -1f, 2f, 2f, 0.02f, 0.08f, 0.22f, alpha);
+
+        _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.DepthTest);
+    }
 
     public void Dispose()
     {

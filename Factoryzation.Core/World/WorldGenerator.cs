@@ -124,39 +124,11 @@ public class WorldGenerator
             if (surfaceHeight < chunkCoord.Y * Chunk.Size) continue;
 
             int localY = surfaceHeight - chunkCoord.Y * Chunk.Size;
-            if (localY < 1 || localY >= Chunk.Size - 6) continue;
+            if (localY < 1 || localY >= Chunk.Size - 7) continue;
 
             if (chunk.GetVoxel(tx, localY, tz) != BlockId.Grass) continue;
 
-            int trunkHeight = treeRng.Next(4, 7);
-
-            for (int h = 1; h <= trunkHeight; h++)
-            {
-                if (localY + h < Chunk.Size)
-                    chunk.SetVoxel(tx, localY + h, tz, BlockId.Wood);
-            }
-
-            int leafStart = trunkHeight - 2;
-            for (int ly = leafStart; ly <= trunkHeight + 1; ly++)
-            {
-                int radius = ly == trunkHeight + 1 ? 1 : 2;
-                for (int lx = -radius; lx <= radius; lx++)
-                for (int lz = -radius; lz <= radius; lz++)
-                {
-                    if (lx == 0 && lz == 0 && ly < trunkHeight) continue;
-                    if (MathF.Abs(lx) == radius && MathF.Abs(lz) == radius && treeRng.Next(2) == 0) continue;
-
-                    int bx = tx + lx;
-                    int bz = tz + lz;
-                    int by = localY + ly;
-
-                    if ((uint)bx < Chunk.Size && (uint)bz < Chunk.Size && (uint)by < Chunk.Size)
-                    {
-                        if (chunk.GetVoxel(bx, by, bz) == BlockId.Air)
-                            chunk.SetVoxel(bx, by, bz, BlockId.Leaves);
-                    }
-                }
-            }
+            chunk.SetVoxel(tx, localY + 1, tz, BlockId.Sapling);
         }
     }
 }
