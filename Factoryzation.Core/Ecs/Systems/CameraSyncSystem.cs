@@ -12,7 +12,7 @@ public static class CameraSyncSystem
     public const float FOV = 70f;
     public const float NearPlane = 0.1f;
     public const float FarPlane = 500f;
-    public const float AspectRatio = 16f / 9f;
+    public static float AspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()

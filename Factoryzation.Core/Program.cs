@@ -19,6 +19,7 @@ public static class Program
         Console.WriteLine("  Left Mouse - Break block");
         Console.WriteLine("  Right Mouse - Place block");
         Console.WriteLine("  F1 - Toggle mouse capture");
+        Console.WriteLine("  F11 - Toggle fullscreen");
         Console.WriteLine("  Esc - Quit");
         Console.WriteLine("=====================");
 

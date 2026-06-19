@@ -39,18 +39,26 @@ public class Game
     private Vector3Int? _miningTarget;
     private float _miningProgress;
 
+    private readonly List<(Vector3Int Coord, World.ChunkMeshData Mesh)> _meshUpdateBuffer = new();
+
+    private bool _showFps;
+    private int _frameCount;
+    private double _fpsTimer;
+    private int _currentFps;
+
     private const int HotbarSize = 9;
     private BlockId[] _hotbar = new BlockId[HotbarSize];
     private int _selectedSlot;
 
-    private const int WindowWidth = 1280;
-    private const int WindowHeight = 720;
+    private const int DefaultWindowWidth = 1280;
+    private const int DefaultWindowHeight = 720;
+    private bool _isFullscreen;
 
     public void Run()
     {
         var options = WindowOptions.Default with
         {
-            Size = new Vector2D<int>(WindowWidth, WindowHeight),
+            Size = new Vector2D<int>(DefaultWindowWidth, DefaultWindowHeight),
             Title = "Factoryzation",
             API = new GraphicsAPI(
                 ContextAPI.OpenGL,
@@ -58,6 +66,7 @@ public class Game
                 ContextFlags.Default,
                 new APIVersion(4, 1)),
             VSync = true,
+            WindowState = WindowState.Normal,
         };
 
         _window = Window.Create(options);
@@ -65,6 +74,7 @@ public class Game
         _window.Update += OnUpdate;
         _window.Render += OnRender;
         _window.Closing += OnClose;
+        _window.Resize += OnResize;
 
         _window.Run();
     }
@@ -77,6 +87,11 @@ public class Game
 
             _gl = GL.GetApi(_window);
             Console.WriteLine("[Game] GL loaded");
+
+            var size = _window.Size;
+            _gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
+            if (size.Y > 0)
+                CameraSyncSystem.AspectRatio = (float)size.X / size.Y;
 
             _renderer = new GLRenderer();
             _renderer.Initialize(_gl);
@@ -127,6 +142,14 @@ public class Game
                         _mouseCaptured = !_mouseCaptured;
                         if (_mouse != null)
                             _mouse.Cursor.CursorMode = _mouseCaptured ? CursorMode.Disabled : CursorMode.Normal;
+                    }
+                    if (key == Key.F11)
+                    {
+                        ToggleFullscreen();
+                    }
+                    if (key == Key.F3)
+                    {
+                        _showFps = !_showFps;
                     }
 
                     int slot = key switch
@@ -190,6 +213,15 @@ public class Game
         try
         {
             float deltaTime = MathF.Min((float)dt, 0.1f);
+
+            _frameCount++;
+            _fpsTimer += dt;
+            if (_fpsTimer >= 1.0)
+            {
+                _currentFps = _frameCount;
+                _frameCount = 0;
+                _fpsTimer -= 1.0;
+            }
 
             if (_mouse != null && _mouseCaptured)
             {
@@ -343,11 +375,18 @@ public class Game
 
         try
         {
-            var meshes = _world.GetChunkMeshes();
-            foreach (var (coord, mesh) in meshes)
+            if (_world.ConsumeMeshesUpdated())
             {
-                if (mesh.IsValid)
-                    _renderer.UploadChunkMesh(coord, mesh);
+                if (_world.ConsumeUpdatedMeshes(_meshUpdateBuffer))
+                {
+                    foreach (var (coord, mesh) in _meshUpdateBuffer)
+                    {
+                        if (mesh.IsValid)
+                            _renderer.UploadChunkMesh(coord, mesh);
+                        else
+                            _renderer.DestroyChunkBuffer(coord);
+                    }
+                }
             }
 
             var matrices = _ecs.GetPlayerMatrices();
@@ -377,6 +416,11 @@ public class Game
                 miningProgress = _miningProgress;
             }
             _renderer.RenderHotbar(_hotbar, _selectedSlot, miningProgress, miningTime);
+
+            if (_showFps)
+            {
+                _renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount);
+            }
         }
         catch (Exception ex)
         {
@@ -390,5 +434,28 @@ public class Game
         _world?.Dispose();
         _renderer?.Dispose();
         _inputContext?.Dispose();
+    }
+
+    private void ToggleFullscreen()
+    {
+        _isFullscreen = !_isFullscreen;
+        _window.WindowState = _isFullscreen ? WindowState.Fullscreen : WindowState.Normal;
+        UpdateViewport();
+    }
+
+    private void OnResize(Vector2D<int> size)
+    {
+        UpdateViewport();
+    }
+
+    private void UpdateViewport()
+    {
+        if (_gl == null) return;
+
+        var size = _window.Size;
+        _gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
+
+        if (size.Y > 0)
+            CameraSyncSystem.AspectRatio = (float)size.X / size.Y;
     }
 }
