@@ -102,10 +102,26 @@ public static class ChunkMesher
         => id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsTrunkOrBranch(BlockId id)
-        => IsBranch(id) || id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
+    private static bool IsRoot(BlockId id)
+        => id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBranchOrRoot(BlockId id)
+        => IsBranch(id) || IsRoot(id);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsTrunk(BlockId id)
+        => id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
            id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
            id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsTrunkOrBranch(BlockId id)
+        => IsBranch(id) || IsTrunk(id);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsTrunkOrRoot(BlockId id)
+        => IsRoot(id) || IsTrunk(id);
 
     private const int LogTopTexIndex = 6;
 
@@ -113,9 +129,12 @@ public static class ChunkMesher
         BlockId block, float blockSize,
         Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
     {
-        bool hasX = IsTrunkOrBranch(getWorldBlock(wx - 1, wy, wz)) || IsTrunkOrBranch(getWorldBlock(wx + 1, wy, wz));
-        bool hasY = IsTrunkOrBranch(getWorldBlock(wx, wy - 1, wz)) || IsTrunkOrBranch(getWorldBlock(wx, wy + 1, wz));
-        bool hasZ = IsTrunkOrBranch(getWorldBlock(wx, wy, wz - 1)) || IsTrunkOrBranch(getWorldBlock(wx, wy, wz + 1));
+        bool isRootBlock = IsRoot(block);
+        Func<BlockId, bool> connectsTo = isRootBlock ? (Func<BlockId, bool>)IsTrunkOrRoot : IsTrunkOrBranch;
+
+        bool hasX = connectsTo(getWorldBlock(wx - 1, wy, wz)) || connectsTo(getWorldBlock(wx + 1, wy, wz));
+        bool hasY = connectsTo(getWorldBlock(wx, wy - 1, wz)) || connectsTo(getWorldBlock(wx, wy + 1, wz));
+        bool hasZ = connectsTo(getWorldBlock(wx, wy, wz - 1)) || connectsTo(getWorldBlock(wx, wy, wz + 1));
 
         float sizeX, sizeY, sizeZ;
 
@@ -174,19 +193,31 @@ public static class ChunkMesher
             }
             else
             {
-                float sizeXZ = blockSize;
-                float sizeYval = widthOnly ? 1.0f : blockSize;
-                sizeX = sizeXZ;
-                sizeY = sizeYval;
-                sizeZ = sizeXZ;
-                offsetX = (1.0f - sizeXZ) * 0.5f;
-                offsetY = (1.0f - sizeYval) * 0.5f;
-                offsetZ = offsetX;
+                if (block == BlockId.Water)
+                {
+                    sizeX = 1.0f;
+                    sizeY = blockSize;
+                    sizeZ = 1.0f;
+                    offsetX = 0f;
+                    offsetY = 0f;
+                    offsetZ = 0f;
+                }
+                else
+                {
+                    float sizeXZ = blockSize;
+                    float sizeYval = widthOnly ? 1.0f : blockSize;
+                    sizeX = sizeXZ;
+                    sizeY = sizeYval;
+                    sizeZ = sizeXZ;
+                    offsetX = (1.0f - sizeXZ) * 0.5f;
+                    offsetY = (1.0f - sizeYval) * 0.5f;
+                    offsetZ = offsetX;
+                }
             }
 
             if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
                 block == BlockId.VerticalPlate || block == BlockId.Wire ||
-                IsBranch(block))
+                IsBranchOrRoot(block))
             {
                 Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
                 Vector3 blockColor = BlockRegistry.GetColor(block);
@@ -214,7 +245,7 @@ public static class ChunkMesher
                         MeshBuilder.AddGeometry(verts, inds, wv, wi);
                         break;
                     default:
-                        if (IsBranch(block))
+            if (IsBranchOrRoot(block))
                         {
                             bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
                             var (bv, bi) = MeshBuilder.Branch(worldPos, bConn, blockSize, blockColor, blockAO, uvRect);
@@ -272,11 +303,26 @@ public static class ChunkMesher
                         ao = ComputeWaterDepth(getWorldBlock, originX + x, originY + y, originZ + z);
                     else
                         ao = ComputeVertexAO(getWorldBlock, originX + x, originY + y, originZ + z, face, v);
-                    float uvCropX = (1.0f - sizeX) * 0.5f;
-                    float uvCropY = (1.0f - sizeY) * 0.5f;
-                    float uvCropZ = (1.0f - sizeZ) * 0.5f;
-                    float uvU = uMin + (uvCropX + faceUV[v].u * sizeX) * (uMax - uMin);
-                    float uvV = vMin + (uvCropY + faceUV[v].v * sizeY) * (vMax - vMin);
+
+                    float uvU, uvV;
+                    if (block == BlockId.Water && face == 2)
+                    {
+                        var edgeUV = ComputeWaterTopFaceEdgeUV(getWorldBlock, originX + x, originY + y, originZ + z, v);
+                        uvU = edgeUV.u;
+                        uvV = edgeUV.v;
+                    }
+                    else if (block == BlockId.Water)
+                    {
+                        uvU = 0f;
+                        uvV = 0f;
+                    }
+                    else
+                    {
+                        float uvCropX = (1.0f - sizeX) * 0.5f;
+                        float uvCropY = (1.0f - sizeY) * 0.5f;
+                        uvU = uMin + (uvCropX + faceUV[v].u * sizeX) * (uMax - uMin);
+                        uvV = vMin + (uvCropY + faceUV[v].v * sizeY) * (vMax - vMin);
+                    }
 
                     Vector3 scaledVert = new Vector3(
                         offsetX + faceVerts[v].X * sizeX,
@@ -354,5 +400,25 @@ public static class ChunkMesher
         }
         float t = depth / 8f;
         return t < 0f ? 0f : (t > 1f ? 1f : t);
+    }
+
+    private static (float u, float v) ComputeWaterTopFaceEdgeUV(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, int vertex)
+    {
+        bool Has(int dx, int dz) => IsBlockSolid(getWorldBlock, wx + dx, wy, wz + dz);
+
+        return vertex switch
+        {
+            0 => (MathF.Max(Has(-1, 0) ? 1f : 0f, Has(-1, -1) ? 0.5f : 0f),
+                   MathF.Max(Has(0, -1) ? 1f : 0f, Has(-1, -1) ? 0.5f : 0f)),
+            1 => (MathF.Max(Has(-1, 0) ? 1f : 0f, Has(-1, 1) ? 0.5f : 0f),
+                   MathF.Max(Has(0, 1) ? 1f : 0f, Has(-1, 1) ? 0.5f : 0f)),
+            2 => (MathF.Max(Has(1, 0) ? 1f : 0f, Has(1, 1) ? 0.5f : 0f),
+                   MathF.Max(Has(0, 1) ? 1f : 0f, Has(1, 1) ? 0.5f : 0f)),
+            3 => (MathF.Max(Has(1, 0) ? 1f : 0f, Has(1, -1) ? 0.5f : 0f),
+                   MathF.Max(Has(0, -1) ? 1f : 0f, Has(1, -1) ? 0.5f : 0f)),
+            _ => (0f, 0f)
+        };
     }
 }

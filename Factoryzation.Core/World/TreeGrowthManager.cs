@@ -62,6 +62,14 @@ public class TreeGrowthManager
         BlockId.Branch4
     ];
 
+    private static readonly BlockId[] RootBlocksByThickness =
+    [
+        BlockId.Root,
+        BlockId.Root8,
+        BlockId.Root6,
+        BlockId.Root4
+    ];
+
     public int PendingSaplingCount => _saplings.Count;
     public bool HasPendingGrowth => _saplings.Count > 0;
 
@@ -146,13 +154,6 @@ public class TreeGrowthManager
 
         if (sapling.CurrentHeight == 0)
         {
-            BlockId soil = getBlock(wx, wy - 1, wz);
-            if (soil == BlockId.Dirt || soil == BlockId.Grass)
-            {
-                setBlock(wx, wy - 1, wz, BlockId.RootyDirt);
-                MarkChunkDirty(wx, wy - 1, wz);
-            }
-
             GrowRoots(wx, wy, wz, getBlock, setBlock);
 
             setBlock(wx, wy, wz, GetTrunkBlock(1));
@@ -198,7 +199,7 @@ public class TreeGrowthManager
 
                 if (getBlock(rx, wy, rz) == BlockId.Air)
                 {
-                    BlockId rootBlock = GetBranchBlock(s + 1);
+                    BlockId rootBlock = GetRootBlock(s + 1);
                     setBlock(rx, wy, rz, rootBlock);
                     MarkChunkDirty(rx, wy, rz);
                 }
@@ -340,6 +341,7 @@ public class TreeGrowthManager
     private static bool IsTreeWood(BlockId id)
     {
         return id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4 ||
+               id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4 ||
                id == BlockId.Wood ||
                id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
                id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
@@ -356,6 +358,12 @@ public class TreeGrowthManager
     {
         int idx = System.Math.Min(distanceFromTrunk, BranchBlocksByThickness.Length - 1);
         return BranchBlocksByThickness[idx];
+    }
+
+    private static BlockId GetRootBlock(int distanceFromTrunk)
+    {
+        int idx = System.Math.Min(distanceFromTrunk, RootBlocksByThickness.Length - 1);
+        return RootBlocksByThickness[idx];
     }
 
     private void MarkChunkDirty(int wx, int wy, int wz)
@@ -391,7 +399,9 @@ public class TreeGrowthManager
             {
                 if (bx == 0 && by == 0 && bz == 0) continue;
                 BlockId nb = world.GetBlock(nx + bx, ny + by, nz + bz);
-                if (nb == BlockId.Branch || nb == BlockId.Branch8 || nb == BlockId.Branch6 || nb == BlockId.Branch4 || nb == BlockId.Wood)
+                if (nb == BlockId.Branch || nb == BlockId.Branch8 || nb == BlockId.Branch6 || nb == BlockId.Branch4 ||
+                    nb == BlockId.Root || nb == BlockId.Root8 || nb == BlockId.Root6 || nb == BlockId.Root4 ||
+                    nb == BlockId.Wood)
                     nearBranch = true;
             }
 

@@ -221,18 +221,36 @@ public static class MeshBuilder
            id == BlockId.Trunk16 || id == BlockId.Trunk14 || id == BlockId.Trunk12 ||
            id == BlockId.Trunk10 || id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsRootLike(BlockId id)
+        => id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4 ||
+           id == BlockId.Trunk16 || id == BlockId.Trunk14 || id == BlockId.Trunk12 ||
+           id == BlockId.Trunk10 || id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBranchBlock(BlockId id)
+        => id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsRootBlock(BlockId id)
+        => id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4;
+
     public static bool[] GetBranchConnections(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz)
     {
+        BlockId self = getWorldBlock(wx, wy, wz);
+        bool isRoot = IsRootBlock(self);
+        Func<BlockId, bool> connectsTo = isRoot ? (Func<BlockId, bool>)IsRootLike : IsBranchLike;
+
         return
         [
-            IsBranchLike(getWorldBlock(wx + 1, wy, wz)),
-            IsBranchLike(getWorldBlock(wx - 1, wy, wz)),
-            IsBranchLike(getWorldBlock(wx, wy + 1, wz)),
-            IsBranchLike(getWorldBlock(wx, wy - 1, wz)),
-            IsBranchLike(getWorldBlock(wx, wy, wz + 1)),
-            IsBranchLike(getWorldBlock(wx, wy, wz - 1))
+            connectsTo(getWorldBlock(wx + 1, wy, wz)),
+            connectsTo(getWorldBlock(wx - 1, wy, wz)),
+            connectsTo(getWorldBlock(wx, wy + 1, wz)),
+            connectsTo(getWorldBlock(wx, wy - 1, wz)),
+            connectsTo(getWorldBlock(wx, wy, wz + 1)),
+            connectsTo(getWorldBlock(wx, wy, wz - 1))
         ];
     }
 
@@ -246,15 +264,15 @@ public static class MeshBuilder
         float hw = size * 0.5f;
 
         AddBoxTiled(verts, inds,
-            origin + new Vector3(0.5f - hw, 0.5f - hw, 0.5f - hw),
+            origin + new Vector3(0.5f - hw, 0, 0.5f - hw),
             new Vector3(size, size, size), origin, color, ao, uvRect);
 
-        if (conn[0]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f + hw, 0.5f - hw, 0.5f - hw), new Vector3(0.5f - hw, size, size), origin, color, ao, uvRect);
-        if (conn[1]) AddBoxTiled(verts, inds, origin + new Vector3(0, 0.5f - hw, 0.5f - hw), new Vector3(0.5f - hw, size, size), origin, color, ao, uvRect);
-        if (conn[2]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0.5f + hw, 0.5f - hw), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
+        if (conn[0]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f + hw, 0, 0.5f - hw), new Vector3(0.5f - hw, size, size), origin, color, ao, uvRect);
+        if (conn[1]) AddBoxTiled(verts, inds, origin + new Vector3(0, 0, 0.5f - hw), new Vector3(0.5f - hw, size, size), origin, color, ao, uvRect);
+        if (conn[2]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, size, 0.5f - hw), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
         if (conn[3]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0.5f - hw), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
-        if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0.5f - hw, 0.5f + hw), new Vector3(size, size, 0.5f - hw), origin, color, ao, uvRect);
-        if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0.5f - hw, 0), new Vector3(size, size, 0.5f - hw), origin, color, ao, uvRect);
+        if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0.5f + hw), new Vector3(size, size, 0.5f - hw), origin, color, ao, uvRect);
+        if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0), new Vector3(size, size, 0.5f - hw), origin, color, ao, uvRect);
 
         return (verts.ToArray(), inds.ToArray());
     }

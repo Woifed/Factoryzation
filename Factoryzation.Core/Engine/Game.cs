@@ -401,12 +401,26 @@ public class Game
 
             var matrices = _ecs.GetPlayerMatrices();
 
+            var eye = _ecs.GetPlayerEyePosition();
+            int eyeBX = (int)MathF.Floor(eye.Value.X);
+            int eyeBY = (int)MathF.Floor(eye.Value.Y);
+            int eyeBZ = (int)MathF.Floor(eye.Value.Z);
+            bool isUnderwater = _world.GetBlock(eyeBX, eyeBY, eyeBZ) == BlockId.Water;
+
+            Vector3 fogColor = new Vector3(0.52f, 0.73f, 0.92f);
+            float fogDistance = 200f;
+            if (isUnderwater)
+            {
+                fogColor = new Vector3(0.15f, 0.35f, 0.60f);
+                fogDistance = 80f;
+            }
+
             _renderer.Render(
                 matrices.View,
                 matrices.Projection,
                 new Vector3(0.5f, 1.0f, 0.3f),
-                new Vector3(0.52f, 0.73f, 0.92f),
-                200f,
+                fogColor,
+                fogDistance,
                 _totalTime);
 
             if (_targetedBlock.HasValue)
@@ -428,14 +442,18 @@ public class Game
             }
             _renderer.RenderHotbar(_hotbar, _selectedSlot, miningProgress, miningTime);
 
-            var eye = _ecs.GetPlayerEyePosition();
-            int eyeBX = (int)MathF.Floor(eye.Value.X);
-            int eyeBY = (int)MathF.Floor(eye.Value.Y);
-            int eyeBZ = (int)MathF.Floor(eye.Value.Z);
-            if (_world.GetBlock(eyeBX, eyeBY, eyeBZ) == BlockId.Water)
+            if (isUnderwater)
             {
-                float depth = 32f - eye.Value.Y;
-                float waterAlpha = MathF.Min(MathF.Max(depth * 0.06f, 0.0f), 0.65f);
+                float surfaceY = eyeBY + 0.9f;
+                for (int y = eyeBY + 1; y < eyeBY + 32; y++)
+                {
+                    if (_world.GetBlock(eyeBX, y, eyeBZ) == BlockId.Water)
+                        surfaceY = y + 0.9f;
+                    else
+                        break;
+                }
+                float depth = surfaceY - eye.Value.Y;
+                float waterAlpha = MathF.Min(MathF.Max(depth * 0.15f, 0.0f), 0.4f);
                 _renderer.RenderWaterOverlay(waterAlpha);
             }
 

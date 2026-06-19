@@ -670,7 +670,7 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        DrawQuad(-1f, -1f, 2f, 2f, 0.02f, 0.08f, 0.22f, alpha);
+        DrawQuad(-1f, -1f, 2f, 2f, 0.15f, 0.35f, 0.60f, alpha);
 
         _gl.BindVertexArray(0);
         _gl.Disable(EnableCap.Blend);

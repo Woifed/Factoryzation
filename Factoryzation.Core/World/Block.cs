@@ -25,20 +25,23 @@ public enum BlockId : ushort
     Branch = 16,
     DynamicLeaves = 17,
     Sapling = 18,
-    RootyDirt = 19,
-    Trunk16 = 20,
-    Trunk14 = 21,
-    Trunk12 = 22,
-    Trunk10 = 23,
-    Trunk8 = 24,
-    Trunk4 = 25,
-    Branch8 = 26,
-    Branch6 = 27,
-    Branch4 = 28,
-    Stair = 29,
-    HorizontalPlate = 30,
-    VerticalPlate = 31,
-    Wire = 32
+    Trunk16 = 19,
+    Trunk14 = 20,
+    Trunk12 = 21,
+    Trunk10 = 22,
+    Trunk8 = 23,
+    Trunk4 = 24,
+    Branch8 = 25,
+    Branch6 = 26,
+    Branch4 = 27,
+    Stair = 28,
+    HorizontalPlate = 29,
+    VerticalPlate = 30,
+    Wire = 31,
+    Root = 32,
+    Root8 = 33,
+    Root6 = 34,
+    Root4 = 35
 }
 
 public struct BlockData
@@ -89,7 +92,7 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  Vector3.One,                         2, 2, 2));
         Register(new BlockData(BlockId.Leaves,         "Leaves",         true,  true,  0.3f,  Vector3.One,                         5, 5, 5));
         Register(new BlockData(BlockId.Sand,           "Sand",           true,  false, 0.5f,  Vector3.One,                         7, 7, 7));
-        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),       8, 8, 8, false));
+        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),       8, 8, 8, false, 0.9f));
         Register(new BlockData(BlockId.IronOre,        "Iron Ore",       true,  false, 4.0f,  new Vector3(0.6f, 0.5f, 0.4f),       0, 0, 0));
         Register(new BlockData(BlockId.CoalOre,        "Coal Ore",       true,  false, 3.5f,  new Vector3(0.2f, 0.2f, 0.2f),       0, 0, 0));
         Register(new BlockData(BlockId.CopperOre,      "Copper Ore",     true,  false, 3.8f,  new Vector3(0.75f, 0.45f, 0.2f),     0, 0, 0));
@@ -104,7 +107,6 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Branch4,        "Branch 4px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.2f, true));
         Register(new BlockData(BlockId.DynamicLeaves,  "Dynamic Leaves", true,  true,  0.3f,  Vector3.One,                         5, 5, 5, true, 1.0f));
         Register(new BlockData(BlockId.Sapling,        "Sapling",        false, true,  0.1f,  new Vector3(0.4f, 0.6f, 0.2f),      5, 5, 5, false, 0.15f));
-        Register(new BlockData(BlockId.RootyDirt,      "Rooty Dirt",     true,  false, 0.75f, new Vector3(0.6f, 0.45f, 0.3f),     1, 1, 1, true, 0.9f));
         Register(new BlockData(BlockId.Trunk16,        "Trunk 16px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 1.0f, true));
         Register(new BlockData(BlockId.Trunk14,        "Trunk 14px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.875f, true));
         Register(new BlockData(BlockId.Trunk12,        "Trunk 12px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.75f, true));
@@ -115,6 +117,10 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.HorizontalPlate,"Horiz. Plate",   true,  false, 1.0f,  Vector3.One,                         0, 0, 0));
         Register(new BlockData(BlockId.VerticalPlate,  "Vert. Plate",    true,  false, 1.0f,  Vector3.One,                         0, 0, 0));
         Register(new BlockData(BlockId.Wire,           "Wire",           true,  false, 0.5f,  new Vector3(0.8f, 0.2f, 0.1f),      0, 0, 0));
+        Register(new BlockData(BlockId.Root,           "Root",           true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.5f, true));
+        Register(new BlockData(BlockId.Root8,          "Root 8px",      true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.4f, true));
+        Register(new BlockData(BlockId.Root6,          "Root 6px",      true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.3f, true));
+        Register(new BlockData(BlockId.Root4,          "Root 4px",      true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.2f, true));
 
         _blockArray = new BlockData[_blocks.Count + 1];
         foreach (var kvp in _blocks)

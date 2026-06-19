@@ -100,69 +100,95 @@ void main() {
     float alpha;
     if (isWater) {
         vec2 waterUV = fragWorldPos.xz;
-
         float waterDepth = fragAO * fragAO;
 
-        float scale = 4.0;
-        vec2 uv1 = waterUV * scale;
-        vec2 uv2 = (waterUV + vec2(5.3, 2.7)) * scale * 0.8;
+        // -- Noise Texture Layer 1: large slow waves --
+        vec2 uv1 = waterUV * 0.7 + vec2(uTime * 0.025, uTime * 0.012);
+        float n1c = fbm(uv1);
+        float n1x = fbm(uv1 + vec2(0.01, 0.0));
+        float n1z = fbm(uv1 + vec2(0.0, 0.01));
+        vec3 bump1 = normalize(vec3((n1c - n1x) * 5.0, 1.0, (n1c - n1z) * 5.0));
 
-        float secondDist1;
-        float d1 = voronoi(uv1, secondDist1);
-        float edge1 = smoothstep(0.0, 0.12, secondDist1 - d1);
+        // -- Noise Texture Layer 2: small fast ripples --
+        vec2 uv2 = waterUV * 2.2 + vec2(-uTime * 0.05, uTime * 0.035);
+        float n2c = fbm(uv2);
+        float n2x = fbm(uv2 + vec2(0.01, 0.0));
+        float n2z = fbm(uv2 + vec2(0.0, 0.01));
+        vec3 bump2 = normalize(vec3((n2c - n2x) * 3.0, 1.0, (n2c - n2z) * 3.0));
 
-        float secondDist2;
-        float d2 = voronoi(uv2, secondDist2);
-        float edge2 = smoothstep(0.0, 0.10, secondDist2 - d2);
+        // -- Mix RGB: combine bump layers --
+        vec3 mixedBump = normalize(mix(bump1, bump2, 0.5));
+        vec3 waveNormal = normalize(fragNormal + vec3(mixedBump.x, 0.0, mixedBump.z));
 
-        float zoneNoise = fbm(waterUV * 0.06);
-        float zoneNoise2 = fbm(waterUV * 0.09 + 50.0);
-
-        vec3 deepColorA = vec3(0.02, 0.08, 0.25);
-        vec3 deepColorB = vec3(0.04, 0.12, 0.32);
-        vec3 shallowColorA = vec3(0.15, 0.50, 0.85);
-        vec3 shallowColorB = vec3(0.22, 0.60, 0.92);
-        vec3 lineColorDark = vec3(0.04, 0.10, 0.22);
-        vec3 lineColor = vec3(0.15, 0.40, 0.70);
-
-        vec3 deepColor = mix(deepColorA, deepColorB, zoneNoise);
-        vec3 shallowColor = mix(shallowColorA, shallowColorB, zoneNoise2);
-
-        float waveDetail = fbm(waterUV * 3.0 + uTime * 0.2);
-
+        // -- Water Color --
+        float colorVar = fbm(waterUV * 0.1 + 42.0);
+        vec3 deepColor = mix(vec3(0.01, 0.06, 0.20), vec3(0.04, 0.12, 0.30), colorVar);
+        vec3 shallowColor = mix(vec3(0.10, 0.42, 0.78), vec3(0.18, 0.55, 0.88), colorVar);
         vec3 waterColor = mix(shallowColor, deepColor, waterDepth);
-        waterColor = mix(waterColor, waterColor * 0.6, waveDetail * 0.3);
-        waterColor = mix(lineColorDark, waterColor, edge1);
-        waterColor = mix(waterColor, lineColor * 0.7, (1.0 - edge2) * 0.25);
 
+        float wavePattern = fbm(waterUV * 1.5 + uTime * 0.12);
+        waterColor = mix(waterColor, waterColor * 1.25, wavePattern * 0.2);
+
+        // -- Reflection (Fresnel) --
         vec3 viewDir = normalize(-viewPos);
-        vec3 waveNormal = normalize(fragNormal + vec3((1.0 - edge1) * 0.3, 0.0, (1.0 - edge2) * 0.3));
         float fresnel = pow(1.0 - max(dot(viewDir, waveNormal), 0.0), 4.0);
         fresnel = clamp(fresnel, 0.0, 1.0);
-        vec3 fresnelColor = mix(vec3(0.4, 0.7, 0.92), vec3(0.6, 0.82, 1.0), zoneNoise);
-        waterColor = mix(waterColor, fresnelColor, fresnel * 0.5);
+        vec3 skyReflection = mix(vec3(0.4, 0.65, 0.9), vec3(0.6, 0.82, 1.0), fresnel);
+        waterColor = mix(waterColor, skyReflection, fresnel * 0.55);
 
+        // -- Specular --
         vec3 halfDir = normalize(lightDir + viewDir);
-        float specSharp = pow(max(dot(waveNormal, halfDir), 0.0), 128.0) * 0.7;
-        float specWide = pow(max(dot(waveNormal, halfDir), 0.0), 32.0) * 0.25;
-        float specGlitter = pow(max(dot(waveNormal, halfDir), 0.0), 256.0) * step(0.96, noise(waterUV * 18.0 + uTime)) * 1.2;
+        float specSharp = pow(max(dot(waveNormal, halfDir), 0.0), 128.0) * 0.6;
+        float specWide = pow(max(dot(waveNormal, halfDir), 0.0), 32.0) * 0.2;
+        float specGlitter = pow(max(dot(waveNormal, halfDir), 0.0), 256.0)
+                           * step(0.96, noise(waterUV * 15.0 + uTime)) * 1.0;
 
+        // -- Edge Foam (only at block borders adjacent to solid blocks) --
+        float faceX = fract(fragWorldPos.x);
+        float faceZ = fract(fragWorldPos.z);
+
+        float foamDetail = fbm(waterUV * 8.0 - uTime * 0.1);
+        float edgeWidth = 0.2;
+
+        float proxLeft = 1.0 - smoothstep(0.0, edgeWidth, faceX);
+        float proxRight = 1.0 - smoothstep(0.0, edgeWidth, 1.0 - faceX);
+        float proxFront = 1.0 - smoothstep(0.0, edgeWidth, faceZ);
+        float proxBack = 1.0 - smoothstep(0.0, edgeWidth, 1.0 - faceZ);
+
+        float edgeFoam = 0.0;
+        edgeFoam = max(edgeFoam, proxLeft * fragUV.x * fragUV.x);
+        edgeFoam = max(edgeFoam, proxRight * fragUV.x * fragUV.x);
+        edgeFoam = max(edgeFoam, proxFront * fragUV.y * fragUV.y);
+        edgeFoam = max(edgeFoam, proxBack * fragUV.y * fragUV.y);
+
+        edgeFoam *= smoothstep(0.25, 0.65, foamDetail);
+
+        // -- Surface Foam (Voronoi) --
+        vec2 foamUV1 = waterUV * 4.0;
+        vec2 foamUV2 = (waterUV + vec2(5.3, 2.7)) * 3.2;
+        float sd1;
+        float d1 = voronoi(foamUV1, sd1);
+        float edge1 = smoothstep(0.0, 0.12, sd1 - d1);
         float foamMask = 1.0 - edge1;
-        float foamSpots = smoothstep(0.6, 0.8, fbm(waterUV * 6.0 - uTime * 0.12));
-        float foam = (foamMask * 0.4 + foamSpots * 0.5) * (1.0 - waterDepth);
-        vec3 foamColor = mix(vec3(0.78, 0.88, 0.95), vec3(0.95, 0.97, 1.0), noise(waterUV * 10.0));
+        float depthFoam = foamMask * 0.35 * (1.0 - waterDepth);
 
+        float totalFoam = clamp(edgeFoam * 0.75 + depthFoam, 0.0, 1.0);
+        vec3 foamColor = vec3(0.85, 0.92, 0.98);
+
+        // -- Composite --
         vec3 finalColor = waterColor * lighting;
-        finalColor += (specSharp + specWide + specGlitter) * vec3(1.0, 1.0, 1.0) * (1.0 - waterDepth * 0.6);
-        finalColor = mix(finalColor, foamColor, clamp(foam, 0.0, 1.0) * 0.6);
+        finalColor += (specSharp + specWide + specGlitter) * vec3(1.0) * (1.0 - waterDepth * 0.5);
+        finalColor = mix(finalColor, foamColor, totalFoam * 0.7);
 
         finalColor = mix(finalColor, uFogColor.rgb, fogFactor);
         finalColor = pow(finalColor, vec3(1.0 / 2.2));
 
-        float shallowAlpha = 0.30 + fresnel * 0.25;
-        float deepAlpha = 0.92;
+        float shallowAlpha = 0.35 + fresnel * 0.3;
+        float deepAlpha = 0.93;
         alpha = mix(shallowAlpha, deepAlpha, waterDepth);
         alpha = clamp(alpha, 0.25, 0.95);
+        alpha += totalFoam * 0.3;
+        alpha = clamp(alpha, 0.0, 1.0);
 
         color = finalColor;
     } else {

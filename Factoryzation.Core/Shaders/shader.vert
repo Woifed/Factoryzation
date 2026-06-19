@@ -12,6 +12,7 @@ uniform mat4 uProjection;
 uniform vec4 uLightDir;
 uniform vec4 uFogColor;
 uniform float uFogDistance;
+uniform float uTime;
 
 out vec3 fragColor;
 out vec3 fragNormal;
@@ -19,12 +20,66 @@ out float fragAO;
 out vec3 fragWorldPos;
 out vec2 fragUV;
 
+float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash(i);
+    float b = hash(i + vec2(1.0, 0.0));
+    float c = hash(i + vec2(0.0, 1.0));
+    float d = hash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    float frequency = 1.0;
+    for (int i = 0; i < 4; i++) {
+        value += noise(p * frequency) * amplitude;
+        amplitude *= 0.5;
+        frequency *= 2.0;
+    }
+    return value;
+}
+
 void main() {
-    vec4 worldPos = uModel * vec4(inPosition, 1.0);
+    vec3 pos = inPosition;
+    vec3 normal = inNormal;
+
+    bool isWater = inColor.b > 0.8 && inColor.r < 0.3 && inColor.g < 0.5;
+
+    if (isWater) {
+        vec4 worldPosRaw = uModel * vec4(pos, 1.0);
+        vec2 wxz = worldPosRaw.xz;
+
+        float wave1 = sin(wxz.x * 1.8 + uTime * 1.2) * 0.04;
+        float wave2 = sin(wxz.y * 2.5 + uTime * 0.9) * 0.03;
+        float wave3 = sin((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 0.03;
+        float wave4 = fbm(wxz * 0.8 + uTime * 0.15) * 0.05 - 0.025;
+
+        float displacement = wave1 + wave2 + wave3 + wave4;
+        displacement = clamp(displacement, -0.06, 0.125);
+
+        pos.y += displacement;
+
+        float eps = 0.05;
+        float dx = cos(wxz.x * 1.8 + uTime * 1.2) * 1.8 * 0.04
+                 + cos((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 1.2 * 0.03;
+        float dz = cos(wxz.y * 2.5 + uTime * 0.9) * 2.5 * 0.03
+                 + cos((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 1.2 * 0.03;
+        normal = normalize(vec3(-dx, 1.0, -dz));
+    }
+
+    vec4 worldPos = uModel * vec4(pos, 1.0);
     gl_Position = uProjection * uView * worldPos;
 
     fragColor = inColor;
-    fragNormal = mat3(uModel) * inNormal;
+    fragNormal = mat3(uModel) * normal;
     fragAO = inAO;
     fragWorldPos = worldPos.xyz;
     fragUV = inUV;
