@@ -505,19 +505,19 @@ public sealed class GLRenderer : IDisposable
             tx2 * s + centerX, ty2 * s + centerY, topUMax, topVMax, 2f,
             tx3 * s + centerX, ty3 * s + centerY, topUMin, topVMax, 2f,
 
-            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMin, 1f,
-            rx1 * s + centerX, ry1 * s + centerY, sideUMax, sideVMin, 1f,
-            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMax, 1f,
-            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMin, 1f,
-            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMax, 1f,
-            rx3 * s + centerX, ry3 * s + centerY, sideUMin, sideVMax, 1f,
+            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMax, 1f,
+            rx1 * s + centerX, ry1 * s + centerY, sideUMin, sideVMin, 1f,
+            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMin, 1f,
+            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMax, 1f,
+            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMin, 1f,
+            rx3 * s + centerX, ry3 * s + centerY, sideUMax, sideVMax, 1f,
 
-            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMin, 0f,
-            lx1 * s + centerX, ly1 * s + centerY, sideUMax, sideVMin, 0f,
-            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMax, 0f,
-            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMin, 0f,
-            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMax, 0f,
-            lx3 * s + centerX, ly3 * s + centerY, sideUMin, sideVMax, 0f
+            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMax, 0f,
+            lx1 * s + centerX, ly1 * s + centerY, sideUMin, sideVMin, 0f,
+            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMin, 0f,
+            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMax, 0f,
+            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMin, 0f,
+            lx3 * s + centerX, ly3 * s + centerY, sideUMax, sideVMax, 0f
         ];
 
         fixed (float* ptr = verts)
@@ -538,11 +538,11 @@ public sealed class GLRenderer : IDisposable
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
 
         float slotW = 0.08f;
-        float slotH = slotW * 16f / 9f;
+        float slotH = slotW;
         float gap = 0.006f;
         float totalWidth = HotbarSize * slotW + (HotbarSize - 1) * gap;
         float startX = -totalWidth / 2f;
-        float startY = -0.55f;
+        float startY = -0.85f;
 
         _gl.UseProgram(_hudProgram);
         _gl.BindVertexArray(_hudVao);

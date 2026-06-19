@@ -1,0 +1,84 @@
+using System.Numerics;
+using Factoryzation.Core.Math;
+
+namespace Factoryzation.Core.Ecs;
+
+public record struct CPosition(Vector3 Value);
+public record struct CVelocity(Vector3 Value);
+public record struct CPlayerTag;
+public record struct CCamera;
+
+public record struct CPhysics
+{
+    public bool IsGrounded;
+    public bool IsFlying;
+    public float Gravity;
+    public float TerminalVelocity;
+
+    public static CPhysics Default => new()
+    {
+        IsGrounded = false,
+        IsFlying = false,
+        Gravity = -25f,
+        TerminalVelocity = -50f
+    };
+}
+
+public record struct CMoveInput
+{
+    public Vector3 MoveDirection;
+    public bool JumpPressed;
+    public bool SprintHeld;
+    public bool CrouchHeld;
+    public bool FlyHeld;
+    public bool DashPressed;
+    public float Yaw;
+    public float Pitch;
+}
+
+public record struct CParkour
+{
+    public int JumpCount;
+    public int MaxJumps;
+    public float DashTimer;
+    public float DashCooldownTimer;
+    public float WallRunTimer;
+    public bool IsWallRunning;
+    public Vector3 WallNormal;
+    public float TimeSinceGrounded;
+
+    public static CParkour Default => new()
+    {
+        JumpCount = 0,
+        MaxJumps = 1,
+        DashTimer = 0,
+        DashCooldownTimer = 0,
+        WallRunTimer = 0,
+        IsWallRunning = false,
+        WallNormal = Vector3.Zero,
+        TimeSinceGrounded = 0
+    };
+}
+
+public record struct CArmor
+{
+    public ArmorType Type;
+    public float ToolSpeedMultiplier;
+
+    public static CArmor Default => new()
+    {
+        Type = ArmorType.None,
+        ToolSpeedMultiplier = 1.0f
+    };
+}
+
+public record struct CEyePosition
+{
+    public Vector3 Value;
+}
+
+public record struct CCameraMatrices
+{
+    public Matrix4x4 View;
+    public Matrix4x4 Projection;
+}

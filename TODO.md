@@ -4,15 +4,15 @@
 
 - [x] Многопоточная генерация мешей чанков (фоновый `Thread` + `ConcurrentQueue`)
 - [x] Выгрузка чанков (чанки выгружаются за пределами `RenderDistance + 2`)
-- [ ] ECS архитектура (директория `Ecs/` пуста)
-  - [ ] Библиотека: Arch (NuGet, archetype-based, .NET 8+)
-  - [ ] Компоненты: `CPosition`, `CVelocity`, `CPlayerTag`, `CCamera`, `CPhysics`, `CMoveInput`, `CParkour`, `CArmor`, `CEyePosition`
-  - [ ] Системы: `PlayerInputSystem` → `GravitySystem` → `JumpSystem` → `MovementSystem` → `CollisionSystem` → `CameraSyncSystem`
-  - [ ] `Ecs/WorldFacade.cs` — обёртка для Arch World (создание игрока, query)
-  - [ ] `Engine/Game.cs` — заменить `Player` на ECS: создать entity, передавать input через компоненты, вызывать системы
-  - [ ] `Player/Player.cs` — удалить (логика переносится в системы)
-  - [ ] `Player/Camera.cs` — удалить (заменяется на `CCamera` + вычисление матриц в `CameraSyncSystem`)
-  - [ ] `Engine/GLRenderer.cs` — принимать view/projection из ECS
+- [x] ECS архитектура (директория `Ecs/`)
+  - [x] Библиотека: Arch (NuGet, archetype-based, .NET 8+)
+  - [x] Компоненты: `CPosition`, `CVelocity`, `CPlayerTag`, `CCamera`, `CPhysics`, `CMoveInput`, `CParkour`, `CArmor`, `CEyePosition`, `CCameraMatrices`
+  - [x] Системы: `PlayerInputSystem` → `GravitySystem` → `JumpSystem` → `MovementSystem` → `CollisionSystem` → `CameraSyncSystem`
+  - [x] `Ecs/WorldFacade.cs` — обёртка для Arch World (создание игрока, query)
+  - [x] `Engine/Game.cs` — заменить `Player` на ECS: создать entity, передавать input через компоненты, вызывать системы
+  - [x] `Player/Player.cs` — удалить (логика переносится в системы)
+  - [x] `Player/Camera.cs` — удалить (заменяется на `CCamera` + вычисление матриц в `CameraSyncSystem`)
+  - [x] `Engine/GLRenderer.cs` — принимать view/projection из ECS
 - [ ] Загрузка/сохранение мира (персистентность)
 
 ## Рендеринг
@@ -21,6 +21,14 @@
 - [x] Ambient Occlusion в `ChunkMesher.cs` (вычисляется по 3 соседям на вершину)
 - [x] Прозрачность воды (alpha 0.7 для водных блоков)
 - [ ] Анимация поверхности воды
+- [ ] **Прозрачные блоки — сортировка по глубине** (alpha-канал есть, но нет сортировки граней по distance для корректного наложения)
+- [ ] **Время суток (day/night cycle)** — плавное изменение освещения и цвета неба
+- [ ] **Облака** — процедурные облака, движущиеся по небу
+- [ ] **Поддержка моделей Blockbench** — парсинг `.bbmodel`/`.json` моделей
+  - [ ] `Models/BbModelLoader.cs` — загрузка элементов (кубы с `from`/`to`), UV-координат из `faces`, текстур из base64/файла
+  - [ ] Маппинг `display` позиций: `thirdperson_righthand`, `firstperson_righthand`, `gui`, `ground`, `head`, `fixed`
+  - [ ] Конвертация элементов в VBO-меш (каждый куб = 36 вершин, 12 треугольников)
+  - [ ] Пример: `Models/Spear.bbmodel` — копьё из 45 кубов, текстура 32×32
 - [ ] **Замена OpenGL 4.1 на Vulkan** (текущий рендер на Silk.NET.OpenGL, требовался Vulkan)
 
 ## Игрок
@@ -35,6 +43,7 @@
 
 - [ ] Деревья, пересекающие границы чанков (сейчас обрезаются)
 - [ ] Расширенные биомы (сейчас только beach по sea level)
+- [ ] **Вода — физика течения** (сейчас `IsTransparent` и альфа, но нет распространения/уровня)
 - [ ] Фабричные механики (ConveyorBelt, Assembler, FactoryBlock — сейчас просто кубы)
 
 ## Мультиблоки
@@ -51,6 +60,7 @@
 - [ ] **Оружие** — меч, лук и т.д. с уроном и скоростью атаки
 - [ ] **Связь инструментов с добычей** — `ToolSpeedMultiplier` должен браться из текущего инструмента, а не только из брони
 - [ ] **Прочность инструментов** — опционально: износ при использовании
+- [ ] **Количество предметов (stack size)** — ограничение стака в инвентаре (например, 64)
 
 ## Мультиплеер
 
@@ -75,10 +85,14 @@
   - [ ] Для каждого из 6 направлений: 2D слайс → булева карта видимости → merge смежных ячеек одного типа в прямоугольники
   - [ ] AO для merged граней: min AO среди блоков на краях прямоугольника (корректное затемнение углов)
   - [ ] Ожидаемое снижение: ровная поверхность 32×32 = 4 вершины вместо 24576
+- [ ] **Frustum culling** — не рендерить чанки за пределами камеры
+- [ ] **Mesh frustum culling** — не рендерить отдельные меши чанков вне видимости
+- [ ] **Batching draw calls** — один draw call на чанк вместо нескольких
 - [ ] **Chunk LOD** — упрощённые меши для дальних чанков
 - [ ] **Object pooling** — переиспользование объектов для снижения нагрузки на GC
 
 ## Мелочи
 
+- [ ] **Пауза (Esc)** — окно паузы с настройками и кнопкой выхода
 - [x] Мышь-чувствительность берётся из `Camera.Sensitivity` (было захардкожено 0.08f)
 - [x] Обработка ошибок загрузки текстур (fallback на stone.png)

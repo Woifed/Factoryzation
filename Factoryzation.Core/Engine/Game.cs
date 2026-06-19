@@ -4,7 +4,7 @@ using Silk.NET.Windowing;
 using Silk.NET.OpenGL;
 using Silk.NET.Input;
 using System.Numerics;
-using Factoryzation.Core.Player;
+using Factoryzation.Core.Ecs;
 using Factoryzation.Core.World;
 using Factoryzation.Core.Math;
 
@@ -17,7 +17,7 @@ public class Game
     private GLRenderer? _renderer;
 
     private VoxelWorld? _world;
-    private Player.Player? _player;
+    private WorldFacade? _ecs;
 
     private IInputContext? _inputContext;
     private IKeyboard? _keyboard;
@@ -87,8 +87,9 @@ public class Game
             _world.OnChunkUnloaded += coord => _renderer?.DestroyChunkBuffer(coord);
             _world.UpdateChunksAroundPlayer(Vector3.Zero);
 
+            _ecs = new WorldFacade();
             var spawnPos = FindSpawnPosition();
-            _player = new Player.Player(spawnPos);
+            _ecs.CreatePlayer(spawnPos);
             _yaw = -90f;
             _pitch = 0f;
 
@@ -103,7 +104,7 @@ public class Game
             _hotbar[8] = BlockId.ConveyorBelt;
             _selectedSlot = 0;
 
-            Console.WriteLine($"[Game] Player at {_player.Position}");
+            Console.WriteLine($"[Game] Player at {_ecs.GetPlayerPosition()}");
 
             _inputContext = _window.CreateInput();
             _keyboard = _inputContext.Keyboards.Count > 0 ? _inputContext.Keyboards[0] : null;
@@ -184,7 +185,7 @@ public class Game
 
     private void OnUpdate(double dt)
     {
-        if (!_initialized || _player == null || _world == null) return;
+        if (!_initialized || _ecs == null || _world == null) return;
 
         try
         {
@@ -195,8 +196,8 @@ public class Game
                 var currentPos = _mouse.Position;
                 float deltaX = currentPos.X - _lastMousePos.X;
                 float deltaY = currentPos.Y - _lastMousePos.Y;
-                _yaw += deltaX * _player.Camera.Sensitivity;
-                _pitch -= deltaY * _player.Camera.Sensitivity;
+                _yaw += deltaX * CameraSyncSystem.Sensitivity;
+                _pitch -= deltaY * CameraSyncSystem.Sensitivity;
                 _pitch = MathHelper.Clamp(_pitch, -89f, 89f);
                 _lastMousePos = currentPos;
             }
@@ -219,9 +220,22 @@ public class Game
             bool flyHeld = _keyboard?.IsKeyPressed(Key.F) ?? false;
             bool dashPressed = _keyboard?.IsKeyPressed(Key.AltLeft) ?? false;
 
-            _player.Update(deltaTime, _world, jumpPressed, sprintHeld, crouchHeld, flyHeld, dashPressed, moveInput, _yaw, _pitch);
+            var input = new CMoveInput
+            {
+                MoveDirection = moveInput,
+                JumpPressed = jumpPressed,
+                SprintHeld = sprintHeld,
+                CrouchHeld = crouchHeld,
+                FlyHeld = flyHeld,
+                DashPressed = dashPressed,
+                Yaw = _yaw,
+                Pitch = _pitch
+            };
 
-            _world.UpdateChunksAroundPlayer(_player.Position);
+            _ecs.SetPlayerInput(input);
+            _ecs.UpdateSystems(deltaTime, _world);
+
+            _world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition());
             ProcessMining(deltaTime);
             UpdateTargetedBlock();
         }
@@ -233,7 +247,7 @@ public class Game
 
     private void ProcessMining(float deltaTime)
     {
-        if (_mouse == null || !_mouseCaptured || _player == null || _world == null) return;
+        if (_mouse == null || !_mouseCaptured || _ecs == null || _world == null) return;
 
         bool leftDown = _mouse.IsButtonPressed(MouseButton.Left);
         bool leftClicked = leftDown && !_lastLeftButton;
@@ -243,9 +257,13 @@ public class Game
         bool rightClicked = rightDown && !_lastRightButton;
         _lastRightButton = rightDown;
 
+        var eye = _ecs.GetPlayerEyePosition();
+        var moveInput = _ecs.GetPlayerInput();
+        var (forward, _, _) = CameraSyncSystem.GetOrientation(moveInput);
+
         if (leftDown)
         {
-            var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
+            var ray = new Ray(eye.Value, forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
             {
                 if (!_miningTarget.HasValue || _miningTarget.Value != hitBlock)
@@ -254,7 +272,7 @@ public class Game
                     _miningProgress = 0f;
                 }
 
-                float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _player.ToolSpeedMultiplier);
+                float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _ecs.GetPlayerToolSpeedMultiplier());
                 if (miningTime <= 0f) miningTime = 0.1f;
 
                 _miningProgress += deltaTime;
@@ -280,14 +298,14 @@ public class Game
 
         if (rightClicked)
         {
-            var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
+            var ray = new Ray(eye.Value, forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal))
             {
                 int px = hitBlock.X + hitNormal.X;
                 int py = hitBlock.Y + hitNormal.Y;
                 int pz = hitBlock.Z + hitNormal.Z;
 
-                var playerBox = _player.BoundingBox;
+                var playerBox = _ecs.GetPlayerBoundingBox();
                 var blockBox = new AABB(new Vector3(px, py, pz), new Vector3(px + 1, py + 1, pz + 1));
 
                 if (!playerBox.Intersects(blockBox))
@@ -298,13 +316,17 @@ public class Game
 
     private void UpdateTargetedBlock()
     {
-        if (_player == null || _world == null)
+        if (_ecs == null || _world == null)
         {
             _targetedBlock = null;
             return;
         }
 
-        var ray = new Ray(_player.Camera.Position, _player.Camera.Forward, 6f);
+        var eye = _ecs.GetPlayerEyePosition();
+        var moveInput = _ecs.GetPlayerInput();
+        var (forward, _, _) = CameraSyncSystem.GetOrientation(moveInput);
+
+        var ray = new Ray(eye.Value, forward, 6f);
         if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
         {
             _targetedBlock = hitBlock;
@@ -317,7 +339,7 @@ public class Game
 
     private void OnRender(double dt)
     {
-        if (!_initialized || _player == null || _renderer == null || _world == null) return;
+        if (!_initialized || _ecs == null || _renderer == null || _world == null) return;
 
         try
         {
@@ -328,9 +350,11 @@ public class Game
                     _renderer.UploadChunkMesh(coord, mesh);
             }
 
+            var matrices = _ecs.GetPlayerMatrices();
+
             _renderer.Render(
-                _player.Camera.ViewMatrix,
-                _player.Camera.ProjectionMatrix,
+                matrices.View,
+                matrices.Projection,
                 new Vector3(0.5f, 1.0f, 0.3f),
                 new Vector3(0.52f, 0.73f, 0.92f),
                 200f);
@@ -338,8 +362,8 @@ public class Game
             if (_targetedBlock.HasValue)
             {
                 _renderer.RenderBlockHighlight(
-                    _player.Camera.ViewMatrix,
-                    _player.Camera.ProjectionMatrix,
+                    matrices.View,
+                    matrices.Projection,
                     new Vector3(_targetedBlock.Value.X, _targetedBlock.Value.Y, _targetedBlock.Value.Z));
             }
 
@@ -349,7 +373,7 @@ public class Game
             float miningProgress = 0f;
             if (_miningTarget.HasValue && _world != null)
             {
-                miningTime = _world.GetBlockMiningTime(_miningTarget.Value.X, _miningTarget.Value.Y, _miningTarget.Value.Z, _player.ToolSpeedMultiplier);
+                miningTime = _world.GetBlockMiningTime(_miningTarget.Value.X, _miningTarget.Value.Y, _miningTarget.Value.Z, _ecs.GetPlayerToolSpeedMultiplier());
                 miningProgress = _miningProgress;
             }
             _renderer.RenderHotbar(_hotbar, _selectedSlot, miningProgress, miningTime);
@@ -362,6 +386,7 @@ public class Game
 
     private void OnClose()
     {
+        _ecs?.Dispose();
         _world?.Dispose();
         _renderer?.Dispose();
         _inputContext?.Dispose();

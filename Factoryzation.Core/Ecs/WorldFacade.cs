@@ -1,0 +1,97 @@
+using System.Numerics;
+using Arch.Core;
+using Arch.Core.Extensions;
+using ArchWorld = Arch.Core.World;
+using Factoryzation.Core.Math;
+
+namespace Factoryzation.Core.Ecs;
+
+public sealed class WorldFacade : IDisposable
+{
+    public ArchWorld ArchWorld { get; }
+    private Entity _playerEntity;
+
+    public WorldFacade()
+    {
+        ArchWorld = ArchWorld.Create();
+    }
+
+    public Entity CreatePlayer(Vector3 spawnPosition)
+    {
+        _playerEntity = ArchWorld.Create(
+            new CPlayerTag(),
+            new CCamera(),
+            new CPosition(spawnPosition),
+            new CVelocity(Vector3.Zero),
+            new CCameraMatrices(),
+            new CEyePosition { Value = spawnPosition + Vector3.UnitY * CameraSyncSystem.EyeHeight },
+            CPhysics.Default,
+            new CMoveInput(),
+            CParkour.Default,
+            CArmor.Default
+        );
+        return _playerEntity;
+    }
+
+    public Entity GetPlayerEntity() => _playerEntity;
+
+    public Vector3 GetPlayerPosition()
+    {
+        if (!_playerEntity.IsAlive()) return Vector3.Zero;
+        return _playerEntity.Get<CPosition>().Value;
+    }
+
+    public void SetPlayerInput(CMoveInput input)
+    {
+        if (!_playerEntity.IsAlive()) return;
+        _playerEntity.Set<CMoveInput>(input);
+    }
+
+    public CCameraMatrices GetPlayerMatrices()
+    {
+        if (!_playerEntity.IsAlive()) return new CCameraMatrices();
+        return _playerEntity.Get<CCameraMatrices>();
+    }
+
+    public CEyePosition GetPlayerEyePosition()
+    {
+        if (!_playerEntity.IsAlive()) return new CEyePosition();
+        return _playerEntity.Get<CEyePosition>();
+    }
+
+    public CMoveInput GetPlayerInput()
+    {
+        if (!_playerEntity.IsAlive()) return new CMoveInput();
+        return _playerEntity.Get<CMoveInput>();
+    }
+
+    public float GetPlayerToolSpeedMultiplier()
+    {
+        if (!_playerEntity.IsAlive()) return 1.0f;
+        return _playerEntity.Get<CArmor>().ToolSpeedMultiplier;
+    }
+
+    public AABB GetPlayerBoundingBox()
+    {
+        if (!_playerEntity.IsAlive()) return new AABB(Vector3.Zero, Vector3.Zero);
+        var pos = _playerEntity.Get<CPosition>();
+        var moveInput = _playerEntity.Get<CMoveInput>();
+        float height = moveInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight;
+        return CollisionSystem.GetBoundingBox(pos.Value, height);
+    }
+
+    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld)
+    {
+        PlayerInputSystem.Update(ArchWorld, dt);
+        JumpSystem.Update(ArchWorld, dt);
+        GravitySystem.Update(ArchWorld, dt);
+        MovementSystem.Update(ArchWorld, dt);
+        CollisionSystem.Update(ArchWorld, dt, voxelWorld);
+        CameraSyncSystem.Update(ArchWorld, dt);
+    }
+
+    public void Dispose()
+    {
+        ArchWorld.Dispose();
+    }
+}
