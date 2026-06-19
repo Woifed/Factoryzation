@@ -34,7 +34,11 @@ public enum BlockId : ushort
     Trunk4 = 25,
     Branch8 = 26,
     Branch6 = 27,
-    Branch4 = 28
+    Branch4 = 28,
+    Stair = 29,
+    HorizontalPlate = 30,
+    VerticalPlate = 31,
+    Wire = 32
 }
 
 public struct BlockData
@@ -107,6 +111,10 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Trunk10,        "Trunk 10px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.625f, true));
         Register(new BlockData(BlockId.Trunk8,         "Trunk 8px",     true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.5f, true));
         Register(new BlockData(BlockId.Trunk4,         "Trunk 4px",     true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.25f, true));
+        Register(new BlockData(BlockId.Stair,          "Stair",          true,  false, 1.5f,  Vector3.One,                         0, 0, 0));
+        Register(new BlockData(BlockId.HorizontalPlate,"Horiz. Plate",   true,  false, 1.0f,  Vector3.One,                         0, 0, 0));
+        Register(new BlockData(BlockId.VerticalPlate,  "Vert. Plate",    true,  false, 1.0f,  Vector3.One,                         0, 0, 0));
+        Register(new BlockData(BlockId.Wire,           "Wire",           true,  false, 0.5f,  new Vector3(0.8f, 0.2f, 0.1f),      0, 0, 0));
 
         _blockArray = new BlockData[_blocks.Count + 1];
         foreach (var kvp in _blocks)

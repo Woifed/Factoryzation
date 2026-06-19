@@ -184,6 +184,47 @@ public static class ChunkMesher
                 offsetZ = offsetX;
             }
 
+            if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
+                block == BlockId.VerticalPlate || block == BlockId.Wire ||
+                IsBranch(block))
+            {
+                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
+                Vector3 blockColor = BlockRegistry.GetColor(block);
+                float blockAO = 1.0f;
+                int texIdx = BlockRegistry.GetTextureIndex(block, 0);
+                Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
+
+                switch (block)
+                {
+                    case BlockId.Stair:
+                        var (sv, si) = MeshBuilder.Stair(worldPos, StairDirection.North, false, blockColor, blockAO, uvRect);
+                        MeshBuilder.AddGeometry(verts, inds, sv, si);
+                        break;
+                    case BlockId.HorizontalPlate:
+                        var (hpv, hpi) = MeshBuilder.Plate(worldPos, PlateAxis.Horizontal, 0.125f, blockColor, blockAO, uvRect);
+                        MeshBuilder.AddGeometry(verts, inds, hpv, hpi);
+                        break;
+                    case BlockId.VerticalPlate:
+                        var (vpv, vpi) = MeshBuilder.Plate(worldPos, PlateAxis.VerticalX, 0.125f, blockColor, blockAO, uvRect);
+                        MeshBuilder.AddGeometry(verts, inds, vpv, vpi);
+                        break;
+                    case BlockId.Wire:
+                        bool[] wConn = MeshBuilder.GetWireConnections(getWorldBlock, originX + x, originY + y, originZ + z);
+                        var (wv, wi) = MeshBuilder.Wire(worldPos, wConn, blockColor, blockAO, uvRect);
+                        MeshBuilder.AddGeometry(verts, inds, wv, wi);
+                        break;
+                    default:
+                        if (IsBranch(block))
+                        {
+                            bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
+                            var (bv, bi) = MeshBuilder.Branch(worldPos, bConn, blockSize, blockColor, blockAO, uvRect);
+                            MeshBuilder.AddGeometry(verts, inds, bv, bi);
+                        }
+                        break;
+                }
+                continue;
+            }
+
             for (int face = 0; face < 6; face++)
             {
                 var (nx, ny, nz) = NeighborOffsets[face];
