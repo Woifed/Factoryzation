@@ -27,7 +27,7 @@ public class VoxelWorld
 
     private readonly Thread _meshThread;
     private readonly ManualResetEventSlim _meshSignal = new(true);
-    private readonly Thread _genThread;
+    private readonly Thread[] _genThreads;
     private readonly ManualResetEventSlim _genSignal = new(true);
     private volatile bool _running = true;
     private volatile bool _meshesUpdated;
@@ -58,12 +58,17 @@ public class VoxelWorld
         };
         _meshThread.Start();
 
-        _genThread = new Thread(GenWorkerLoop)
+        int genThreadCount = System.Math.Min(System.Environment.ProcessorCount, 4);
+        _genThreads = new Thread[genThreadCount];
+        for (int i = 0; i < genThreadCount; i++)
         {
-            IsBackground = true,
-            Name = "ChunkGenWorker"
-        };
-        _genThread.Start();
+            _genThreads[i] = new Thread(GenWorkerLoop)
+            {
+                IsBackground = true,
+                Name = $"ChunkGenWorker{i}"
+            };
+            _genThreads[i].Start();
+        }
     }
 
     private void MeshWorkerLoop()
@@ -136,8 +141,9 @@ public class VoxelWorld
                 {
                     var chunk = _generator.GenerateChunk(coord);
                     _chunks[coord] = chunk;
-                    ScanChunkForSaplings(chunk, coord);
+                    GrowWorldTrees(chunk, coord);
                     EnqueueMesh(chunk);
+                    RemeshNeighbors(coord);
                     didWork = true;
                 }
             }
@@ -162,6 +168,7 @@ public class VoxelWorld
         if (added != chunk)
             return added;
 
+        GrowWorldTrees(chunk, coord);
         EnqueueMesh(chunk);
         return chunk;
     }
@@ -294,23 +301,45 @@ public class VoxelWorld
         _genSignal.Set();
     }
 
+    private static readonly Vector3Int[] NeighborOffsets =
+    [
+        new(1, 0, 0), new(-1, 0, 0),
+        new(0, 1, 0), new(0, -1, 0),
+        new(0, 0, 1), new(0, 0, -1)
+    ];
+
+    private void RemeshNeighbors(Vector3Int coord)
+    {
+        for (int i = 0; i < NeighborOffsets.Length; i++)
+        {
+            var neighbor = coord + NeighborOffsets[i];
+            if (_chunks.TryGetValue(neighbor, out var chunk))
+            {
+                chunk.IsDirty = true;
+                EnqueueMesh(chunk);
+            }
+        }
+    }
+
+    private readonly List<Vector3Int> _unloadBuffer = new();
+
     private void UnloadDistantChunks(Vector3Int playerChunk)
     {
         int unloadDistance = RenderDistance + 2;
         int unloadDistSq = unloadDistance * unloadDistance;
 
-        var keysToRemove = new List<Vector3Int>();
+        _unloadBuffer.Clear();
         foreach (var key in _chunks.Keys)
         {
             int dx = key.X - playerChunk.X;
             int dz = key.Z - playerChunk.Z;
             if (dx * dx + dz * dz > unloadDistSq)
             {
-                keysToRemove.Add(key);
+                _unloadBuffer.Add(key);
             }
         }
 
-        foreach (var key in keysToRemove)
+        foreach (var key in _unloadBuffer)
         {
             if (_chunks.TryRemove(key, out _))
             {
@@ -364,7 +393,8 @@ public class VoxelWorld
         _meshSignal.Set();
         _genSignal.Set();
         _meshThread.Join(TimeSpan.FromSeconds(2));
-        _genThread.Join(TimeSpan.FromSeconds(2));
+        for (int i = 0; i < _genThreads.Length; i++)
+            _genThreads[i].Join(TimeSpan.FromSeconds(2));
         _meshSignal.Dispose();
         _genSignal.Dispose();
     }
@@ -382,6 +412,24 @@ public class VoxelWorld
             if (chunk.GetVoxel(x, y, z) == BlockId.Sapling)
             {
                 _treeGrowth.AddSapling(originX + x, originY + y, originZ + z);
+            }
+        }
+    }
+
+    private void GrowWorldTrees(Chunk chunk, Vector3Int coord)
+    {
+        int originX = coord.X * ChunkSize;
+        int originY = coord.Y * ChunkSize;
+        int originZ = coord.Z * ChunkSize;
+
+        for (int z = 0; z < ChunkSize; z++)
+        for (int y = 0; y < ChunkSize; y++)
+        for (int x = 0; x < ChunkSize; x++)
+        {
+            if (chunk.GetVoxel(x, y, z) == BlockId.Sapling)
+            {
+                chunk.SetVoxel(x, y, z, BlockId.Air);
+                _treeGrowth.InstantGrowTree(originX + x, originY + y, originZ + z, chunk);
             }
         }
     }

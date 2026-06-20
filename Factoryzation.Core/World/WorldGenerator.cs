@@ -62,46 +62,47 @@ public class WorldGenerator
 
     private BlockId GenerateBlock(int x, int y, int z, int surfaceHeight)
     {
-        double nx = (x + _seed) * CaveFrequency;
-        double ny = (y + _seed) * CaveFrequency;
-        double nz = (z + _seed) * CaveFrequency;
-
-        double caveNoise = Noise.Simplex3D(nx, ny, nz);
-        bool isCave = MathF.Abs((float)caveNoise) > CaveThreshold && y > 2 && y < surfaceHeight - 2;
-
-        if (isCave) return BlockId.Air;
+        if (y > surfaceHeight)
+        {
+            if (y <= SeaLevel) return BlockId.Water;
+            return BlockId.Air;
+        }
 
         if (y == surfaceHeight)
         {
             if (surfaceHeight <= SeaLevel + 1) return BlockId.Sand;
             return BlockId.Grass;
         }
-        else if (y < surfaceHeight && y > surfaceHeight - 4)
+
+        if (y > surfaceHeight - 4)
         {
             if (surfaceHeight <= SeaLevel + 1) return BlockId.Sand;
             return BlockId.Dirt;
         }
-        else if (y <= surfaceHeight - 4)
+
+        if (y <= 2) return BlockId.Stone;
+
+        if (y < surfaceHeight - 2)
         {
-            if (y < 8) return BlockId.Stone;
+            double nx = (x + _seed) * CaveFrequency;
+            double ny = (y + _seed) * CaveFrequency;
+            double nz = (z + _seed) * CaveFrequency;
 
-            double oreNoise = Noise.Simplex3D(
-                x * 0.1 + 1000,
-                y * 0.1 + 1000,
-                z * 0.05);
-
-            if (oreNoise > 0.7) return BlockId.IronOre;
-            if (oreNoise > 0.6) return BlockId.CopperOre;
-            if (oreNoise < -0.7) return BlockId.CoalOre;
-
-            return BlockId.Stone;
-        }
-        else if (y <= SeaLevel && y > surfaceHeight)
-        {
-            return BlockId.Water;
+            double caveNoise = Noise.Simplex3D(nx, ny, nz);
+            if (MathF.Abs((float)caveNoise) > CaveThreshold)
+                return BlockId.Air;
         }
 
-        return BlockId.Air;
+        double oreNoise = Noise.Simplex3D(
+            x * 0.1 + 1000,
+            y * 0.1 + 1000,
+            z * 0.05);
+
+        if (oreNoise > 0.7) return BlockId.IronOre;
+        if (oreNoise > 0.6) return BlockId.CopperOre;
+        if (oreNoise < -0.7) return BlockId.CoalOre;
+
+        return BlockId.Stone;
     }
 
     private void GenerateTrees(Chunk chunk, Vector3Int chunkCoord)

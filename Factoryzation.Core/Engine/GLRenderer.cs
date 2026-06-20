@@ -183,13 +183,17 @@ public sealed class GLRenderer : IDisposable
     private unsafe void SetupCrosshairVAO()
     {
         float size = 0.02f;
-        float thickness = 0.0025f;
+        float t = 0.001f;
+        float aspect = 720f / 1280f;
+
+        float sx = size * aspect;
+        float ty = t / aspect;
 
         float[] vertices = [
-            -size, thickness,  size, thickness,
-            -size, -thickness, size, -thickness,
-            -thickness, size,  thickness, size,
-            -thickness, -size, thickness, -size
+            -sx, -ty,  sx, -ty,  sx, ty,
+            -sx, -ty,  sx, ty,  -sx, ty,
+            -t, -size,  t, -size,  t, size,
+            -t, -size,  t, size,  -t, size
         ];
 
         _crosshairVao = _gl.GenVertexArray();
@@ -271,6 +275,8 @@ public sealed class GLRenderer : IDisposable
 
         if (_chunkBuffers.TryGetValue(coord, out var existing))
         {
+            _totalIndexCount -= existing.IndexCount;
+
             _gl.BindBuffer(BufferTargetARB.ArrayBuffer, existing.Vbo);
             fixed (World.Vertex* ptr = mesh.Vertices)
             {
@@ -284,6 +290,7 @@ public sealed class GLRenderer : IDisposable
             }
 
             _chunkBuffers[coord] = (existing.Vbo, existing.Ibo, mesh.IndexCount);
+            _totalIndexCount += mesh.IndexCount;
         }
         else
         {
@@ -302,11 +309,8 @@ public sealed class GLRenderer : IDisposable
             }
 
             _chunkBuffers[coord] = (vbo, ibo, mesh.IndexCount);
+            _totalIndexCount += mesh.IndexCount;
         }
-
-        _totalIndexCount = 0;
-        foreach (var buf in _chunkBuffers.Values)
-            _totalIndexCount += buf.IndexCount;
     }
 
     public void DestroyChunkBuffer(Vector3Int coord)
@@ -315,11 +319,8 @@ public sealed class GLRenderer : IDisposable
         {
             _gl.DeleteBuffer(buf.Vbo);
             _gl.DeleteBuffer(buf.Ibo);
+            _totalIndexCount -= buf.IndexCount;
             _chunkBuffers.Remove(coord);
-
-            _totalIndexCount = 0;
-            foreach (var b in _chunkBuffers.Values)
-                _totalIndexCount += b.IndexCount;
         }
     }
 
@@ -391,21 +392,19 @@ public sealed class GLRenderer : IDisposable
     public unsafe void RenderCrosshair()
     {
         _gl.Disable(EnableCap.DepthTest);
+        _gl.Disable(EnableCap.CullFace);
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
 
         _gl.UseProgram(_crosshairProgram);
         _gl.BindVertexArray(_crosshairVao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _crosshairVbo);
-
-        _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 8, (void*)0);
-        _gl.EnableVertexAttribArray(0);
 
         _gl.DrawArrays(PrimitiveType.Triangles, 0, 12);
 
         _gl.BindVertexArray(0);
 
         _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.CullFace);
         _gl.Enable(EnableCap.DepthTest);
     }
 

@@ -150,12 +150,11 @@ public static class MeshBuilder
         Vector3 color, float ao, Vector4 uvRect)
         => Cube(origin, size, Faces.All, color, ao, uvRect);
 
-    public static (Vertex[] vertices, uint[] indices) Stair(
+    public static void Stair(
+        List<Vertex> verts, List<uint> inds,
         Vector3 origin, StairDirection direction, bool upsideDown,
         Vector3 color, float ao, Vector4 uvRect)
     {
-        var verts = new List<Vertex>(48);
-        var inds = new List<uint>(72);
 
         float slabY = upsideDown ? 0.5f : 0f;
         float riserY = upsideDown ? 0f : 0.5f;
@@ -178,11 +177,10 @@ public static class MeshBuilder
 
         AddBox(verts, inds, origin + riser.min,
             riser.max - riser.min, color, ao, uvRect);
-
-        return (verts.ToArray(), inds.ToArray());
     }
 
-    public static (Vertex[] vertices, uint[] indices) Plate(
+    public static void Plate(
+        List<Vertex> verts, List<uint> inds,
         Vector3 origin, PlateAxis axis, float thickness,
         Vector3 color, float ao, Vector4 uvRect)
     {
@@ -194,7 +192,7 @@ public static class MeshBuilder
             _ => new(1, thickness, 1)
         };
 
-        return Cube(origin, size, Faces.All, color, ao, uvRect);
+        AddBox(verts, inds, origin, size, color, ao, uvRect);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -215,74 +213,128 @@ public static class MeshBuilder
         ];
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsBranchLike(BlockId id)
-        => id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4 ||
-           id == BlockId.Trunk16 || id == BlockId.Trunk14 || id == BlockId.Trunk12 ||
-           id == BlockId.Trunk10 || id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsRootLike(BlockId id)
-        => id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4 ||
-           id == BlockId.Trunk16 || id == BlockId.Trunk14 || id == BlockId.Trunk12 ||
-           id == BlockId.Trunk10 || id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsBranchBlock(BlockId id)
-        => id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsRootBlock(BlockId id)
-        => id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4;
-
     public static bool[] GetBranchConnections(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz)
     {
         BlockId self = getWorldBlock(wx, wy, wz);
-        bool isRoot = IsRootBlock(self);
-        Func<BlockId, bool> connectsTo = isRoot ? (Func<BlockId, bool>)IsRootLike : IsBranchLike;
-
-        return
-        [
-            connectsTo(getWorldBlock(wx + 1, wy, wz)),
-            connectsTo(getWorldBlock(wx - 1, wy, wz)),
-            connectsTo(getWorldBlock(wx, wy + 1, wz)),
-            connectsTo(getWorldBlock(wx, wy - 1, wz)),
-            connectsTo(getWorldBlock(wx, wy, wz + 1)),
-            connectsTo(getWorldBlock(wx, wy, wz - 1))
-        ];
+        BlockConnectionStrategy strategy = ConnectionStrategies.For(self);
+        return strategy.GetConnections(getWorldBlock, wx, wy, wz);
     }
 
-    public static (Vertex[] vertices, uint[] indices) Branch(
+    public static void Branch(
+        List<Vertex> verts, List<uint> inds,
         Vector3 origin, bool[] conn, float size,
-        Vector3 color, float ao, Vector4 uvRect)
+        Vector3 color, float ao, Vector4 uvRect,
+        float offsetX = 0f, float offsetZ = 0f)
     {
-        var verts = new List<Vertex>(48);
-        var inds = new List<uint>(72);
-
         float hw = size * 0.5f;
+        float cx = 0.5f - hw + offsetX;
+        float cz = 0.5f - hw + offsetZ;
 
         AddBoxTiled(verts, inds,
-            origin + new Vector3(0.5f - hw, 0, 0.5f - hw),
+            origin + new Vector3(cx, 0, cz),
             new Vector3(size, size, size), origin, color, ao, uvRect);
 
-        if (conn[0]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f + hw, 0, 0.5f - hw), new Vector3(0.5f - hw, size, size), origin, color, ao, uvRect);
-        if (conn[1]) AddBoxTiled(verts, inds, origin + new Vector3(0, 0, 0.5f - hw), new Vector3(0.5f - hw, size, size), origin, color, ao, uvRect);
-        if (conn[2]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, size, 0.5f - hw), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
-        if (conn[3]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0.5f - hw), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
-        if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0.5f + hw), new Vector3(size, size, 0.5f - hw), origin, color, ao, uvRect);
-        if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0), new Vector3(size, size, 0.5f - hw), origin, color, ao, uvRect);
-
-        return (verts.ToArray(), inds.ToArray());
+        if (conn[0]) AddBoxTiled(verts, inds, origin + new Vector3(cx + size, 0, cz), new Vector3(1.0f - cx - size, size, size), origin, color, ao, uvRect);
+        if (conn[1]) AddBoxTiled(verts, inds, origin + new Vector3(0, 0, cz), new Vector3(cx, size, size), origin, color, ao, uvRect);
+        if (conn[2]) AddBoxTiled(verts, inds, origin + new Vector3(cx, size, cz), new Vector3(size, 1.0f - size, size), origin, color, ao, uvRect);
+        if (conn[3]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, cz), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
+        if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, cz + size), new Vector3(size, size, 1.0f - cz - size), origin, color, ao, uvRect);
+        if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, 0), new Vector3(size, size, cz), origin, color, ao, uvRect);
     }
 
-    public static (Vertex[] vertices, uint[] indices) Wire(
+    public static void Root(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 origin, bool[] conn, float size,
+        Vector3 color, float ao, Vector4 uvRect,
+        float extraOffsetX = 0f, float extraOffsetZ = 0f,
+        Func<int, int, int, BlockId>? getWorldBlock = null,
+        int wx = 0, int wy = 0, int wz = 0)
+    {
+
+        float offsetX = 0.5f - size * 0.5f;
+        float offsetZ = 0.5f - size * 0.5f;
+
+        if (conn[0]) offsetX = 0;
+        else if (conn[1]) offsetX = 1.0f - size;
+        if (conn[4]) offsetZ = 0;
+        else if (conn[5]) offsetZ = 1.0f - size;
+
+        if (conn[3] && getWorldBlock != null)
+        {
+            BlockId below = getWorldBlock(wx, wy - 1, wz);
+            if (BlockClassifier.IsRoot(below))
+            {
+                float belowSize = BlockRegistry.GetSize(below);
+                float belowHW = belowSize * 0.5f;
+                float belowOffsetX = 0.5f - belowHW;
+                float belowOffsetZ = 0.5f - belowHW;
+
+                bool[] belowConn = [
+                    BlockClassifier.IsRootLike(getWorldBlock(wx + 1, wy - 1, wz)),
+                    BlockClassifier.IsRootLike(getWorldBlock(wx - 1, wy - 1, wz)),
+                    BlockClassifier.IsRootLike(getWorldBlock(wx, wy, wz)),
+                    BlockClassifier.IsRootLike(getWorldBlock(wx, wy - 2, wz)),
+                    BlockClassifier.IsRootLike(getWorldBlock(wx, wy - 1, wz + 1)),
+                    BlockClassifier.IsRootLike(getWorldBlock(wx, wy - 1, wz - 1))
+                ];
+
+                if (belowConn[0]) belowOffsetX = 0;
+                else if (belowConn[1]) belowOffsetX = 1.0f - belowSize;
+                if (belowConn[4]) belowOffsetZ = 0;
+                else if (belowConn[5]) belowOffsetZ = 1.0f - belowSize;
+
+                offsetX = belowOffsetX;
+                offsetZ = belowOffsetZ;
+            }
+        }
+
+        float cx = offsetX + extraOffsetX;
+        float cz = offsetZ + extraOffsetZ;
+        cx = System.Math.Clamp(cx, 0f, 1.0f - size);
+        cz = System.Math.Clamp(cz, 0f, 1.0f - size);
+
+        AddBoxTiled(verts, inds,
+            origin + new Vector3(cx, 0, cz),
+            new Vector3(size, size, size), origin, color, ao, uvRect);
+
+        if (conn[0]) AddBoxTiled(verts, inds, origin + new Vector3(cx + size, 0, cz), new Vector3(1.0f - cx - size, size, size), origin, color, ao, uvRect);
+        if (conn[1]) AddBoxTiled(verts, inds, origin + new Vector3(0, 0, cz), new Vector3(cx, size, size), origin, color, ao, uvRect);
+        if (conn[2]) AddBoxTiled(verts, inds, origin + new Vector3(cx, size, cz), new Vector3(size, 1.0f - size, size), origin, color, ao, uvRect);
+        if (conn[3]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, cz), new Vector3(size, 0, size), origin, color, ao, uvRect);
+        if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, cz + size), new Vector3(size, size, 1.0f - cz - size), origin, color, ao, uvRect);
+        if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, 0), new Vector3(size, size, cz), origin, color, ao, uvRect);
+    }
+
+    public static void TrunkBranch(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 origin, bool[] conn, float size,
+        Vector3 color, float ao, Vector4 uvRect,
+        float offsetX = 0f, float offsetZ = 0f)
+    {
+
+        float hw = size * 0.5f;
+        float cx = 0.5f - hw + offsetX;
+        float cz = 0.5f - hw + offsetZ;
+
+        AddBoxTiled(verts, inds,
+            origin + new Vector3(cx, 0, cz),
+            new Vector3(size, 1.0f, size), origin, color, ao, uvRect);
+
+        if (conn[0]) AddBoxTiled(verts, inds, origin + new Vector3(cx + size, 0, cz), new Vector3(1.0f - cx - size, size, size), origin, color, ao, uvRect);
+        if (conn[1]) AddBoxTiled(verts, inds, origin + new Vector3(0, 0, cz), new Vector3(cx, size, size), origin, color, ao, uvRect);
+        if (conn[2]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0.5f + hw, cz), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
+        if (conn[3]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, cz), new Vector3(size, 0.5f - hw, size), origin, color, ao, uvRect);
+        if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, cz + size), new Vector3(size, size, 1.0f - cz - size), origin, color, ao, uvRect);
+        if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(cx, 0, 0), new Vector3(size, size, cz), origin, color, ao, uvRect);
+    }
+
+    public static void Wire(
+        List<Vertex> verts, List<uint> inds,
         Vector3 origin, bool[] conn,
         Vector3 color, float ao, Vector4 uvRect)
     {
-        var verts = new List<Vertex>(48);
-        var inds = new List<uint>(72);
 
         const float w = 0.25f;
         const float h = 0.125f;
@@ -298,8 +350,6 @@ public static class MeshBuilder
         if (conn[3]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0.5f - hw), new Vector3(w, 0.5f - hw, w), origin, color, ao, uvRect);
         if (conn[4]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0.5f + hw), new Vector3(w, h, 0.5f - hw), origin, color, ao, uvRect);
         if (conn[5]) AddBoxTiled(verts, inds, origin + new Vector3(0.5f - hw, 0, 0), new Vector3(w, h, 0.5f - hw), origin, color, ao, uvRect);
-
-        return (verts.ToArray(), inds.ToArray());
     }
 
     private static void AddBox(

@@ -444,17 +444,7 @@ public class Game
 
             if (isUnderwater)
             {
-                float surfaceY = eyeBY + 0.9f;
-                for (int y = eyeBY + 1; y < eyeBY + 32; y++)
-                {
-                    if (_world.GetBlock(eyeBX, y, eyeBZ) == BlockId.Water)
-                        surfaceY = y + 0.9f;
-                    else
-                        break;
-                }
-                float depth = surfaceY - eye.Value.Y;
-                float waterAlpha = MathF.Min(MathF.Max(depth * 0.15f, 0.0f), 0.4f);
-                _renderer.RenderWaterOverlay(waterAlpha);
+                _renderer.RenderWaterOverlay(0.35f);
             }
 
             if (_showFps)

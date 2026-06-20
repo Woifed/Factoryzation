@@ -62,16 +62,23 @@ void main() {
         float wave3 = sin((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 0.03;
         float wave4 = fbm(wxz * 0.8 + uTime * 0.15) * 0.05 - 0.025;
 
-        float displacement = wave1 + wave2 + wave3 + wave4;
+        float caustWave1 = sin(wxz.x * 3.2 + wxz.y * 1.7 + uTime * 1.8) * 0.015;
+        float caustWave2 = sin(wxz.x * 2.1 - wxz.y * 2.9 + uTime * 1.3) * 0.012;
+        float caustWave3 = sin((wxz.x * 0.7 + wxz.y * 1.3) * 2.5 + uTime * 2.1) * 0.008;
+
+        float displacement = wave1 + wave2 + wave3 + wave4 + caustWave1 + caustWave2 + caustWave3;
         displacement = clamp(displacement, -0.06, 0.125);
 
         pos.y += displacement;
 
-        float eps = 0.05;
         float dx = cos(wxz.x * 1.8 + uTime * 1.2) * 1.8 * 0.04
-                 + cos((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 1.2 * 0.03;
+                 + cos((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 1.2 * 0.03
+                 + cos(wxz.x * 3.2 + wxz.y * 1.7 + uTime * 1.8) * 3.2 * 0.015
+                 + cos(wxz.x * 2.1 - wxz.y * 2.9 + uTime * 1.3) * 2.1 * 0.012;
         float dz = cos(wxz.y * 2.5 + uTime * 0.9) * 2.5 * 0.03
-                 + cos((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 1.2 * 0.03;
+                 + cos((wxz.x + wxz.y) * 1.2 + uTime * 0.7) * 1.2 * 0.03
+                 + cos(wxz.x * 3.2 + wxz.y * 1.7 + uTime * 1.8) * 1.7 * 0.015
+                 - cos(wxz.x * 2.1 - wxz.y * 2.9 + uTime * 1.3) * 2.9 * 0.012;
         normal = normalize(vec3(-dx, 1.0, -dz));
     }
 

@@ -50,6 +50,30 @@ vec2 random2(vec2 st) {
     return fract(sin(st) * 43758.5453123);
 }
 
+float causticNoise(vec2 uv, float t) {
+    vec2 p = uv * 6.0;
+    float c = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float fi = float(i);
+        vec2 dir = vec2(cos(fi * 1.618), sin(fi * 1.618));
+        float wave = sin(dot(p + dir * t * 0.3, dir) + fi * 1.1) * 0.5 + 0.5;
+        c += wave;
+    }
+    c *= 0.25;
+    c = pow(c, 3.0) * 1.8;
+    vec2 p2 = uv * 8.0 + vec2(t * 0.15, t * 0.08);
+    float c2 = 0.0;
+    for (int i = 0; i < 3; i++) {
+        float fi = float(i);
+        vec2 dir = vec2(cos(fi * 2.094 + 0.5), sin(fi * 2.094 + 0.5));
+        float wave = sin(dot(p2 + dir * t * 0.2, dir) + fi * 0.8) * 0.5 + 0.5;
+        c2 += wave;
+    }
+    c2 *= 0.333;
+    c2 = pow(c2, 4.0) * 1.2;
+    return clamp(c + c2, 0.0, 1.0);
+}
+
 float voronoi(vec2 uv, out float outSecondDist) {
     vec2 i_uv = floor(uv);
     vec2 f_uv = fract(uv);
@@ -126,6 +150,14 @@ void main() {
         vec3 shallowColor = mix(vec3(0.10, 0.42, 0.78), vec3(0.18, 0.55, 0.88), colorVar);
         vec3 waterColor = mix(shallowColor, deepColor, waterDepth);
 
+        // -- Caustic Pattern on Surface --
+        float caustic1 = causticNoise(waterUV, uTime);
+        float caustic2 = causticNoise(waterUV * 1.3 + 42.0, uTime * 0.8);
+        float causticPattern = (caustic1 + caustic2) * 0.5;
+        causticPattern = smoothstep(0.25, 0.75, causticPattern);
+        vec3 causticColor = mix(vec3(0.15, 0.55, 0.90), vec3(0.35, 0.75, 1.0), causticPattern);
+        waterColor = mix(waterColor, causticColor, (1.0 - waterDepth) * 0.35);
+
         float wavePattern = fbm(waterUV * 1.5 + uTime * 0.12);
         waterColor = mix(waterColor, waterColor * 1.25, wavePattern * 0.2);
 
@@ -163,13 +195,15 @@ void main() {
 
         edgeFoam *= smoothstep(0.25, 0.65, foamDetail);
 
-        // -- Surface Foam (Voronoi) --
+        // -- Surface Foam (Voronoi + Caustic Interference) --
         vec2 foamUV1 = waterUV * 4.0;
         vec2 foamUV2 = (waterUV + vec2(5.3, 2.7)) * 3.2;
         float sd1;
         float d1 = voronoi(foamUV1, sd1);
         float edge1 = smoothstep(0.0, 0.12, sd1 - d1);
         float foamMask = 1.0 - edge1;
+        float causticFoamMod = causticNoise(waterUV * 2.0, uTime * 1.2);
+        foamMask *= 0.7 + causticFoamMod * 0.6;
         float depthFoam = foamMask * 0.35 * (1.0 - waterDepth);
 
         float totalFoam = clamp(edgeFoam * 0.75 + depthFoam, 0.0, 1.0);

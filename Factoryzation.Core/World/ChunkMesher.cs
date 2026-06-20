@@ -97,31 +97,27 @@ public static class ChunkMesher
     private static bool IsTransparent(BlockId id)
         => id == BlockId.Air || BlockRegistry.IsTransparent(id);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsBranch(BlockId id)
-        => id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4;
+    private static float GetMinConnectedTrunkSize(
+        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        float minSize = float.MaxValue;
+        bool found = false;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsRoot(BlockId id)
-        => id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4;
+        for (int i = 0; i < 6; i++)
+        {
+            var (dx, dy, dz) = NeighborOffsets[i];
+            BlockId neighbor = getWorldBlock(wx + dx, wy + dy, wz + dz);
+            if (BlockClassifier.IsTrunk(neighbor))
+            {
+                float size = BlockRegistry.GetSize(neighbor);
+                if (size < minSize)
+                    minSize = size;
+                found = true;
+            }
+        }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsBranchOrRoot(BlockId id)
-        => IsBranch(id) || IsRoot(id);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsTrunk(BlockId id)
-        => id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
-           id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
-           id == BlockId.Trunk8 || id == BlockId.Trunk4 || id == BlockId.Wood;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsTrunkOrBranch(BlockId id)
-        => IsBranch(id) || IsTrunk(id);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsTrunkOrRoot(BlockId id)
-        => IsRoot(id) || IsTrunk(id);
+        return found ? minSize : 0;
+    }
 
     private const int LogTopTexIndex = 6;
 
@@ -129,8 +125,9 @@ public static class ChunkMesher
         BlockId block, float blockSize,
         Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
     {
-        bool isRootBlock = IsRoot(block);
-        Func<BlockId, bool> connectsTo = isRootBlock ? (Func<BlockId, bool>)IsTrunkOrRoot : IsTrunkOrBranch;
+        Func<BlockId, bool> connectsTo = BlockClassifier.IsRoot(block)
+            ? (Func<BlockId, bool>)BlockClassifier.IsTrunkOrRoot
+            : BlockClassifier.IsTrunkOrBranch;
 
         bool hasX = connectsTo(getWorldBlock(wx - 1, wy, wz)) || connectsTo(getWorldBlock(wx + 1, wy, wz));
         bool hasY = connectsTo(getWorldBlock(wx, wy - 1, wz)) || connectsTo(getWorldBlock(wx, wy + 1, wz));
@@ -152,6 +149,59 @@ public static class ChunkMesher
         }
 
         return (sizeX, sizeY, sizeZ);
+    }
+
+    private static uint HashCell(int x, int y, int z)
+    {
+        uint h = (uint)(x * 73856093 ^ y * 19349663 ^ z * 83492791);
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        return h;
+    }
+
+    private static float Smoothstep(float t) => t * t * (3.0f - 2.0f * t);
+
+    private static float ValueNoise3D(float fx, float fy, float fz, uint channel)
+    {
+        int x0 = (int)System.Math.Floor(fx);
+        int y0 = (int)System.Math.Floor(fy);
+        int z0 = (int)System.Math.Floor(fz);
+
+        float tx = Smoothstep(fx - x0);
+        float ty = Smoothstep(fy - y0);
+        float tz = Smoothstep(fz - z0);
+
+        float h000 = ((HashCell(x0, y0, z0) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h100 = ((HashCell(x0 + 1, y0, z0) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h010 = ((HashCell(x0, y0 + 1, z0) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h110 = ((HashCell(x0 + 1, y0 + 1, z0) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h001 = ((HashCell(x0, y0, z0 + 1) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h101 = ((HashCell(x0 + 1, y0, z0 + 1) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h011 = ((HashCell(x0, y0 + 1, z0 + 1) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+        float h111 = ((HashCell(x0 + 1, y0 + 1, z0 + 1) >> (int)channel) & 0xFF) / 127.5f - 1.0f;
+
+        float x00 = h000 + (h100 - h000) * tx;
+        float x10 = h010 + (h110 - h010) * tx;
+        float x01 = h001 + (h101 - h001) * tx;
+        float x11 = h011 + (h111 - h011) * tx;
+
+        float y0n = x00 + (x10 - x00) * ty;
+        float y1n = x01 + (x11 - x01) * ty;
+
+        return y0n + (y1n - y0n) * tz;
+    }
+
+    private static void GetBranchOffset(int wx, int wy, int wz, float blockSize, out float offsetX, out float offsetZ)
+    {
+        float noiseScale = 0.35f;
+        float fx = wx * noiseScale;
+        float fy = wy * noiseScale;
+        float fz = wz * noiseScale;
+
+        float maxShift = (1.0f - blockSize) * 0.45f;
+        offsetX = ValueNoise3D(fx, fy, fz, 0) * maxShift;
+        offsetZ = ValueNoise3D(fx, fy, fz, 8) * maxShift;
     }
 
     public static ChunkMeshData GenerateMesh(
@@ -178,10 +228,30 @@ public static class ChunkMesher
             float blockSize = BlockRegistry.GetSize(block);
             bool widthOnly = BlockRegistry.GetScaleWidthOnly(block);
 
+            if (BlockClassifier.IsBranch(block))
+            {
+                float minTrunkSize = GetMinConnectedTrunkSize(getWorldBlock, originX + x, originY + y, originZ + z);
+                if (minTrunkSize > 0 && blockSize > minTrunkSize)
+                    blockSize = minTrunkSize;
+            }
+
+            if (BlockClassifier.IsTrunk(block))
+            {
+                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
+                float blockAO = 1.0f;
+                int texIdx = BlockRegistry.GetTextureIndex(block, 0);
+                Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
+
+                bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
+                GetBranchOffset(originX + x, originY + y, originZ + z, blockSize, out float bOffX, out float bOffZ);
+                MeshBuilder.TrunkBranch(verts, inds, worldPos, bConn, blockSize, color, blockAO, uvRect, bOffX, bOffZ);
+                continue;
+            }
+
             float sizeX, sizeY, sizeZ;
             float offsetX, offsetY, offsetZ;
 
-            if (IsBranch(block))
+            if (BlockClassifier.IsBranch(block))
             {
                 var (sA, sB, sC) = GetBranchScaling(block, blockSize, getWorldBlock, originX + x, originY + y, originZ + z);
                 sizeX = sA;
@@ -217,7 +287,7 @@ public static class ChunkMesher
 
             if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
                 block == BlockId.VerticalPlate || block == BlockId.Wire ||
-                IsBranchOrRoot(block))
+                BlockClassifier.IsBranchOrRoot(block))
             {
                 Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
                 Vector3 blockColor = BlockRegistry.GetColor(block);
@@ -228,28 +298,31 @@ public static class ChunkMesher
                 switch (block)
                 {
                     case BlockId.Stair:
-                        var (sv, si) = MeshBuilder.Stair(worldPos, StairDirection.North, false, blockColor, blockAO, uvRect);
-                        MeshBuilder.AddGeometry(verts, inds, sv, si);
+                        MeshBuilder.Stair(verts, inds, worldPos, StairDirection.North, false, blockColor, blockAO, uvRect);
                         break;
                     case BlockId.HorizontalPlate:
-                        var (hpv, hpi) = MeshBuilder.Plate(worldPos, PlateAxis.Horizontal, 0.125f, blockColor, blockAO, uvRect);
-                        MeshBuilder.AddGeometry(verts, inds, hpv, hpi);
+                        MeshBuilder.Plate(verts, inds, worldPos, PlateAxis.Horizontal, 0.125f, blockColor, blockAO, uvRect);
                         break;
                     case BlockId.VerticalPlate:
-                        var (vpv, vpi) = MeshBuilder.Plate(worldPos, PlateAxis.VerticalX, 0.125f, blockColor, blockAO, uvRect);
-                        MeshBuilder.AddGeometry(verts, inds, vpv, vpi);
+                        MeshBuilder.Plate(verts, inds, worldPos, PlateAxis.VerticalX, 0.125f, blockColor, blockAO, uvRect);
                         break;
                     case BlockId.Wire:
                         bool[] wConn = MeshBuilder.GetWireConnections(getWorldBlock, originX + x, originY + y, originZ + z);
-                        var (wv, wi) = MeshBuilder.Wire(worldPos, wConn, blockColor, blockAO, uvRect);
-                        MeshBuilder.AddGeometry(verts, inds, wv, wi);
+                        MeshBuilder.Wire(verts, inds, worldPos, wConn, blockColor, blockAO, uvRect);
                         break;
                     default:
-            if (IsBranchOrRoot(block))
+                        if (BlockClassifier.IsRoot(block))
                         {
                             bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
-                            var (bv, bi) = MeshBuilder.Branch(worldPos, bConn, blockSize, blockColor, blockAO, uvRect);
-                            MeshBuilder.AddGeometry(verts, inds, bv, bi);
+                            GetBranchOffset(originX + x, originY + y, originZ + z, blockSize, out float rOffX, out float rOffZ);
+                            MeshBuilder.Root(verts, inds, worldPos, bConn, blockSize, blockColor, blockAO, uvRect, rOffX, rOffZ,
+                                getWorldBlock, originX + x, originY + y, originZ + z);
+                        }
+                        else if (BlockClassifier.IsBranch(block))
+                        {
+                            bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
+                            GetBranchOffset(originX + x, originY + y, originZ + z, blockSize, out float brOffX, out float brOffZ);
+                            MeshBuilder.Branch(verts, inds, worldPos, bConn, blockSize, blockColor, blockAO, uvRect, brOffX, brOffZ);
                         }
                         break;
                 }

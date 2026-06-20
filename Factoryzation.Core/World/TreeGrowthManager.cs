@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
 using Factoryzation.Core.Math;
 
 namespace Factoryzation.Core.World;
@@ -15,6 +16,16 @@ public enum GrowthStage
 
 public class TreeGrowthManager
 {
+    private struct BranchTip
+    {
+        public Vector3Int Position;
+        public int RemainingLength;
+        public int ThicknessIndex;
+        public int Dx;
+        public int Dz;
+        public int Dy;
+    }
+
     private struct SaplingData
     {
         public Vector3Int Position;
@@ -26,6 +37,8 @@ public class TreeGrowthManager
         public int TargetBranches;
         public int MaxBranchLength;
         public List<Vector3Int> LeafPositions;
+        public List<Vector3Int> BranchPositions;
+        public List<BranchTip> ActiveBranchTips;
         public int LeavesGrown;
         public Random Rng;
     }
@@ -33,6 +46,7 @@ public class TreeGrowthManager
     private readonly List<SaplingData> _saplings = new();
     private readonly HashSet<Vector3Int> _dirtyChunks = new();
     private readonly Random _rng;
+    private readonly ThreadLocal<Random> _threadRng;
 
     private const float TrunkGrowInterval = 0.3f;
     private const float BranchGrowInterval = 0.5f;
@@ -43,6 +57,14 @@ public class TreeGrowthManager
     private const int DefaultBranchCount = 3;
     private const int DefaultBranchLength = 3;
     private const int LeafRadius = 2;
+
+    private static readonly int[][] BranchDirections =
+    [
+        [1, 0], [-1, 0], [0, 1], [0, -1]
+    ];
+
+    private const float ForkChance = 0.35f;
+    private const int MinForkLength = 2;
 
     private static readonly BlockId[] TrunkBlocksByHeight =
     [
@@ -76,7 +98,10 @@ public class TreeGrowthManager
     public TreeGrowthManager(int seed = 42)
     {
         _rng = new Random(seed);
+        _threadRng = new ThreadLocal<Random>(() => new Random(Interlocked.Increment(ref _rngSeedCounter)));
     }
+
+    private static int _rngSeedCounter;
 
     public void AddSapling(int wx, int wy, int wz)
     {
@@ -91,9 +116,235 @@ public class TreeGrowthManager
             TargetBranches = _rng.Next(2, DefaultBranchCount + 1),
             MaxBranchLength = _rng.Next(2, DefaultBranchLength + 1),
             LeafPositions = new List<Vector3Int>(),
+            BranchPositions = new List<Vector3Int>(),
+            ActiveBranchTips = new List<BranchTip>(),
             LeavesGrown = 0,
             Rng = new Random(_rng.Next())
         });
+    }
+
+    public void InstantGrowTree(int wx, int wy, int wz, Chunk chunk)
+    {
+        var rng = _threadRng.Value!;
+        int targetHeight = rng.Next(MinTrunkHeight, MaxTrunkHeight + 1);
+        int targetBranches = rng.Next(2, DefaultBranchCount + 1);
+        int maxBranchLength = rng.Next(2, DefaultBranchLength + 1);
+
+        GrowRootsInstant(wx, wy, wz, chunk, rng);
+        GrowTrunkInstant(wx, wy, wz, targetHeight, chunk);
+        GrowBranchesInstant(wx, wy, wz, targetHeight, targetBranches, maxBranchLength, chunk, rng);
+    }
+
+    private void GrowRootsInstant(int wx, int wy, int wz, Chunk chunk, Random rng)
+    {
+        int rootLen = rng.Next(2, 4);
+        int[][] rootDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        int rootCount = WeightedRootCount(rng);
+
+        for (int i = 0; i < rootCount; i++)
+        {
+            int j = rng.Next(i, rootDirs.Length);
+            (rootDirs[i], rootDirs[j]) = (rootDirs[j], rootDirs[i]);
+        }
+
+        for (int i = 0; i < rootCount; i++)
+        {
+            int[] dir = rootDirs[i];
+            int rx = wx;
+            int ry = wy;
+            int rz = wz;
+
+            for (int s = 0; s < rootLen; s++)
+            {
+                rx += dir[0];
+                rz += dir[1];
+
+                if (GetChunkBlock(chunk, rx, ry, wz) == BlockId.Air)
+                {
+                    BlockId rootBlock = GetRootBlock(s + 1);
+                    SetChunkBlock(chunk, rx, ry, rz, rootBlock);
+
+                    while (GetChunkBlock(chunk, rx, ry - 1, rz) == BlockId.Air)
+                    {
+                        ry--;
+                        SetChunkBlock(chunk, rx, ry, rz, rootBlock);
+                    }
+                }
+            }
+        }
+    }
+
+    private void GrowTrunkInstant(int wx, int wy, int wz, int targetHeight, Chunk chunk)
+    {
+        for (int h = 1; h <= targetHeight; h++)
+        {
+            int y = wy + h - 1;
+            if (GetChunkBlock(chunk, wx, y, wz) == BlockId.Air)
+            {
+                SetChunkBlock(chunk, wx, y, wz, GetTrunkBlock(h));
+            }
+        }
+    }
+
+    private void GrowBranchesInstant(int wx, int wy, int wz, int targetHeight, int targetBranches,
+        int maxBranchLength, Chunk chunk, Random rng)
+    {
+        var branchPositions = new List<Vector3Int>();
+        var activeTips = new List<BranchTip>();
+        int topY = wy + targetHeight - 1;
+
+        for (int i = 0; i < targetBranches; i++)
+        {
+            int[] dir = BranchDirections[rng.Next(BranchDirections.Length)];
+            int branchY = System.Math.Max(wy + 3, topY - rng.Next(0, 3));
+            int branchLen = rng.Next(2, maxBranchLength + 2);
+
+            activeTips.Add(new BranchTip
+            {
+                Position = new Vector3Int(wx, branchY, wz),
+                RemainingLength = branchLen,
+                ThicknessIndex = 0,
+                Dx = dir[0],
+                Dz = dir[1],
+                Dy = 0
+            });
+        }
+
+        while (activeTips.Count > 0)
+        {
+            int tipIdx = rng.Next(activeTips.Count);
+            var tip = activeTips[tipIdx];
+
+            int nx = tip.Position.X + tip.Dx;
+            int ny = tip.Position.Y + tip.Dy;
+            int nz = tip.Position.Z + tip.Dz;
+
+            BlockId existing = GetChunkBlock(chunk, nx, ny, nz);
+            if (existing == BlockId.Air || existing == BlockId.DynamicLeaves)
+            {
+                BlockId branchBlock = GetBranchBlock(tip.ThicknessIndex + 1);
+                SetChunkBlock(chunk, nx, ny, nz, branchBlock);
+                branchPositions.Add(new Vector3Int(nx, ny, nz));
+            }
+
+            tip.Position = new Vector3Int(nx, ny, nz);
+            tip.RemainingLength--;
+            tip.ThicknessIndex = System.Math.Min(tip.ThicknessIndex + 1, BranchBlocksByThickness.Length - 1);
+
+            if (tip.RemainingLength > 0 && rng.NextDouble() < ForkChance
+                && tip.RemainingLength >= MinForkLength)
+            {
+                int[] newDir = PickForkDirection(tip.Dx, tip.Dz, rng);
+                int forkLen = tip.RemainingLength / 2;
+                tip.RemainingLength -= forkLen;
+
+                activeTips.Add(new BranchTip
+                {
+                    Position = tip.Position,
+                    RemainingLength = forkLen,
+                    ThicknessIndex = tip.ThicknessIndex,
+                    Dx = newDir[0],
+                    Dz = newDir[1],
+                    Dy = tip.Dy
+                });
+            }
+
+            if (tip.RemainingLength <= 0)
+                activeTips.RemoveAt(tipIdx);
+            else
+                activeTips[tipIdx] = tip;
+        }
+
+        GrowLeavesInstant(wx, wy, wz, targetHeight, branchPositions, chunk);
+    }
+
+    private void GrowLeavesInstant(int wx, int wy, int wz, int targetHeight,
+        List<Vector3Int> branchPositions, Chunk chunk)
+    {
+        int topY = wy + targetHeight - 1;
+
+        foreach (var bp in branchPositions)
+        {
+            for (int dy = -LeafRadius; dy <= LeafRadius; dy++)
+            for (int dx = -LeafRadius; dx <= LeafRadius; dx++)
+            for (int dz = -LeafRadius; dz <= LeafRadius; dz++)
+            {
+                if (dx * dx + dy * dy + dz * dz > (LeafRadius + 0.5f) * (LeafRadius + 0.5f)) continue;
+
+                int lx = bp.X + dx;
+                int ly = bp.Y + dy;
+                int lz = bp.Z + dz;
+
+                if (GetChunkBlock(chunk, lx, ly, lz) == BlockId.Air)
+                {
+                    if (IsNearTreeWoodInstant(chunk, lx, ly, lz))
+                    {
+                        SetChunkBlock(chunk, lx, ly, lz, BlockId.DynamicLeaves);
+                    }
+                }
+            }
+        }
+
+        for (int dy = -1; dy <= LeafRadius + 1; dy++)
+        {
+            int y = topY + dy;
+            int radius = dy <= 0 ? LeafRadius + 1 : LeafRadius;
+
+            for (int dx = -radius; dx <= radius; dx++)
+            for (int dz = -radius; dz <= radius; dz++)
+            {
+                if (dx * dx + dz * dz > (radius + 0.5f) * (radius + 0.5f)) continue;
+
+                int lx = wx + dx;
+                int lz = wz + dz;
+
+                if (GetChunkBlock(chunk, lx, y, lz) == BlockId.Air)
+                {
+                    if (IsNearTreeWoodInstant(chunk, lx, y, lz))
+                    {
+                        SetChunkBlock(chunk, lx, y, lz, BlockId.DynamicLeaves);
+                    }
+                }
+            }
+        }
+    }
+
+    private static bool IsNearTreeWoodInstant(Chunk chunk, int x, int y, int z)
+    {
+        for (int bx = -1; bx <= 1; bx++)
+        for (int by = -1; by <= 1; by++)
+        for (int bz = -1; bz <= 1; bz++)
+        {
+            if (bx == 0 && by == 0 && bz == 0) continue;
+            BlockId nb = GetChunkBlock(chunk, x + bx, y + by, z + bz);
+            if (BlockClassifier.IsTreeWood(nb))
+                return true;
+        }
+        return false;
+    }
+
+    private static BlockId GetChunkBlock(Chunk chunk, int wx, int wy, int wz)
+    {
+        int lx = wx - chunk.ChunkCoord.X * Chunk.Size;
+        int ly = wy - chunk.ChunkCoord.Y * Chunk.Size;
+        int lz = wz - chunk.ChunkCoord.Z * Chunk.Size;
+
+        if (lx < 0 || lx >= Chunk.Size || ly < 0 || ly >= Chunk.Size || lz < 0 || lz >= Chunk.Size)
+            return BlockId.Air;
+
+        return chunk.GetVoxel(lx, ly, lz);
+    }
+
+    private static void SetChunkBlock(Chunk chunk, int wx, int wy, int wz, BlockId block)
+    {
+        int lx = wx - chunk.ChunkCoord.X * Chunk.Size;
+        int ly = wy - chunk.ChunkCoord.Y * Chunk.Size;
+        int lz = wz - chunk.ChunkCoord.Z * Chunk.Size;
+
+        if (lx < 0 || lx >= Chunk.Size || ly < 0 || ly >= Chunk.Size || lz < 0 || lz >= Chunk.Size)
+            return;
+
+        chunk.SetVoxel(lx, ly, lz, block);
     }
 
     public bool Update(float deltaTime, Func<int, int, int, BlockId> getBlock, Action<int, int, int, BlockId> setBlock)
@@ -187,9 +438,19 @@ public class TreeGrowthManager
         int rootLen = _rng.Next(2, 4);
         int[][] rootDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-        foreach (var dir in rootDirs)
+        int rootCount = WeightedRootCount(_rng);
+
+        for (int i = 0; i < rootCount; i++)
         {
+            int j = _rng.Next(i, rootDirs.Length);
+            (rootDirs[i], rootDirs[j]) = (rootDirs[j], rootDirs[i]);
+        }
+
+        for (int i = 0; i < rootCount; i++)
+        {
+            int[] dir = rootDirs[i];
             int rx = wx;
+            int ry = wy;
             int rz = wz;
 
             for (int s = 0; s < rootLen; s++)
@@ -197,14 +458,31 @@ public class TreeGrowthManager
                 rx += dir[0];
                 rz += dir[1];
 
-                if (getBlock(rx, wy, rz) == BlockId.Air)
+                if (getBlock(rx, ry, rz) == BlockId.Air)
                 {
                     BlockId rootBlock = GetRootBlock(s + 1);
-                    setBlock(rx, wy, rz, rootBlock);
-                    MarkChunkDirty(rx, wy, rz);
+                    setBlock(rx, ry, rz, rootBlock);
+                    MarkChunkDirty(rx, ry, rz);
+
+                    while (getBlock(rx, ry - 1, rz) == BlockId.Air)
+                    {
+                        ry--;
+                        setBlock(rx, ry, rz, rootBlock);
+                        MarkChunkDirty(rx, ry, rz);
+                    }
                 }
             }
         }
+    }
+
+    private static int WeightedRootCount(Random rng)
+    {
+        int roll = rng.Next(31);
+        if (roll < 16) return 0;
+        if (roll < 24) return 1;
+        if (roll < 28) return 2;
+        if (roll < 30) return 3;
+        return 4;
     }
 
     private void UpdateBranches(ref SaplingData sapling, Func<int, int, int, BlockId> getBlock, Action<int, int, int, BlockId> setBlock)
@@ -217,53 +495,87 @@ public class TreeGrowthManager
         int wz = sapling.Position.Z;
         int topY = wy + sapling.TargetHeight - 1;
 
-        int branchStartY = topY - sapling.Rng.Next(0, 2);
-
-        int[][] horizontalDirs =
-        [
-            [1, 0], [-1, 0], [0, 1], [0, -1]
-        ];
-
-        int[] dir = horizontalDirs[sapling.Rng.Next(horizontalDirs.Length)];
-        int dx = dir[0];
-        int dz = dir[1];
-        int branchLen = sapling.Rng.Next(3, sapling.MaxBranchLength + 2);
-
-        int bx = wx;
-        int bz = wz;
-        int branchY = branchStartY;
-
-        for (int step = 1; step <= branchLen; step++)
+        if (sapling.ActiveBranchTips.Count == 0)
         {
-            int nx = bx + dx;
-            int nz = bz + dz;
-            int ny = branchY;
-
-            if (step > 1 && sapling.Rng.Next(4) == 0)
-                ny--;
-
-            BlockId existing = getBlock(nx, ny, nz);
-            if (existing == BlockId.Air || existing == BlockId.DynamicLeaves)
+            for (int i = 0; i < sapling.TargetBranches; i++)
             {
-                BlockId branchBlock = GetBranchBlock(step);
-                setBlock(nx, ny, nz, branchBlock);
-                MarkChunkDirty(nx, ny, nz);
-            }
+                int[] dir = BranchDirections[sapling.Rng.Next(BranchDirections.Length)];
+                int branchY = System.Math.Max(wy + 3, topY - sapling.Rng.Next(0, 3));
+                int branchLen = sapling.Rng.Next(2, sapling.MaxBranchLength + 2);
 
-            bx = nx;
-            bz = nz;
-            branchY = ny;
+                sapling.ActiveBranchTips.Add(new BranchTip
+                {
+                    Position = new Vector3Int(wx, branchY, wz),
+                    RemainingLength = branchLen,
+                    ThicknessIndex = 0,
+                    Dx = dir[0],
+                    Dz = dir[1],
+                    Dy = 0
+                });
+            }
         }
 
-        sapling.BranchesGrown++;
+        int tipIdx = sapling.Rng.Next(sapling.ActiveBranchTips.Count);
+        var tip = sapling.ActiveBranchTips[tipIdx];
 
-        if (sapling.BranchesGrown >= sapling.TargetBranches)
+        int nx = tip.Position.X + tip.Dx;
+        int ny = tip.Position.Y + tip.Dy;
+        int nz = tip.Position.Z + tip.Dz;
+
+        BlockId existing = getBlock(nx, ny, nz);
+        if (existing == BlockId.Air || existing == BlockId.DynamicLeaves)
+        {
+            BlockId branchBlock = GetBranchBlock(tip.ThicknessIndex + 1);
+            setBlock(nx, ny, nz, branchBlock);
+            MarkChunkDirty(nx, ny, nz);
+            sapling.BranchPositions.Add(new Vector3Int(nx, ny, nz));
+        }
+
+        tip.Position = new Vector3Int(nx, ny, nz);
+        tip.RemainingLength--;
+        tip.ThicknessIndex = System.Math.Min(tip.ThicknessIndex + 1, BranchBlocksByThickness.Length - 1);
+
+        if (tip.RemainingLength > 0 && sapling.Rng.NextDouble() < ForkChance
+            && tip.RemainingLength >= MinForkLength)
+        {
+            int[] newDir = PickForkDirection(tip.Dx, tip.Dz, sapling.Rng);
+            int forkLen = tip.RemainingLength / 2;
+            tip.RemainingLength -= forkLen;
+
+            sapling.ActiveBranchTips.Add(new BranchTip
+            {
+                Position = tip.Position,
+                RemainingLength = forkLen,
+                ThicknessIndex = tip.ThicknessIndex,
+                Dx = newDir[0],
+                Dz = newDir[1],
+                Dy = tip.Dy
+            });
+        }
+
+        if (tip.RemainingLength <= 0)
+            sapling.ActiveBranchTips.RemoveAt(tipIdx);
+        else
+            sapling.ActiveBranchTips[tipIdx] = tip;
+
+        if (sapling.ActiveBranchTips.Count == 0)
         {
             sapling.LeafPositions = ComputeLeafPositions(sapling, getBlock);
             sapling.LeavesGrown = 0;
             sapling.Stage = GrowthStage.GrowingLeaves;
             sapling.GrowTimer = 0f;
         }
+    }
+
+    private static int[] PickForkDirection(int curDx, int curDz, Random rng)
+    {
+        var candidates = new List<int[]>(BranchDirections.Length);
+        foreach (var dir in BranchDirections)
+        {
+            if (dir[0] != curDx || dir[1] != curDz)
+                candidates.Add(dir);
+        }
+        return candidates[rng.Next(candidates.Count)];
     }
 
     private void UpdateLeaves(ref SaplingData sapling, Func<int, int, int, BlockId> getBlock, Action<int, int, int, BlockId> setBlock)
@@ -293,6 +605,29 @@ public class TreeGrowthManager
     private List<Vector3Int> ComputeLeafPositions(SaplingData sapling, Func<int, int, int, BlockId> getBlock)
     {
         var positions = new List<Vector3Int>();
+
+        foreach (var bp in sapling.BranchPositions)
+        {
+            for (int dy = -LeafRadius; dy <= LeafRadius; dy++)
+            for (int dx = -LeafRadius; dx <= LeafRadius; dx++)
+            for (int dz = -LeafRadius; dz <= LeafRadius; dz++)
+            {
+                if (dx * dx + dy * dy + dz * dz > (LeafRadius + 0.5f) * (LeafRadius + 0.5f)) continue;
+
+                int lx = bp.X + dx;
+                int ly = bp.Y + dy;
+                int lz = bp.Z + dz;
+
+                if (getBlock(lx, ly, lz) == BlockId.Air)
+                {
+                    if (IsNearTreeWood(getBlock, lx, ly, lz))
+                    {
+                        positions.Add(new Vector3Int(lx, ly, lz));
+                    }
+                }
+            }
+        }
+
         int wx = sapling.Position.X;
         int wy = sapling.Position.Y;
         int wz = sapling.Position.Z;
@@ -332,20 +667,10 @@ public class TreeGrowthManager
         {
             if (bx == 0 && by == 0 && bz == 0) continue;
             BlockId nb = getBlock(x + bx, y + by, z + bz);
-            if (IsTreeWood(nb))
+            if (BlockClassifier.IsTreeWood(nb))
                 return true;
         }
         return false;
-    }
-
-    private static bool IsTreeWood(BlockId id)
-    {
-        return id == BlockId.Branch || id == BlockId.Branch8 || id == BlockId.Branch6 || id == BlockId.Branch4 ||
-               id == BlockId.Root || id == BlockId.Root8 || id == BlockId.Root6 || id == BlockId.Root4 ||
-               id == BlockId.Wood ||
-               id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
-               id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
-               id == BlockId.Trunk8 || id == BlockId.Trunk4;
     }
 
     private static BlockId GetTrunkBlock(int heightFromBase)
@@ -399,9 +724,7 @@ public class TreeGrowthManager
             {
                 if (bx == 0 && by == 0 && bz == 0) continue;
                 BlockId nb = world.GetBlock(nx + bx, ny + by, nz + bz);
-                if (nb == BlockId.Branch || nb == BlockId.Branch8 || nb == BlockId.Branch6 || nb == BlockId.Branch4 ||
-                    nb == BlockId.Root || nb == BlockId.Root8 || nb == BlockId.Root6 || nb == BlockId.Root4 ||
-                    nb == BlockId.Wood)
+                if (BlockClassifier.IsBranchOrRoot(nb) || nb == BlockId.Wood)
                     nearBranch = true;
             }
 
