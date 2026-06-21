@@ -120,13 +120,20 @@ public static class MovementSystem
 
     private static void HandleJump(ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour)
     {
-        if (!input.JumpPressed) return;
-
         if (phys.IsFlying)
         {
-            vel.Value = new Vector3(vel.Value.X, JumpForce, vel.Value.Z);
+            if (input.FlyUpHeld)
+            {
+                vel.Value = new Vector3(vel.Value.X, FlySpeed, vel.Value.Z);
+            }
+            else if (input.FlyDownHeld)
+            {
+                vel.Value = new Vector3(vel.Value.X, -FlySpeed, vel.Value.Z);
+            }
             return;
         }
+
+        if (!input.JumpPressed) return;
 
         if (parkour.IsWallRunning)
         {

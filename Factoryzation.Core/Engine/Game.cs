@@ -15,6 +15,7 @@ public class Game
     private IWindow _window = null!;
     private GL? _gl;
     private GLRenderer? _renderer;
+    private MenuUI? _menu;
 
     private VoxelWorld? _world;
     private WorldFacade? _ecs;
@@ -28,7 +29,7 @@ public class Game
     private Vector2 _lastMousePos;
 
     private bool _lastSpaceState;
-    private bool _mouseCaptured = true;
+    private bool _mouseCaptured;
     private bool _initialized;
 
     private Vector3Int? _targetedBlock;
@@ -48,12 +49,21 @@ public class Game
     private float _totalTime;
 
     private const int HotbarSize = 9;
-    private BlockId[] _hotbar = new BlockId[HotbarSize];
+    private Inventory? _inventory;
     private int _selectedSlot;
+    private bool _inventoryOpen;
+    private int _creativeScrollOffset;
+
+    private GameMode _gameMode = GameMode.Survival;
+
+    private float _doubleSpaceTimer;
+    private const float DoubleSpaceWindow = 0.3f;
 
     private const int DefaultWindowWidth = 1280;
     private const int DefaultWindowHeight = 720;
     private bool _isFullscreen;
+
+    private GameState _gameState = GameState.MainMenu;
 
     public void Run()
     {
@@ -98,29 +108,8 @@ public class Game
             _renderer.Initialize(_gl);
             Console.WriteLine("[Game] Renderer initialized");
 
-            _world = new VoxelWorld(seed: 42);
-            _world.RenderDistance = 4;
-            _world.OnChunkUnloaded += coord => _renderer?.DestroyChunkBuffer(coord);
-            _world.UpdateChunksAroundPlayer(Vector3.Zero);
-
-            _ecs = new WorldFacade();
-            var spawnPos = FindSpawnPosition();
-            _ecs.CreatePlayer(spawnPos);
-            _yaw = -90f;
-            _pitch = 0f;
-
-            _hotbar[0] = BlockId.Stone;
-            _hotbar[1] = BlockId.Dirt;
-            _hotbar[2] = BlockId.Grass;
-            _hotbar[3] = BlockId.Wood;
-            _hotbar[4] = BlockId.Leaves;
-            _hotbar[5] = BlockId.Sand;
-            _hotbar[6] = BlockId.Glass;
-            _hotbar[7] = BlockId.Sapling;
-            _hotbar[8] = BlockId.Branch;
-            _selectedSlot = 0;
-
-            Console.WriteLine($"[Game] Player at {_ecs.GetPlayerPosition()}");
+            _menu = new MenuUI(_gl);
+            Console.WriteLine("[Game] Menu initialized");
 
             _inputContext = _window.CreateInput();
             _keyboard = _inputContext.Keyboards.Count > 0 ? _inputContext.Keyboards[0] : null;
@@ -128,56 +117,21 @@ public class Game
 
             if (_mouse != null)
             {
-                _mouse.Cursor.CursorMode = CursorMode.Disabled;
                 _lastMousePos = new Vector2(0f, 0f);
             }
 
             if (_keyboard != null)
             {
-                _keyboard.KeyDown += (_, key, _) =>
-                {
-                    if (key == Key.Escape)
-                        _window.Close();
-                    if (key == Key.F1)
-                    {
-                        _mouseCaptured = !_mouseCaptured;
-                        if (_mouse != null)
-                            _mouse.Cursor.CursorMode = _mouseCaptured ? CursorMode.Disabled : CursorMode.Normal;
-                    }
-                    if (key == Key.F11)
-                    {
-                        ToggleFullscreen();
-                    }
-                    if (key == Key.F3)
-                    {
-                        _showFps = !_showFps;
-                    }
-
-                    int slot = key switch
-                    {
-                        Key.Number1 => 0,
-                        Key.Number2 => 1,
-                        Key.Number3 => 2,
-                        Key.Number4 => 3,
-                        Key.Number5 => 4,
-                        Key.Number6 => 5,
-                        Key.Number7 => 6,
-                        Key.Number8 => 7,
-                        Key.Number9 => 8,
-                        _ => -1
-                    };
-                    if (slot >= 0) _selectedSlot = slot;
-                };
+                _keyboard.KeyDown += OnKeyDown;
             }
 
             if (_mouse != null)
             {
-                _mouse.Scroll += (_, scroll) =>
-                {
-                    int delta = scroll.Y > 0 ? 1 : scroll.Y < 0 ? -1 : 0;
-                    if (delta != 0)
-                        _selectedSlot = ((_selectedSlot - delta) % HotbarSize + HotbarSize) % HotbarSize;
-                };
+                _mouse.Cursor.CursorMode = CursorMode.Normal;
+                _mouse.MouseDown += OnMouseDown;
+                _mouse.MouseUp += OnMouseUp;
+                _mouse.MouseMove += OnMouseMove;
+                _mouse.Scroll += OnMouseScroll;
             }
 
             _initialized = true;
@@ -188,6 +142,240 @@ public class Game
             Console.Error.WriteLine($"[Game] INIT FAILED: {ex}");
             throw;
         }
+    }
+
+    private void OnKeyDown(IKeyboard keyboard, Key key, int code)
+    {
+        if (_menu != null)
+            _gameState = _menu.State;
+
+        if (_gameState != GameState.Playing)
+        {
+            if (key == Key.Escape)
+            {
+                if (_gameState == GameState.CreateWorld || _gameState == GameState.WorldSelect)
+                {
+                    _gameState = GameState.MainMenu;
+                    _menu!.State = GameState.MainMenu;
+                }
+                else if (_gameState == GameState.MainMenu)
+                {
+                    _window.Close();
+                }
+            }
+            return;
+        }
+
+        if (key == Key.Escape)
+        {
+            if (_inventoryOpen)
+            {
+                _inventoryOpen = false;
+                _mouseCaptured = true;
+                if (_mouse != null)
+                    _mouse.Cursor.CursorMode = CursorMode.Disabled;
+                return;
+            }
+            _gameState = GameState.MainMenu;
+            _menu!.State = GameState.MainMenu;
+            _mouseCaptured = false;
+            if (_mouse != null)
+                _mouse.Cursor.CursorMode = CursorMode.Normal;
+            return;
+        }
+
+        if (key == Key.E)
+        {
+            _inventoryOpen = !_inventoryOpen;
+            if (_inventoryOpen)
+            {
+                _mouseCaptured = false;
+                if (_mouse != null)
+                    _mouse.Cursor.CursorMode = CursorMode.Normal;
+            }
+            else
+            {
+                _mouseCaptured = true;
+                if (_mouse != null)
+                    _mouse.Cursor.CursorMode = CursorMode.Disabled;
+            }
+            return;
+        }
+
+        if (_inventoryOpen) return;
+
+        if (key == Key.F1)
+        {
+            _mouseCaptured = !_mouseCaptured;
+            if (_mouse != null)
+                _mouse.Cursor.CursorMode = _mouseCaptured ? CursorMode.Disabled : CursorMode.Normal;
+        }
+        if (key == Key.F11)
+        {
+            ToggleFullscreen();
+        }
+        if (key == Key.F3)
+        {
+            _showFps = !_showFps;
+        }
+
+        int slot = key switch
+        {
+            Key.Number1 => 0,
+            Key.Number2 => 1,
+            Key.Number3 => 2,
+            Key.Number4 => 3,
+            Key.Number5 => 4,
+            Key.Number6 => 5,
+            Key.Number7 => 6,
+            Key.Number8 => 7,
+            Key.Number9 => 8,
+            _ => -1
+        };
+        if (slot >= 0) _selectedSlot = slot;
+    }
+
+    private void OnMouseDown(IMouse mouse, MouseButton button)
+    {
+        if (_menu != null)
+            _gameState = _menu.State;
+
+        if (_gameState != GameState.Playing)
+        {
+            if (button == MouseButton.Left)
+            {
+                var pos = mouse.Position;
+                _menu?.HandleMouseDown(pos.X, pos.Y, _window.Size.X, _window.Size.Y);
+
+                if (_menu?.QuitRequested == true)
+                {
+                    _window.Close();
+                    return;
+                }
+
+                if (_menu?.StartGameRequested == true)
+                {
+                    _menu.StartGameRequested = false;
+                    StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
+                }
+            }
+            return;
+        }
+
+        if (button == MouseButton.Left && _mouseCaptured)
+        {
+        }
+
+        if (_inventoryOpen && button == MouseButton.Left)
+        {
+            var pos = mouse.Position;
+            HandleInventoryClick(pos.X, pos.Y, _window.Size.X, _window.Size.Y);
+        }
+    }
+
+    private void OnMouseUp(IMouse mouse, MouseButton button)
+    {
+        if (_menu != null)
+            _gameState = _menu.State;
+
+        if (_gameState != GameState.Playing)
+        {
+            _menu?.HandleMouseUp();
+            return;
+        }
+    }
+
+    private void OnMouseMove(IMouse mouse, Vector2 position)
+    {
+        if (_menu != null)
+            _gameState = _menu.State;
+
+        if (_gameState != GameState.Playing)
+        {
+            _menu?.HandleMouseMove(position.X, position.Y, _window.Size.X, _window.Size.Y);
+            return;
+        }
+
+        if (_mouseCaptured)
+        {
+            float deltaX = position.X - _lastMousePos.X;
+            float deltaY = position.Y - _lastMousePos.Y;
+            _yaw += deltaX * CameraSyncSystem.Sensitivity;
+            _pitch -= deltaY * CameraSyncSystem.Sensitivity;
+            _pitch = MathHelper.Clamp(_pitch, -89f, 89f);
+        }
+        _lastMousePos = position;
+    }
+
+    private void OnMouseScroll(IMouse mouse, ScrollWheel scroll)
+    {
+        if (_menu != null)
+            _gameState = _menu.State;
+
+        if (_gameState != GameState.Playing)
+        {
+            _menu?.HandleScroll(scroll.Y);
+            return;
+        }
+
+        if (_inventoryOpen)
+        {
+            int scrollDelta = scroll.Y > 0 ? -1 : scroll.Y < 0 ? 1 : 0;
+            _creativeScrollOffset += scrollDelta;
+            if (_creativeScrollOffset < 0) _creativeScrollOffset = 0;
+            return;
+        }
+
+        int delta = scroll.Y > 0 ? 1 : scroll.Y < 0 ? -1 : 0;
+        if (delta != 0)
+            _selectedSlot = ((_selectedSlot - delta) % HotbarSize + HotbarSize) % HotbarSize;
+    }
+
+    private void StartGame(int seed, GameMode mode)
+    {
+        Console.WriteLine($"[Game] Starting game with seed {seed}, mode {mode}");
+
+        _gameMode = mode;
+        _world?.Dispose();
+
+        _world = new VoxelWorld(seed: seed);
+        _world.RenderDistance = 4;
+        _world.OnChunkUnloaded += coord => _renderer?.DestroyChunkBuffer(coord);
+        _world.UpdateChunksAroundPlayer(Vector3.Zero);
+
+        _ecs?.Dispose();
+        _ecs = new WorldFacade();
+        var spawnPos = FindSpawnPosition();
+        _ecs.CreatePlayer(spawnPos);
+        _yaw = -90f;
+        _pitch = 0f;
+
+        _inventory = new Inventory(mode);
+
+        if (mode == GameMode.Creative)
+        {
+            _inventory.SetHotbarBlocks([
+                BlockId.Dustone, BlockId.Dirt, BlockId.Grass, BlockId.Wood, BlockId.Leaves,
+                BlockId.Sand, BlockId.Glass, BlockId.Water, BlockId.Branch
+            ]);
+        }
+        else
+        {
+            _inventory.SetHotbarBlocks([
+                BlockId.Air, BlockId.Air, BlockId.Air, BlockId.Air, BlockId.Air,
+                BlockId.Air, BlockId.Air, BlockId.Air, BlockId.Air
+            ]);
+        }
+        _selectedSlot = 0;
+
+        _gameState = GameState.Playing;
+        _menu!.State = GameState.Playing;
+
+        _mouseCaptured = true;
+        if (_mouse != null)
+            _mouse.Cursor.CursorMode = CursorMode.Disabled;
+
+        Console.WriteLine($"[Game] Player at {_ecs.GetPlayerPosition()}, mode={mode}");
     }
 
     private Vector3 FindSpawnPosition()
@@ -209,7 +397,7 @@ public class Game
 
     private void OnUpdate(double dt)
     {
-        if (!_initialized || _ecs == null || _world == null) return;
+        if (!_initialized) return;
 
         try
         {
@@ -225,16 +413,12 @@ public class Game
                 _fpsTimer -= 1.0;
             }
 
-            if (_mouse != null && _mouseCaptured)
-            {
-                var currentPos = _mouse.Position;
-                float deltaX = currentPos.X - _lastMousePos.X;
-                float deltaY = currentPos.Y - _lastMousePos.Y;
-                _yaw += deltaX * CameraSyncSystem.Sensitivity;
-                _pitch -= deltaY * CameraSyncSystem.Sensitivity;
-                _pitch = MathHelper.Clamp(_pitch, -89f, 89f);
-                _lastMousePos = currentPos;
-            }
+            if (_menu != null)
+                _gameState = _menu.State;
+
+            if (_gameState != GameState.Playing || _ecs == null || _world == null) return;
+
+            if (_inventoryOpen) return;
 
             Vector3 moveInput = Vector3.Zero;
             if (_keyboard != null)
@@ -249,10 +433,41 @@ public class Game
             bool jumpPressed = spaceHeld && !_lastSpaceState;
             _lastSpaceState = spaceHeld;
 
-            bool sprintHeld = _keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false;
-            bool crouchHeld = _keyboard?.IsKeyPressed(Key.ControlLeft) ?? false;
-            bool flyHeld = _keyboard?.IsKeyPressed(Key.F) ?? false;
+            bool flyHeld = false;
+            if (_gameMode == GameMode.Creative && _ecs != null)
+            {
+                if (jumpPressed)
+                {
+                    if (_doubleSpaceTimer > 0f)
+                    {
+                        bool wasFlying = _ecs.IsPlayerFlying();
+                        _ecs.SetPlayerFlying(!wasFlying);
+                        _doubleSpaceTimer = 0f;
+                    }
+                    else
+                    {
+                        _doubleSpaceTimer = DoubleSpaceWindow;
+                    }
+                }
+                _doubleSpaceTimer = MathF.Max(0f, _doubleSpaceTimer - deltaTime);
+
+                if (_ecs.IsPlayerFlying())
+                {
+                    flyHeld = true;
+                }
+            }
+
+            bool sprintHeld = _keyboard?.IsKeyPressed(Key.ControlLeft) ?? false;
+            bool crouchHeld = _keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false;
             bool dashPressed = _keyboard?.IsKeyPressed(Key.AltLeft) ?? false;
+
+            bool flyUpHeld = false;
+            bool flyDownHeld = false;
+            if (_gameMode == GameMode.Creative && _ecs != null && _ecs.IsPlayerFlying())
+            {
+                flyUpHeld = spaceHeld;
+                flyDownHeld = crouchHeld;
+            }
 
             var input = new CMoveInput
             {
@@ -261,6 +476,8 @@ public class Game
                 SprintHeld = sprintHeld,
                 CrouchHeld = crouchHeld,
                 FlyHeld = flyHeld,
+                FlyUpHeld = flyUpHeld,
+                FlyDownHeld = flyDownHeld,
                 DashPressed = dashPressed,
                 Yaw = _yaw,
                 Pitch = _pitch
@@ -314,16 +531,28 @@ public class Game
                     _miningProgress = 0f;
                 }
 
-                float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _ecs.GetPlayerToolSpeedMultiplier());
-                if (miningTime <= 0f) miningTime = 0.1f;
-
-                _miningProgress += deltaTime;
-
-                if (_miningProgress >= miningTime)
+                if (_gameMode == GameMode.Creative)
                 {
+                    BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
                     _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
                     _miningTarget = null;
                     _miningProgress = 0f;
+                }
+                else
+                {
+                    float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _ecs.GetPlayerToolSpeedMultiplier());
+                    if (miningTime <= 0f) miningTime = 0.1f;
+
+                    _miningProgress += deltaTime;
+
+                    if (_miningProgress >= miningTime)
+                    {
+                        BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                        _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+                        _inventory?.AddBlock(minedBlock, 1);
+                        _miningTarget = null;
+                        _miningProgress = 0f;
+                    }
                 }
             }
             else
@@ -338,7 +567,7 @@ public class Game
             _miningProgress = 0f;
         }
 
-        if (rightClicked)
+        if (rightClicked && _inventory != null)
         {
             var ray = new Ray(eye.Value, forward, 6f);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal))
@@ -351,7 +580,14 @@ public class Game
                 var blockBox = new AABB(new Vector3(px, py, pz), new Vector3(px + 1, py + 1, pz + 1));
 
                 if (!playerBox.Intersects(blockBox))
-                    _world.SetBlock(px, py, pz, _hotbar[_selectedSlot]);
+                {
+                    BlockId blockToPlace = _inventory.GetBlock(_selectedSlot);
+                    if (blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
+                    {
+                        _world.SetBlock(px, py, pz, blockToPlace);
+                        _inventory.ConsumeBlock(_selectedSlot);
+                    }
+                }
             }
         }
     }
@@ -379,12 +615,61 @@ public class Game
         }
     }
 
+    private void HandleInventoryClick(float mouseX, float mouseY, int screenW, int screenH)
+    {
+        if (_inventory == null) return;
+
+        float nx = (mouseX / screenW) * 2f - 1f;
+        float ny = 1f - (mouseY / screenH) * 2f;
+
+        float slotSize = 0.07f;
+        float gap = 0.005f;
+
+        if (_gameMode == GameMode.Creative)
+        {
+            var allBlocks = Inventory.GetAllBlockIds();
+            int totalRows = (int)MathF.Ceiling(allBlocks.Length / (float)Inventory.GridCols);
+
+            float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
+            float gridHeight = totalRows * slotSize + (totalRows - 1) * gap;
+            float startX = -gridWidth / 2f;
+            float startY = 0.6f + _creativeScrollOffset * (slotSize + gap);
+
+            for (int i = 0; i < allBlocks.Length; i++)
+            {
+                int col = i % Inventory.GridCols;
+                int row = i / Inventory.GridCols;
+
+                float sx = startX + col * (slotSize + gap);
+                float sy = startY - row * (slotSize + gap);
+
+                if (nx >= sx && nx <= sx + slotSize && ny >= sy && ny <= sy + slotSize)
+                {
+                    _inventory.SetSlot(_selectedSlot, allBlocks[i], 999);
+                    return;
+                }
+            }
+        }
+    }
+
     private void OnRender(double dt)
     {
-        if (!_initialized || _ecs == null || _renderer == null || _world == null) return;
+        if (!_initialized) return;
 
         try
         {
+            if (_menu != null)
+                _gameState = _menu.State;
+
+            if (_gameState != GameState.Playing)
+            {
+                _gl!.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                _menu?.Render((float)_totalTime);
+                return;
+            }
+
+            if (_ecs == null || _renderer == null || _world == null) return;
+
             if (_world.ConsumeMeshesUpdated())
             {
                 if (_world.ConsumeUpdatedMeshes(_meshUpdateBuffer))
@@ -437,14 +722,31 @@ public class Game
             float miningProgress = 0f;
             if (_miningTarget.HasValue && _world != null)
             {
-                miningTime = _world.GetBlockMiningTime(_miningTarget.Value.X, _miningTarget.Value.Y, _miningTarget.Value.Z, _ecs.GetPlayerToolSpeedMultiplier());
+                if (_gameMode == GameMode.Creative)
+                {
+                    miningTime = 0.01f;
+                }
+                else
+                {
+                    miningTime = _world.GetBlockMiningTime(_miningTarget.Value.X, _miningTarget.Value.Y, _miningTarget.Value.Z, _ecs.GetPlayerToolSpeedMultiplier());
+                }
                 miningProgress = _miningProgress;
             }
-            _renderer.RenderHotbar(_hotbar, _selectedSlot, miningProgress, miningTime);
+            _renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[HotbarSize], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts());
 
             if (isUnderwater)
             {
                 _renderer.RenderWaterOverlay(0.35f);
+            }
+
+            if (_inventoryOpen)
+            {
+                _renderer.RenderInventory(
+                    _inventory?.GetGridBlocks() ?? new BlockId[Inventory.GridSize],
+                    _inventory?.GetGridCounts() ?? new int[Inventory.GridSize],
+                    _gameMode,
+                    _totalTime,
+                    _creativeScrollOffset);
             }
 
             if (_showFps)
@@ -463,6 +765,7 @@ public class Game
         _ecs?.Dispose();
         _world?.Dispose();
         _renderer?.Dispose();
+        _menu?.Dispose();
         _inputContext?.Dispose();
     }
 

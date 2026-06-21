@@ -65,6 +65,20 @@ public sealed class WorldFacade : IDisposable
         return _playerEntity.Get<CMoveInput>();
     }
 
+    public bool IsPlayerFlying()
+    {
+        if (!_playerEntity.IsAlive()) return false;
+        return _playerEntity.Get<CPhysics>().IsFlying;
+    }
+
+    public void SetPlayerFlying(bool flying)
+    {
+        if (!_playerEntity.IsAlive()) return;
+        var phys = _playerEntity.Get<CPhysics>();
+        phys.IsFlying = flying;
+        _playerEntity.Set(phys);
+    }
+
     public float GetPlayerToolSpeedMultiplier()
     {
         if (!_playerEntity.IsAlive()) return 1.0f;

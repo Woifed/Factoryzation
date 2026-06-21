@@ -31,6 +31,8 @@ public record struct CMoveInput
     public bool SprintHeld;
     public bool CrouchHeld;
     public bool FlyHeld;
+    public bool FlyUpHeld;
+    public bool FlyDownHeld;
     public bool DashPressed;
     public float Yaw;
     public float Pitch;

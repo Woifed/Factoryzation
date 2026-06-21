@@ -45,11 +45,6 @@ float fbm(vec2 p) {
     return value;
 }
 
-vec2 random2(vec2 st) {
-    st = vec2(dot(st, vec2(127.1, 311.7)), dot(st, vec2(269.5, 183.3)));
-    return fract(sin(st) * 43758.5453123);
-}
-
 float causticNoise(vec2 uv, float t) {
     vec2 p = uv * 6.0;
     float c = 0.0;
@@ -72,30 +67,6 @@ float causticNoise(vec2 uv, float t) {
     c2 *= 0.333;
     c2 = pow(c2, 4.0) * 1.2;
     return clamp(c + c2, 0.0, 1.0);
-}
-
-float voronoi(vec2 uv, out float outSecondDist) {
-    vec2 i_uv = floor(uv);
-    vec2 f_uv = fract(uv);
-    float min_dist = 1.0;
-    float second_dist = 1.0;
-    for (int x = -1; x <= 1; x++) {
-        for (int y = -1; y <= 1; y++) {
-            vec2 neighbor = vec2(float(x), float(y));
-            vec2 point = random2(i_uv + neighbor);
-            point = 0.5 + 0.5 * sin(uTime * 0.4 + 6.2831 * point);
-            vec2 diff = neighbor + point - f_uv;
-            float dist = length(diff);
-            if (dist < min_dist) {
-                second_dist = min_dist;
-                min_dist = dist;
-            } else if (dist < second_dist) {
-                second_dist = dist;
-            }
-        }
-    }
-    outSecondDist = second_dist;
-    return min_dist;
 }
 
 void main() {
@@ -195,13 +166,13 @@ void main() {
 
         edgeFoam *= smoothstep(0.25, 0.65, foamDetail);
 
-        // -- Surface Foam (Voronoi + Caustic Interference) --
-        vec2 foamUV1 = waterUV * 4.0;
-        vec2 foamUV2 = (waterUV + vec2(5.3, 2.7)) * 3.2;
-        float sd1;
-        float d1 = voronoi(foamUV1, sd1);
-        float edge1 = smoothstep(0.0, 0.12, sd1 - d1);
-        float foamMask = 1.0 - edge1;
+        // -- Surface Foam (FBM Noise) --
+        vec2 foamUV1 = waterUV * 3.0 + vec2(uTime * 0.03, -uTime * 0.02);
+        vec2 foamUV2 = (waterUV + vec2(5.3, 2.7)) * 2.5 + vec2(-uTime * 0.025, uTime * 0.015);
+        float foam1 = fbm(foamUV1);
+        float foam2 = fbm(foamUV2);
+        float foamMask = (foam1 + foam2) * 0.5;
+        foamMask = smoothstep(0.35, 0.7, foamMask);
         float causticFoamMod = causticNoise(waterUV * 2.0, uTime * 1.2);
         foamMask *= 0.7 + causticFoamMod * 0.6;
         float depthFoam = foamMask * 0.35 * (1.0 - waterDepth);

@@ -97,6 +97,29 @@ public static class ChunkMesher
     private static bool IsTransparent(BlockId id)
         => id == BlockId.Air || BlockRegistry.IsTransparent(id);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float GetAxisSize(BlockId id, int face)
+    {
+        if (id == BlockId.HorizontalPlate)
+            return face is 2 or 3 ? 0.5f : 1.0f;
+        if (id == BlockId.VerticalPlate)
+            return face is 0 or 1 ? 0.5f : 1.0f;
+        return BlockRegistry.GetSize(id);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool NeighborFillsPerpendicular(BlockId neighbor, int face)
+    {
+        if (neighbor == BlockId.Stair) return false;
+        if (neighbor == BlockId.HorizontalPlate) return face is 2 or 3;
+        if (neighbor == BlockId.VerticalPlate) return face is 0 or 1;
+        if (neighbor == BlockId.Wire) return false;
+        if (BlockClassifier.IsBranchOrRoot(neighbor)) return false;
+        if (BlockRegistry.GetSize(neighbor) >= 1.0f) return true;
+        if (BlockRegistry.GetScaleWidthOnly(neighbor)) return face is 2 or 3;
+        return false;
+    }
+
     private static float GetMinConnectedTrunkSize(
         Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
     {
@@ -151,7 +174,7 @@ public static class ChunkMesher
         return (sizeX, sizeY, sizeZ);
     }
 
-    private static uint HashCell(int x, int y, int z)
+    internal static uint HashCell(int x, int y, int z)
     {
         uint h = (uint)(x * 73856093 ^ y * 19349663 ^ z * 83492791);
         h ^= h >> 13;
@@ -160,9 +183,9 @@ public static class ChunkMesher
         return h;
     }
 
-    private static float Smoothstep(float t) => t * t * (3.0f - 2.0f * t);
+    internal static float Smoothstep(float t) => t * t * (3.0f - 2.0f * t);
 
-    private static float ValueNoise3D(float fx, float fy, float fz, uint channel)
+    internal static float ValueNoise3D(float fx, float fy, float fz, uint channel)
     {
         int x0 = (int)System.Math.Floor(fx);
         int y0 = (int)System.Math.Floor(fy);
@@ -192,7 +215,7 @@ public static class ChunkMesher
         return y0n + (y1n - y0n) * tz;
     }
 
-    private static void GetBranchOffset(int wx, int wy, int wz, float blockSize, out float offsetX, out float offsetZ)
+    internal static void GetBranchOffset(int wx, int wy, int wz, float blockSize, out float offsetX, out float offsetZ)
     {
         float noiseScale = 0.35f;
         float fx = wx * noiseScale;
@@ -289,42 +312,16 @@ public static class ChunkMesher
                 block == BlockId.VerticalPlate || block == BlockId.Wire ||
                 BlockClassifier.IsBranchOrRoot(block))
             {
-                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
-                Vector3 blockColor = BlockRegistry.GetColor(block);
-                float blockAO = 1.0f;
-                int texIdx = BlockRegistry.GetTextureIndex(block, 0);
-                Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
-
-                switch (block)
+                var strategy = BlockMeshStrategyRegistry.Get(block);
+                if (strategy != null)
                 {
-                    case BlockId.Stair:
-                        MeshBuilder.Stair(verts, inds, worldPos, StairDirection.North, false, blockColor, blockAO, uvRect);
-                        break;
-                    case BlockId.HorizontalPlate:
-                        MeshBuilder.Plate(verts, inds, worldPos, PlateAxis.Horizontal, 0.125f, blockColor, blockAO, uvRect);
-                        break;
-                    case BlockId.VerticalPlate:
-                        MeshBuilder.Plate(verts, inds, worldPos, PlateAxis.VerticalX, 0.125f, blockColor, blockAO, uvRect);
-                        break;
-                    case BlockId.Wire:
-                        bool[] wConn = MeshBuilder.GetWireConnections(getWorldBlock, originX + x, originY + y, originZ + z);
-                        MeshBuilder.Wire(verts, inds, worldPos, wConn, blockColor, blockAO, uvRect);
-                        break;
-                    default:
-                        if (BlockClassifier.IsRoot(block))
-                        {
-                            bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
-                            GetBranchOffset(originX + x, originY + y, originZ + z, blockSize, out float rOffX, out float rOffZ);
-                            MeshBuilder.Root(verts, inds, worldPos, bConn, blockSize, blockColor, blockAO, uvRect, rOffX, rOffZ,
-                                getWorldBlock, originX + x, originY + y, originZ + z);
-                        }
-                        else if (BlockClassifier.IsBranch(block))
-                        {
-                            bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
-                            GetBranchOffset(originX + x, originY + y, originZ + z, blockSize, out float brOffX, out float brOffZ);
-                            MeshBuilder.Branch(verts, inds, worldPos, bConn, blockSize, blockColor, blockAO, uvRect, brOffX, brOffZ);
-                        }
-                        break;
+                    Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
+                    float blockAO = 1.0f;
+                    int texIdx = BlockRegistry.GetTextureIndex(block, 0);
+                    Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
+                    strategy.GenerateMesh(verts, inds, worldPos, block,
+                        getWorldBlock, originX + x, originY + y, originZ + z,
+                        color, blockAO, uvRect);
                 }
                 continue;
             }
@@ -340,7 +337,7 @@ public static class ChunkMesher
 
                 if (block == BlockId.Water && neighbor == BlockId.Water) continue;
 
-                float neighborSize = BlockRegistry.GetSize(neighbor);
+                float neighborAxisSize = GetAxisSize(neighbor, face);
 
                 float currentAxisSize = face switch
                 {
@@ -350,7 +347,11 @@ public static class ChunkMesher
                     _ => sizeX
                 };
 
-                if (!IsTransparent(neighbor) && neighborSize >= currentAxisSize)
+                bool fillsPerpendicular = (face is 0 or 1) ? (sizeY >= 1.0f && sizeZ >= 1.0f)
+                                          : (face is 2 or 3) ? (sizeX >= 1.0f && sizeZ >= 1.0f)
+                                          : (sizeX >= 1.0f && sizeY >= 1.0f);
+
+                if (!IsTransparent(neighbor) && neighborAxisSize >= currentAxisSize && fillsPerpendicular && NeighborFillsPerpendicular(neighbor, face))
                     continue;
 
                 uint baseIndex = (uint)verts.Count;

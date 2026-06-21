@@ -46,10 +46,14 @@ public class VoxelWorld
         return false;
     }
 
-    public VoxelWorld(int seed = 42)
+    public VoxelWorld(int seed = 42) : this(new WorldGeneratorSettings { Seed = seed })
     {
-        _generator = new WorldGenerator(seed);
-        _treeGrowth = new TreeGrowthManager(seed);
+    }
+
+    public VoxelWorld(WorldGeneratorSettings settings)
+    {
+        _generator = new WorldGenerator(settings);
+        _treeGrowth = new TreeGrowthManager(settings.Seed);
 
         _meshThread = new Thread(MeshWorkerLoop)
         {

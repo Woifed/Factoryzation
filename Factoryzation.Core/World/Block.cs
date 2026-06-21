@@ -7,7 +7,7 @@ namespace Factoryzation.Core.World;
 public enum BlockId : ushort
 {
     Air = 0,
-    Stone = 1,
+    Dustone = 1,
     Dirt = 2,
     Grass = 3,
     Wood = 4,
@@ -86,7 +86,7 @@ public static class BlockRegistry
     {
         //                                                id                          name              solid  trans  mine   color                         top side bot
         Register(new BlockData(BlockId.Air,            "Air",            false, true,  0f,    Vector3.Zero));
-        Register(new BlockData(BlockId.Stone,          "Stone",          true,  false, 3.0f,  Vector3.One,                         0, 0, 0));
+        Register(new BlockData(BlockId.Dustone,          "Dustone",          true,  false, 3.0f,  Vector3.One,                         0, 0, 0));
         Register(new BlockData(BlockId.Dirt,           "Dirt",           true,  false, 0.75f, Vector3.One,                         1, 1, 1));
         Register(new BlockData(BlockId.Grass,          "Grass",          true,  false, 0.9f,  Vector3.One,                         3, 4, 1));
         Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  Vector3.One,                         2, 2, 2));

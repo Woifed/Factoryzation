@@ -159,8 +159,8 @@ public static class MeshBuilder
         float slabY = upsideDown ? 0.5f : 0f;
         float riserY = upsideDown ? 0f : 0.5f;
 
-        AddBox(verts, inds, origin + new Vector3(0, slabY, 0),
-            new Vector3(1, 0.5f, 1), color, ao, uvRect);
+        AddBoxTiled(verts, inds, origin + new Vector3(0, slabY, 0),
+            new Vector3(1, 0.5f, 1), origin, color, ao, uvRect);
 
         (Vector3 min, Vector3 max) riser = direction switch
         {
@@ -175,8 +175,8 @@ public static class MeshBuilder
             _ => (new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))
         };
 
-        AddBox(verts, inds, origin + riser.min,
-            riser.max - riser.min, color, ao, uvRect);
+        AddBoxTiled(verts, inds, origin + riser.min,
+            riser.max - riser.min, origin, color, ao, uvRect);
     }
 
     public static void Plate(
@@ -192,7 +192,7 @@ public static class MeshBuilder
             _ => new(1, thickness, 1)
         };
 
-        AddBox(verts, inds, origin, size, color, ao, uvRect);
+        AddBoxTiled(verts, inds, origin, size, origin, color, ao, uvRect);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -395,6 +395,58 @@ public static class MeshBuilder
 
         for (int f = 0; f < 6; f++)
         {
+            Vector3 n = _normals[f];
+            Vector3[] fv = _faceVerts[f];
+
+            for (int v = 0; v < 4; v++)
+            {
+                Vector3 pos = segOrigin + fv[v] * segSize;
+                Vector3 rel = pos - blockOrigin;
+
+                float u, v_;
+                if (f == 2 || f == 3)
+                {
+                    u = uMin + rel.X * (uMax - uMin);
+                    v_ = vMin + rel.Z * (vMax - vMin);
+                }
+                else if (f == 0 || f == 1)
+                {
+                    u = uMin + rel.Z * (uMax - uMin);
+                    v_ = vMin + rel.Y * (vMax - vMin);
+                }
+                else
+                {
+                    u = uMin + rel.X * (uMax - uMin);
+                    v_ = vMin + rel.Y * (vMax - vMin);
+                }
+
+                verts.Add(new Vertex(pos, n, color, ao, new Vector2(u, v_)));
+            }
+
+            inds.Add(baseIdx);
+            inds.Add(baseIdx + 1);
+            inds.Add(baseIdx + 3);
+            inds.Add(baseIdx + 1);
+            inds.Add(baseIdx + 2);
+            inds.Add(baseIdx + 3);
+            baseIdx += 4;
+        }
+    }
+
+    public static void AddBoxCulled(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 segOrigin, Vector3 segSize,
+        Vector3 blockOrigin, Vector3 color, float ao, Vector4 uvRect,
+        Faces faces)
+    {
+        float uMin = uvRect.X, vMin = uvRect.Y;
+        float uMax = uvRect.Z, vMax = uvRect.W;
+        uint baseIdx = (uint)verts.Count;
+
+        for (int f = 0; f < 6; f++)
+        {
+            if (!faces.HasFlag((Faces)(1 << f))) continue;
+
             Vector3 n = _normals[f];
             Vector3[] fv = _faceVerts[f];
 

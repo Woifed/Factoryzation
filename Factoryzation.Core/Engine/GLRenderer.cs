@@ -52,6 +52,9 @@ public sealed class GLRenderer : IDisposable
     private uint _blockVbo;
 
     private TextureAtlas? _atlas;
+    private TextRenderer? _text;
+
+    public TextureAtlas? Atlas => _atlas;
 
 
 
@@ -72,6 +75,7 @@ public sealed class GLRenderer : IDisposable
         CompileHighlightShader();
         SetupHighlightVAO();
         SetupHUD();
+        _text = new TextRenderer(_gl, _hudProgram, _hudVao, _hudVbo);
         SetupIsometricBlock();
 
         _atlas = new TextureAtlas();
@@ -79,7 +83,7 @@ public sealed class GLRenderer : IDisposable
         byte[] waterData = WaterTexture.Generate(16);
 
         _atlas.Load(_gl, [
-            "Textures/stone.png",
+            "Textures/dustone.png",
             "Textures/dirt.png",
             "Textures/wood.png",
             "Textures/grassblocktop.png",
@@ -465,50 +469,26 @@ public sealed class GLRenderer : IDisposable
         return ((x - z) * 0.866f, y - (x + z) * 0.5f);
     }
 
-    private unsafe void RenderIsometricBlock(float centerX, float centerY, float slotSize, BlockId blockId)
+    private unsafe void DrawBoxFaces(
+        float centerX, float centerY, float s,
+        float ox, float oy, float oz, float sx, float sy, float sz,
+        float topUMin, float topUMax, float topVMin, float topVMax,
+        float sideUMin, float sideUMax, float sideVMin, float sideVMax)
     {
-        var data = BlockRegistry.Get(blockId);
+        var (tx0, ty0) = IsoProject(ox, oy + sy, oz);
+        var (tx1, ty1) = IsoProject(ox + sx, oy + sy, oz);
+        var (tx2, ty2) = IsoProject(ox + sx, oy + sy, oz + sz);
+        var (tx3, ty3) = IsoProject(ox, oy + sy, oz + sz);
 
-        _gl.Disable(EnableCap.CullFace);
+        var (rx0, ry0) = IsoProject(ox + sx, oy, oz);
+        var (rx1, ry1) = IsoProject(ox + sx, oy + sy, oz);
+        var (rx2, ry2) = IsoProject(ox + sx, oy + sy, oz + sz);
+        var (rx3, ry3) = IsoProject(ox + sx, oy, oz + sz);
 
-        _gl.UseProgram(_blockProgram);
-        _gl.BindVertexArray(_blockVao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _blockVbo);
-
-        _atlas?.Bind(TextureUnit.Texture0);
-
-        int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
-
-        int topTex = data.TopTex;
-        int sideTex = data.SideTex;
-
-        float topUMin = (float)(topTex % atlasCols) / atlasCols;
-        float topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
-        float topVMin = (float)(topTex / atlasCols) / atlasRows;
-        float topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
-
-        float sideUMin = (float)(sideTex % atlasCols) / atlasCols;
-        float sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
-        float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
-        float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
-
-        float s = slotSize * 0.3f;
-
-        var (tx0, ty0) = IsoProject(-0.5f, 0.5f, -0.5f);
-        var (tx1, ty1) = IsoProject(0.5f, 0.5f, -0.5f);
-        var (tx2, ty2) = IsoProject(0.5f, 0.5f, 0.5f);
-        var (tx3, ty3) = IsoProject(-0.5f, 0.5f, 0.5f);
-
-        var (rx0, ry0) = IsoProject(0.5f, -0.5f, -0.5f);
-        var (rx1, ry1) = IsoProject(0.5f, 0.5f, -0.5f);
-        var (rx2, ry2) = IsoProject(0.5f, 0.5f, 0.5f);
-        var (rx3, ry3) = IsoProject(0.5f, -0.5f, 0.5f);
-
-        var (lx0, ly0) = IsoProject(-0.5f, -0.5f, 0.5f);
-        var (lx1, ly1) = IsoProject(-0.5f, 0.5f, 0.5f);
-        var (lx2, ly2) = IsoProject(0.5f, 0.5f, 0.5f);
-        var (lx3, ly3) = IsoProject(0.5f, -0.5f, 0.5f);
+        var (lx0, ly0) = IsoProject(ox, oy, oz + sz);
+        var (lx1, ly1) = IsoProject(ox, oy + sy, oz + sz);
+        var (lx2, ly2) = IsoProject(ox + sx, oy + sy, oz + sz);
+        var (lx3, ly3) = IsoProject(ox + sx, oy, oz + sz);
 
         float[] verts = [
             tx0 * s + centerX, ty0 * s + centerY, topUMin, topVMin, 2f,
@@ -539,12 +519,112 @@ public sealed class GLRenderer : IDisposable
         }
 
         _gl.DrawArrays(PrimitiveType.Triangles, 0, 18);
+    }
+
+    private unsafe void RenderIsometricBlock(float centerX, float centerY, float slotSize, BlockId blockId)
+    {
+        var data = BlockRegistry.Get(blockId);
+
+        _gl.Disable(EnableCap.CullFace);
+
+        _gl.UseProgram(_blockProgram);
+        _gl.BindVertexArray(_blockVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _blockVbo);
+
+        _atlas?.Bind(TextureUnit.Texture0);
+
+        int atlasCols = _atlas?.Columns ?? 3;
+        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
+
+        int topTex = data.TopTex;
+        int sideTex = data.SideTex;
+
+        float topUMin = (float)(topTex % atlasCols) / atlasCols;
+        float topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
+        float topVMin = (float)(topTex / atlasCols) / atlasRows;
+        float topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
+
+        float sideUMin = (float)(sideTex % atlasCols) / atlasCols;
+        float sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
+        float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
+        float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
+
+        float s = slotSize * 0.3f;
+
+        switch (blockId)
+        {
+            case BlockId.Stair:
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0, 0, 1, 0.5f, 1,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0.5f, 0.5f, 1, 0.5f, 0.5f,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.HorizontalPlate:
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0, 0, 1, 0.125f, 1,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.VerticalPlate:
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0, 0, 0.125f, 1, 1,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.Wire:
+                DrawBoxFaces(centerX, centerY, s,
+                    0.375f, 0, 0.375f, 0.25f, 0.125f, 0.25f,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.Sapling:
+                DrawBoxFaces(centerX, centerY, s,
+                    0.4f, 0, 0.4f, 0.2f, 0.6f, 0.2f,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            default:
+                if (data.ScaleWidthOnly && data.Size < 1.0f)
+                {
+                    float halfW = data.Size * 0.5f;
+                    float ox = 0.5f - halfW;
+                    float oz = 0.5f - halfW;
+                    DrawBoxFaces(centerX, centerY, s,
+                        ox, 0, oz, data.Size, 1f, data.Size,
+                        topUMin, topUMax, topVMin, topVMax,
+                        sideUMin, sideUMax, sideVMin, sideVMax);
+                }
+                else if (data.Size < 1.0f)
+                {
+                    DrawBoxFaces(centerX, centerY, s,
+                        0, 0, 0, data.Size, data.Size, data.Size,
+                        topUMin, topUMax, topVMin, topVMax,
+                        sideUMin, sideUMax, sideVMin, sideVMax);
+                }
+                else
+                {
+                    DrawBoxFaces(centerX, centerY, s,
+                        0, 0, 0, 1, 1, 1,
+                        topUMin, topUMax, topVMin, topVMax,
+                        sideUMin, sideUMax, sideVMin, sideVMax);
+                }
+                break;
+        }
 
         _gl.BindVertexArray(0);
         _gl.Enable(EnableCap.CullFace);
     }
 
-    public unsafe void RenderHotbar(BlockId[] hotbar, int selectedSlot, float miningProgress, float miningTime)
+    public unsafe void RenderHotbar(BlockId[] hotbar, int selectedSlot, float miningProgress, float miningTime, int[]? counts = null)
     {
         _gl.Disable(EnableCap.DepthTest);
         _gl.Enable(EnableCap.Blend);
@@ -602,6 +682,23 @@ public sealed class GLRenderer : IDisposable
                 float blockCenterX = x + slotW * 0.5f;
                 float blockCenterY = startY + slotH * 0.5f;
                 RenderIsometricBlock(blockCenterX, blockCenterY, slotW, hotbar[i]);
+            }
+        }
+
+        if (counts != null)
+        {
+            for (int i = 0; i < HotbarSize; i++)
+            {
+                if (hotbar[i] != BlockId.Air && counts[i] > 0 && counts[i] < 999)
+                {
+                    float x = startX + i * (slotW + gap);
+                    float countScale = 0.006f;
+                    string countText = counts[i].ToString();
+                    float textWidth = countText.Length * countScale * 4f;
+                    float textX = x + slotW - textWidth - 0.003f;
+                    float textY = startY + 0.003f;
+                    _text!.DrawText(countText, textX, textY, countScale, 1f, 1f, 1f);
+                }
             }
         }
 
@@ -669,11 +766,258 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        DrawQuad(-1f, -1f, 2f, 2f, 0.15f, 0.35f, 0.60f, alpha);
+        _text!.DrawQuad(-1f, -1f, 2f, 2f, 0.15f, 0.35f, 0.60f, alpha);
 
         _gl.BindVertexArray(0);
         _gl.Disable(EnableCap.Blend);
         _gl.Enable(EnableCap.DepthTest);
+    }
+
+    public unsafe void RenderInventory(BlockId[] gridBlocks, int[] gridCounts, GameMode mode, float time, int creativeScrollOffset)
+    {
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
+        _text!.DrawQuad(-1f, -1f, 2f, 2f, 0f, 0f, 0f, 0.65f);
+
+        float slotSize = 0.07f;
+        float gap = 0.005f;
+
+        if (mode == GameMode.Creative)
+        {
+            RenderCreativeInventory(time, slotSize, gap, creativeScrollOffset);
+        }
+        else
+        {
+            RenderSurvivalInventory(gridBlocks, gridCounts, time, slotSize, gap);
+        }
+
+        string hint = "E CLOSE";
+        float hintScale = 0.009f;
+        _text.DrawText(hint, -MeasureTextWidth(hint, hintScale) / 2f, -0.88f, hintScale, 0.4f, 0.4f, 0.5f);
+
+        _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.DepthTest);
+    }
+
+    private unsafe void RenderSurvivalInventory(BlockId[] gridBlocks, int[] gridCounts, float time, float slotSize, float gap)
+    {
+        string title = "INVENTORY";
+        float titleScale = 0.016f;
+        _text!.DrawText(title, -MeasureTextWidth(title, titleScale) / 2f, 0.82f, titleScale, 0.9f, 0.9f, 0.9f);
+
+        float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
+        float gridHeight = Inventory.GridRows * slotSize + (Inventory.GridRows - 1) * gap;
+        float gridX = -gridWidth / 2f;
+        float gridY = 0.65f;
+
+        _text.DrawQuad(gridX - 0.01f, gridY - gridHeight - 0.01f, gridWidth + 0.02f, gridHeight + 0.02f,
+            0.15f, 0.15f, 0.2f, 0.85f);
+
+        for (int row = 0; row < Inventory.GridRows; row++)
+        {
+            for (int col = 0; col < Inventory.GridCols; col++)
+            {
+                int slot = row * Inventory.GridCols + col;
+                float x = gridX + col * (slotSize + gap);
+                float y = gridY - row * (slotSize + gap);
+
+                float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
+                if (slot < Inventory.HotbarSize)
+                {
+                    bgR = 0.18f; bgG = 0.25f; bgB = 0.35f;
+                }
+
+                _text.DrawQuad(x, y, slotSize, slotSize, bgR, bgG, bgB, 0.9f);
+                _text.DrawQuad(x + 0.003f, y + 0.003f, slotSize - 0.006f, slotSize - 0.006f,
+                    bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
+
+                if (slot < gridBlocks.Length && gridBlocks[slot] != BlockId.Air)
+                {
+                    float blockCX = x + slotSize * 0.5f;
+                    float blockCY = y + slotSize * 0.5f;
+                    RenderInventoryBlock(blockCX, blockCY, slotSize, gridBlocks[slot]);
+
+                    int count = gridCounts[slot];
+                    if (count > 1)
+                    {
+                        string countText = count.ToString();
+                        float countScale = 0.006f;
+                        float tw = countText.Length * countScale * 4f;
+                        _text.DrawText(countText, x + slotSize - tw - 0.003f, y + 0.003f, countScale, 1f, 1f, 1f);
+                    }
+                }
+            }
+        }
+    }
+
+    private unsafe void RenderCreativeInventory(float time, float slotSize, float gap, int scrollOffset)
+    {
+        var allBlocks = Inventory.GetAllBlockIds();
+        int totalRows = (int)MathF.Ceiling(allBlocks.Length / (float)Inventory.GridCols);
+
+        string title = "CREATIVE MODE";
+        float titleScale = 0.016f;
+        _text!.DrawText(title, -MeasureTextWidth(title, titleScale) / 2f, 0.82f, titleScale, 0.3f, 0.8f, 0.3f);
+
+        float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
+        float gridHeight = totalRows * slotSize + (totalRows - 1) * gap;
+        float gridX = -gridWidth / 2f;
+        float startY = 0.6f + scrollOffset * (slotSize + gap);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
+        _text.DrawQuad(gridX - 0.01f, startY - gridHeight - 0.01f, gridWidth + 0.02f, gridHeight + 0.02f,
+            0.15f, 0.15f, 0.2f, 0.85f);
+
+        for (int i = 0; i < allBlocks.Length; i++)
+        {
+            int col = i % Inventory.GridCols;
+            int row = i / Inventory.GridCols;
+
+            float x = gridX + col * (slotSize + gap);
+            float y = startY - row * (slotSize + gap);
+
+            if (y < -1.1f || y > 0.9f) continue;
+
+            float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
+            _text.DrawQuad(x, y, slotSize, slotSize, bgR, bgG, bgB, 0.9f);
+            _text.DrawQuad(x + 0.003f, y + 0.003f, slotSize - 0.006f, slotSize - 0.006f,
+                bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
+
+            float blockCX = x + slotSize * 0.5f;
+            float blockCY = y + slotSize * 0.5f;
+            RenderInventoryBlock(blockCX, blockCY, slotSize, allBlocks[i]);
+        }
+    }
+
+    private unsafe void RenderInventoryBlock(float centerX, float centerY, float slotSize, BlockId blockId)
+    {
+        var data = BlockRegistry.Get(blockId);
+
+        _gl.Disable(EnableCap.CullFace);
+
+        _gl.UseProgram(_blockProgram);
+        _gl.BindVertexArray(_blockVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _blockVbo);
+
+        _atlas?.Bind(TextureUnit.Texture0);
+
+        int atlasCols = _atlas?.Columns ?? 3;
+        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
+
+        int topTex = data.TopTex;
+        int sideTex = data.SideTex;
+
+        float topUMin = (float)(topTex % atlasCols) / atlasCols;
+        float topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
+        float topVMin = (float)(topTex / atlasCols) / atlasRows;
+        float topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
+
+        float sideUMin = (float)(sideTex % atlasCols) / atlasCols;
+        float sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
+        float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
+        float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
+
+        float s = slotSize * 0.3f;
+
+        switch (blockId)
+        {
+            case BlockId.Stair:
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0, 0, 1, 0.5f, 1,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0.5f, 0.5f, 1, 0.5f, 0.5f,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.HorizontalPlate:
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0, 0, 1, 0.125f, 1,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.VerticalPlate:
+                DrawBoxFaces(centerX, centerY, s,
+                    0, 0, 0, 0.125f, 1, 1,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.Wire:
+                DrawBoxFaces(centerX, centerY, s,
+                    0.375f, 0, 0.375f, 0.25f, 0.125f, 0.25f,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            case BlockId.Sapling:
+                DrawBoxFaces(centerX, centerY, s,
+                    0.4f, 0, 0.4f, 0.2f, 0.6f, 0.2f,
+                    topUMin, topUMax, topVMin, topVMax,
+                    sideUMin, sideUMax, sideVMin, sideVMax);
+                break;
+
+            default:
+                if (data.ScaleWidthOnly && data.Size < 1.0f)
+                {
+                    float halfW = data.Size * 0.5f;
+                    float ox = 0.5f - halfW;
+                    float oz = 0.5f - halfW;
+                    DrawBoxFaces(centerX, centerY, s,
+                        ox, 0, oz, data.Size, 1f, data.Size,
+                        topUMin, topUMax, topVMin, topVMax,
+                        sideUMin, sideUMax, sideVMin, sideVMax);
+                }
+                else if (data.Size < 1.0f)
+                {
+                    DrawBoxFaces(centerX, centerY, s,
+                        0, 0, 0, data.Size, data.Size, data.Size,
+                        topUMin, topUMax, topVMin, topVMax,
+                        sideUMin, sideUMax, sideVMin, sideVMax);
+                }
+                else
+                {
+                    DrawBoxFaces(centerX, centerY, s,
+                        0, 0, 0, 1, 1, 1,
+                        topUMin, topUMax, topVMin, topVMax,
+                        sideUMin, sideUMax, sideVMin, sideVMax);
+                }
+                break;
+        }
+
+        _gl.BindVertexArray(0);
+        _gl.Enable(EnableCap.CullFace);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+    }
+
+    private static float MeasureTextWidth(string text, float scale)
+    {
+        float width = 0f;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch == ' ')
+                width += scale * 2f;
+            else
+                width += scale * 4f;
+        }
+        return width;
     }
 
     public void Dispose()
@@ -707,20 +1051,6 @@ public sealed class GLRenderer : IDisposable
         _atlas?.Dispose();
     }
 
-    private static readonly bool[][] DigitBitmaps =
-    [
-        [true,true,true, true,false,true, true,false,true, true,false,true, true,true,true],
-        [false,true,false, false,true,false, false,true,false, false,true,false, false,true,false],
-        [true,true,true, false,false,true, true,true,true, true,false,false, true,true,true],
-        [true,true,true, false,false,true, true,true,true, false,false,true, true,true,true],
-        [true,false,true, true,false,true, true,true,true, false,false,true, false,false,true],
-        [true,true,true, true,false,false, true,true,true, false,false,true, true,true,true],
-        [true,true,true, true,false,false, true,true,true, true,false,true, true,true,true],
-        [true,true,true, false,false,true, false,false,true, false,false,true, false,false,true],
-        [true,true,true, true,false,true, true,true,true, true,false,true, true,true,true],
-        [true,true,true, true,false,true, true,true,true, false,false,true, true,true,true],
-    ];
-
     public unsafe void RenderFps(int fps, Vector3 playerPos, int chunkCount)
     {
         _gl.Disable(EnableCap.DepthTest);
@@ -737,7 +1067,7 @@ public sealed class GLRenderer : IDisposable
         float charGap = 2 * px;
         float lineGap = 3 * px;
         float padX = 4 * px;
-        float padY = 3 * px;
+        float padY = 1 * px;
 
         string fpsText = $"FPS {fps}";
         string posText = $"XYZ {playerPos.X:F1}  {playerPos.Y:F1}  {playerPos.Z:F1}";
@@ -753,7 +1083,7 @@ public sealed class GLRenderer : IDisposable
         float panelX = -1f;
         float panelY = 1f - panelH;
 
-        DrawQuad(panelX, panelY, panelW, panelH, 0f, 0f, 0f, 0.55f);
+        _text!.DrawQuad(panelX, panelY, panelW, panelH, 0f, 0f, 0f, 0.55f);
 
         float textX = panelX + padX;
         float textY = panelY + panelH - padY - lineH;
@@ -774,28 +1104,22 @@ public sealed class GLRenderer : IDisposable
                 }
 
                 if (ch >= '0' && ch <= '9')
-                {
-                    DrawDigit(ch - '0', x, y, px, r, g, b);
-                }
+                    _text.DrawDigit(ch - '0', x, y, px, r, g, b);
                 else if (ch >= 'A' && ch <= 'Z')
-                {
-                    DrawLetter(ch, x, y, px, r, g, b);
-                }
+                    _text.DrawUpperChar(ch, x, y, px, r, g, b);
                 else if (ch >= 'a' && ch <= 'z')
-                {
-                    DrawLetterLower(ch, x, y, px, r, g, b);
-                }
+                    _text.DrawLowerChar(ch, x, y, px, r, g, b);
                 else if (ch == '.')
-                {
-                    DrawDot(x, y, px, r, g, b);
-                }
+                    _text.DrawPixel(x, y, px, r, g, b);
                 else if (ch == ':')
                 {
-                    DrawColon(x, y, px, r, g, b);
+                    _text.DrawPixel(x, y - px, px, r, g, b);
+                    _text.DrawPixel(x, y - 3 * px, px, r, g, b);
                 }
                 else if (ch == '-')
                 {
-                    DrawDash(x, y, px, r, g, b);
+                    _text.DrawPixel(x, y - 2 * px, px, r, g, b);
+                    _text.DrawPixel(x + px, y - 2 * px, px, r, g, b);
                 }
 
                 x += charW + charGap;
@@ -805,131 +1129,5 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(0);
         _gl.Disable(EnableCap.Blend);
         _gl.Enable(EnableCap.DepthTest);
-    }
-
-    private unsafe void DrawQuad(float x, float y, float w, float h, float r, float g, float b, float a)
-    {
-        float[] v = [
-            x, y, r, g, b, a,
-            x + w, y, r, g, b, a,
-            x + w, y + h, r, g, b, a,
-            x, y, r, g, b, a,
-            x + w, y + h, r, g, b, a,
-            x, y + h, r, g, b, a,
-        ];
-        fixed (float* p = v)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(v.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
-        _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 24, (void*)0);
-        _gl.EnableVertexAttribArray(0);
-        _gl.VertexAttribPointer(1, 4, VertexAttribPointerType.Float, false, 24, (void*)8);
-        _gl.EnableVertexAttribArray(1);
-        _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
-    }
-
-    private unsafe void DrawPixel(float x, float y, float size, float r, float g, float b)
-    {
-        DrawQuad(x, y, size, size, r, g, b, 1f);
-    }
-
-    private void DrawDigit(int d, float ox, float oy, float px, float r, float g, float b)
-    {
-        bool[] m = DigitBitmaps[d];
-        for (int py = 0; py < 5; py++)
-            for (int pxx = 0; pxx < 3; pxx++)
-                if (m[py * 3 + pxx])
-                    DrawPixel(ox + pxx * px, oy - py * px, px, r, g, b);
-    }
-
-    private void DrawLetter(char ch, float ox, float oy, float px, float r, float g, float b)
-    {
-        bool[]? m = ch switch
-        {
-            'X' => [true,false,true, false,true,false, false,true,false, false,true,false, true,false,true],
-            'Y' => [true,false,true, true,false,true, false,true,false, false,true,false, false,true,false],
-            'Z' => [true,true,true, false,false,true, false,true,false, true,false,false, true,true,true],
-            'F' => [true,true,true, true,false,false, true,true,false, true,false,false, true,false,false],
-            'P' => [true,true,false, true,false,true, true,true,false, true,false,false, true,false,false],
-            'S' => [false,true,true, true,false,false, false,true,false, false,false,true, true,true,false],
-            'C' => [false,true,true, true,false,false, true,false,false, true,false,false, false,true,true],
-            'H' => [true,false,true, true,false,true, true,true,true, true,false,true, true,false,true],
-            'U' => [true,false,true, true,false,true, true,false,true, true,false,true, false,true,false],
-            'K' => [true,false,true, true,false,true, true,true,false, true,false,true, true,false,true],
-            'R' => [true,true,false, true,false,true, true,true,false, true,false,true, true,false,true],
-            'G' => [false,true,true, true,false,false, true,false,true, true,false,true, false,true,true],
-            'B' => [true,true,false, true,false,true, true,true,false, true,false,true, true,true,false],
-            'L' => [true,false,false, true,false,false, true,false,false, true,false,false, true,true,true],
-            'I' => [true,true,true, false,true,false, false,true,false, false,true,false, true,true,true],
-            'T' => [true,true,true, false,true,false, false,true,false, false,true,false, false,true,false],
-            'O' => [false,true,false, true,false,true, true,false,true, true,false,true, false,true,false],
-            'N' => [true,false,true, true,true,true, true,true,true, true,false,true, true,false,true],
-            'M' => [true,false,true, true,true,true, true,true,true, true,false,true, true,false,true],
-            'D' => [true,true,false, true,false,true, true,false,true, true,false,true, true,true,false],
-            'W' => [true,false,true, true,false,true, true,true,true, true,true,true, true,false,true],
-            'E' => [true,true,true, true,false,false, true,true,false, true,false,false, true,true,true],
-            'A' => [false,true,false, true,false,true, true,true,true, true,false,true, true,false,true],
-            'V' => [true,false,true, true,false,true, true,false,true, false,true,false, false,true,false],
-            _ => null,
-        };
-        if (m != null)
-            for (int py = 0; py < 5; py++)
-                for (int pxx = 0; pxx < 3; pxx++)
-                    if (m[py * 3 + pxx])
-                        DrawPixel(ox + pxx * px, oy - py * px, px, r, g, b);
-    }
-
-    private void DrawLetterLower(char ch, float ox, float oy, float px, float r, float g, float b)
-    {
-        bool[]? m = ch switch
-        {
-            'c' => [false,true,true, true,false,false, true,false,false, true,false,false, false,true,true],
-            'f' => [false,true,true, true,false,false, true,true,false, true,false,false, true,false,false],
-            'h' => [true,false,false, true,true,false, true,false,true, true,false,true, true,false,true],
-            'i' => [false,true,false, false,false,false, false,true,false, false,true,false, false,true,false],
-            'k' => [true,false,false, true,false,true, true,true,false, true,false,true, true,false,true],
-            'l' => [true,true,false, false,true,false, false,true,false, false,true,false, false,true,false],
-            'm' => [false,false,false, true,true,false, true,false,true, true,false,true, true,false,true],
-            'n' => [false,false,false, true,true,false, true,false,true, true,false,true, true,false,true],
-            'o' => [false,false,false, false,true,false, true,false,true, true,false,true, false,true,false],
-            'p' => [false,false,false, true,true,false, true,false,true, true,true,false, true,false,false],
-            'r' => [false,false,false, true,true,false, true,false,false, true,false,false, true,false,false],
-            's' => [false,true,true, true,false,false, false,true,false, false,false,true, true,true,false],
-            't' => [true,false,false, true,true,false, true,false,false, true,false,false, false,true,true],
-            'u' => [false,false,false, true,false,true, true,false,true, true,false,true, false,true,true],
-            'w' => [false,false,false, true,false,true, true,false,true, true,true,true, true,false,true],
-            'x' => [false,false,false, true,false,true, false,true,false, true,false,true, false,false,false],
-            'y' => [false,false,false, true,false,true, false,true,true, false,false,true, true,true,false],
-            'z' => [false,false,false, true,true,false, false,true,false, true,false,false, true,true,false],
-            'a' => [false,false,false, false,true,true, true,false,true, true,false,true, false,true,true],
-            'b' => [true,false,false, true,true,false, true,false,true, true,false,true, true,true,false],
-            'd' => [false,false,true, false,true,true, true,false,true, true,false,true, false,true,true],
-            'e' => [false,true,false, true,false,true, true,true,true, true,false,false, false,true,true],
-            'g' => [false,true,true, true,false,true, false,true,true, false,false,true, true,true,false],
-            'j' => [false,true,false, false,false,false, false,true,false, false,true,false, true,false,false],
-            'q' => [false,true,false, true,false,true, false,true,true, false,false,true, false,false,true],
-            'v' => [false,false,false, true,false,true, true,false,true, false,true,false, false,true,false],
-            _ => null,
-        };
-        if (m != null)
-            for (int py = 0; py < 5; py++)
-                for (int pxx = 0; pxx < 3; pxx++)
-                    if (m[py * 3 + pxx])
-                        DrawPixel(ox + pxx * px, oy - py * px, px, r, g, b);
-    }
-
-    private void DrawDot(float ox, float oy, float px, float r, float g, float b)
-    {
-        DrawPixel(ox, oy, px, r, g, b);
-    }
-
-    private void DrawColon(float ox, float oy, float px, float r, float g, float b)
-    {
-        DrawPixel(ox, oy - px, px, r, g, b);
-        DrawPixel(ox, oy - 3 * px, px, r, g, b);
-    }
-
-    private void DrawDash(float ox, float oy, float px, float r, float g, float b)
-    {
-        DrawPixel(ox, oy - 2 * px, px, r, g, b);
-        DrawPixel(ox + px, oy - 2 * px, px, r, g, b);
     }
 }

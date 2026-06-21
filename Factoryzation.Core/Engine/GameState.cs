@@ -1,0 +1,9 @@
+namespace Factoryzation.Core.Engine;
+
+public enum GameState
+{
+    MainMenu,
+    WorldSelect,
+    CreateWorld,
+    Playing
+}
