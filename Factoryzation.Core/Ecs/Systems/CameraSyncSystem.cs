@@ -14,13 +14,14 @@ public static class CameraSyncSystem
     public const float FarPlane = 500f;
     public static float AspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
+    private const float WallRunTiltDegrees = 12f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices>();
+        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour>();
 
     public static void Update(ArchWorld world, float dt)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CCamera cam, ref CMoveInput input, ref CEyePosition eye, ref CCameraMatrices matrices) =>
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CCamera cam, ref CMoveInput input, ref CEyePosition eye, ref CCameraMatrices matrices, ref CParkour parkour) =>
         {
             float eyeOffset = input.CrouchHeld ? EyeHeight - CrouchEyeOffset : EyeHeight;
             eye.Value = pos.Value + Vector3.UnitY * eyeOffset;
@@ -33,7 +34,17 @@ public static class CameraSyncSystem
                 MathF.Sin(pitchRad),
                 MathF.Cos(pitchRad) * MathF.Sin(yawRad));
 
-            matrices.View = Matrix4x4.CreateLookAt(eye.Value, eye.Value + forward, Vector3.UnitY);
+            Vector3 up = Vector3.UnitY;
+            if (parkour.IsWallRunning)
+            {
+                Vector3 hForward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
+                Vector3 hRight = Vector3.Normalize(Vector3.Cross(hForward, Vector3.UnitY));
+                float dot = Vector3.Dot(hRight, parkour.WallNormal);
+                float tiltAngle = -dot * WallRunTiltDegrees * MathHelper.Deg2Rad;
+                up = Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(forward, tiltAngle));
+            }
+
+            matrices.View = Matrix4x4.CreateLookAt(eye.Value, eye.Value + forward, up);
             matrices.Projection = Matrix4x4.CreatePerspectiveFieldOfView(
                 FOV * MathHelper.Deg2Rad, AspectRatio, NearPlane, FarPlane);
         });

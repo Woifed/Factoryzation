@@ -19,6 +19,8 @@ public static class JumpSystem
             {
                 parkour.JumpCount = 0;
                 parkour.TimeSinceGrounded = 0;
+                parkour.LastWallNormal = Vector3.Zero;
+                parkour.WallSprintActive = false;
             }
 
             if (!parkour.IsWallRunning)

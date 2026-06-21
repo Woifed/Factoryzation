@@ -173,7 +173,10 @@ public class Game
                 _inventoryOpen = false;
                 _mouseCaptured = true;
                 if (_mouse != null)
+                {
+                    _lastMousePos = _mouse.Position;
                     _mouse.Cursor.CursorMode = CursorMode.Disabled;
+                }
                 return;
             }
             _gameState = GameState.MainMenu;
@@ -197,7 +200,10 @@ public class Game
             {
                 _mouseCaptured = true;
                 if (_mouse != null)
+                {
+                    _lastMousePos = _mouse.Position;
                     _mouse.Cursor.CursorMode = CursorMode.Disabled;
+                }
             }
             return;
         }
@@ -208,7 +214,11 @@ public class Game
         {
             _mouseCaptured = !_mouseCaptured;
             if (_mouse != null)
+            {
+                if (_mouseCaptured)
+                    _lastMousePos = _mouse.Position;
                 _mouse.Cursor.CursorMode = _mouseCaptured ? CursorMode.Disabled : CursorMode.Normal;
+            }
         }
         if (key == Key.F11)
         {
@@ -373,7 +383,10 @@ public class Game
 
         _mouseCaptured = true;
         if (_mouse != null)
+        {
+            _lastMousePos = _mouse.Position;
             _mouse.Cursor.CursorMode = CursorMode.Disabled;
+        }
 
         Console.WriteLine($"[Game] Player at {_ecs.GetPlayerPosition()}, mode={mode}");
     }
@@ -459,7 +472,6 @@ public class Game
 
             bool sprintHeld = _keyboard?.IsKeyPressed(Key.ControlLeft) ?? false;
             bool crouchHeld = _keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false;
-            bool dashPressed = _keyboard?.IsKeyPressed(Key.AltLeft) ?? false;
 
             bool flyUpHeld = false;
             bool flyDownHeld = false;
@@ -478,7 +490,6 @@ public class Game
                 FlyHeld = flyHeld,
                 FlyUpHeld = flyUpHeld,
                 FlyDownHeld = flyDownHeld,
-                DashPressed = dashPressed,
                 Yaw = _yaw,
                 Pitch = _pitch
             };

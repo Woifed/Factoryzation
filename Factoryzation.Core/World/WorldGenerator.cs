@@ -90,6 +90,13 @@ public class WorldGenerator
 
     private BlockId GenerateBlock(int x, int y, int z, int surfaceHeight)
     {
+        // Temporary parallel stone walls for testing wall-run
+        if (z >= 0 && z < 100 && y >= 1 && y <= 120)
+        {
+            if (x == 0) return BlockId.Dustone;
+            if (x == 4) return BlockId.Dustone;
+        }
+
         if (y > surfaceHeight)
         {
             if (y <= _seaLevel) return BlockId.Water;

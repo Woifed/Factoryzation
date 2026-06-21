@@ -99,7 +99,7 @@ public sealed class WorldFacade : IDisposable
         PlayerInputSystem.Update(ArchWorld, dt);
         JumpSystem.Update(ArchWorld, dt);
         GravitySystem.Update(ArchWorld, dt);
-        MovementSystem.Update(ArchWorld, dt);
+        MovementSystem.Update(ArchWorld, dt, voxelWorld);
         CollisionSystem.Update(ArchWorld, dt, voxelWorld);
         CameraSyncSystem.Update(ArchWorld, dt);
     }

@@ -33,7 +33,6 @@ public record struct CMoveInput
     public bool FlyHeld;
     public bool FlyUpHeld;
     public bool FlyDownHeld;
-    public bool DashPressed;
     public float Yaw;
     public float Pitch;
 }
@@ -42,23 +41,25 @@ public record struct CParkour
 {
     public int JumpCount;
     public int MaxJumps;
-    public float DashTimer;
-    public float DashCooldownTimer;
     public float WallRunTimer;
     public bool IsWallRunning;
     public Vector3 WallNormal;
+    public Vector3 LastWallNormal;
     public float TimeSinceGrounded;
+    public bool WallSprintActive;
+    public bool IsSprinting;
 
     public static CParkour Default => new()
     {
         JumpCount = 0,
         MaxJumps = 1,
-        DashTimer = 0,
-        DashCooldownTimer = 0,
         WallRunTimer = 0,
         IsWallRunning = false,
         WallNormal = Vector3.Zero,
-        TimeSinceGrounded = 0
+        LastWallNormal = Vector3.Zero,
+        TimeSinceGrounded = 0,
+        WallSprintActive = false,
+        IsSprinting = false
     };
 }
 
