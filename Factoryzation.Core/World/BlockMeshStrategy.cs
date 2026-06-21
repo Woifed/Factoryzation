@@ -69,7 +69,8 @@ public abstract class BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect);
+        Vector3 color, float ao, Vector4 uvRect,
+        ushort variant = 0);
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -81,7 +82,8 @@ public class StairMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect)
+        Vector3 color, float ao, Vector4 uvRect,
+        ushort variant = 0)
     {
         StairDirection direction = StairDirection.North;
         bool upsideDown = false;
@@ -136,19 +138,48 @@ public class PlateMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect)
+        Vector3 color, float ao, Vector4 uvRect,
+        ushort variant = 0)
     {
-        Vector3 size = _axis switch
-        {
-            PlateAxis.Horizontal => new(1, _thickness, 1),
-            PlateAxis.VerticalX  => new(_thickness, 1, 1),
-            PlateAxis.VerticalZ  => new(1, 1, _thickness),
-            _ => new(1, _thickness, 1)
-        };
+        Vector3 origin;
+        Vector3 size;
 
-        Faces faces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, Vector3.Zero, size);
+        if (_axis == PlateAxis.Horizontal)
+        {
+            float offsetY = variant != 0 ? 0.5f : 0f;
+            origin = new(0, offsetY, 0);
+            size = new(1, _thickness, 1);
+        }
+        else
+        {
+            switch (variant)
+            {
+                case 0:
+                    origin = new(0, 0, 0);
+                    size = new(_thickness, 1, 1);
+                    break;
+                case 1:
+                    origin = new(1.0f - _thickness, 0, 0);
+                    size = new(_thickness, 1, 1);
+                    break;
+                case 2:
+                    origin = new(0, 0, 0);
+                    size = new(1, 1, _thickness);
+                    break;
+                case 3:
+                    origin = new(0, 0, 1.0f - _thickness);
+                    size = new(1, 1, _thickness);
+                    break;
+                default:
+                    origin = new(0, 0, 0);
+                    size = new(_thickness, 1, 1);
+                    break;
+            }
+        }
+
+        Faces faces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, origin, size);
         if (faces != Faces.None)
-            MeshBuilder.AddBoxCulled(verts, inds, worldPos, size,
+            MeshBuilder.AddBoxCulled(verts, inds, worldPos + origin, size,
                 worldPos, color, ao, uvRect, faces);
     }
 }
@@ -162,7 +193,8 @@ public class WireMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect)
+        Vector3 color, float ao, Vector4 uvRect,
+        ushort variant = 0)
     {
         const float w = 0.25f;
         const float h = 0.125f;
@@ -207,7 +239,8 @@ public class BranchMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect)
+        Vector3 color, float ao, Vector4 uvRect,
+        ushort variant = 0)
     {
         float blockSize = BlockRegistry.GetSize(blockId);
         bool[] conn = MeshBuilder.GetBranchConnections(getWorldBlock, wx, wy, wz);
@@ -254,7 +287,8 @@ public class RootMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect)
+        Vector3 color, float ao, Vector4 uvRect,
+        ushort variant = 0)
     {
         float blockSize = BlockRegistry.GetSize(blockId);
         bool[] conn = MeshBuilder.GetBranchConnections(getWorldBlock, wx, wy, wz);

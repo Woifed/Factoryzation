@@ -223,6 +223,50 @@ public class VoxelWorld
         UpdateExposedLogTops(wx, wy, wz, block);
     }
 
+    public void SetBlockWithVariant(int wx, int wy, int wz, BlockId block, ushort variant)
+    {
+        int cx = (int)MathF.Floor((float)wx / ChunkSize);
+        int cy = (int)MathF.Floor((float)wy / ChunkSize);
+        int cz = (int)MathF.Floor((float)wz / ChunkSize);
+
+        var coord = new Vector3Int(cx, cy, cz);
+        var chunk = GetOrCreateChunk(coord);
+
+        int lx = wx - cx * ChunkSize;
+        int ly = wy - cy * ChunkSize;
+        int lz = wz - cz * ChunkSize;
+
+        chunk.SetVoxelWithVariant(lx, ly, lz, block, variant);
+
+        if (block == BlockId.Sapling)
+            _treeGrowth.AddSapling(wx, wy, wz);
+
+        EnqueueMesh(chunk);
+
+        if (lx == 0) MarkDirty(new Vector3Int(cx - 1, cy, cz));
+        if (lx == ChunkSize - 1) MarkDirty(new Vector3Int(cx + 1, cy, cz));
+        if (ly == 0) MarkDirty(new Vector3Int(cx, cy - 1, cz));
+        if (ly == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy + 1, cz));
+        if (lz == 0) MarkDirty(new Vector3Int(cx, cy, cz - 1));
+        if (lz == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy, cz + 1));
+    }
+
+    public ushort GetVariant(int wx, int wy, int wz)
+    {
+        int cx = (int)MathF.Floor((float)wx / ChunkSize);
+        int cy = (int)MathF.Floor((float)wy / ChunkSize);
+        int cz = (int)MathF.Floor((float)wz / ChunkSize);
+
+        var chunk = GetChunk(new Vector3Int(cx, cy, cz));
+        if (chunk == null) return 0;
+
+        int lx = wx - cx * ChunkSize;
+        int ly = wy - cy * ChunkSize;
+        int lz = wz - cz * ChunkSize;
+
+        return chunk.GetVariant(lx, ly, lz);
+    }
+
     private void UpdateExposedLogTops(int wx, int wy, int wz, BlockId newBlock)
     {
         BlockId below = GetBlock(wx, wy - 1, wz);
@@ -457,10 +501,11 @@ public class VoxelWorld
         }
     }
 
-    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out Vector3Int hitBlock, out Vector3Int hitNormal)
+    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out Vector3Int hitBlock, out Vector3Int hitNormal, out Vector3 hitPoint)
     {
         hitBlock = Vector3Int.Zero;
         hitNormal = Vector3Int.Zero;
+        hitPoint = Vector3.Zero;
 
         int x = (int)MathF.Floor(origin.X);
         int y = (int)MathF.Floor(origin.Y);
@@ -485,51 +530,76 @@ public class VoxelWorld
             : float.MaxValue;
 
         float distance = 0;
+        float closestT = float.MaxValue;
+        bool found = false;
 
         while (distance < maxDistance)
         {
-            if (GetBlock(x, y, z) != BlockId.Air && GetBlock(x, y, z) != BlockId.Water)
+            BlockId blockId = GetBlock(x, y, z);
+            if (blockId != BlockId.Air && blockId != BlockId.Water)
             {
-                hitBlock = new Vector3Int(x, y, z);
-                return true;
+                var hitbox = BlockHitboxRegistry.Get(blockId);
+                ushort variant = GetVariant(x, y, z);
+                var aabbs = hitbox.GetLocalAABBs(GetBlock, x, y, z, variant);
+                Vector3 blockPosF = new Vector3(x, y, z);
+
+                foreach (var localAABB in aabbs)
+                {
+                    AABB worldAABB = new(blockPosF + localAABB.Min, blockPosF + localAABB.Max);
+                    if (worldAABB.Raycast(origin, direction, maxDistance, out float t, out Vector3 normal))
+                    {
+                        if (t < closestT)
+                        {
+                            closestT = t;
+                            hitBlock = new Vector3Int(x, y, z);
+                            hitNormal = new Vector3Int((int)normal.X, (int)normal.Y, (int)normal.Z);
+                            hitPoint = origin + direction * t;
+                            found = true;
+                        }
+                    }
+                }
             }
 
+            float nextStep;
             if (tMaxX < tMaxY)
             {
                 if (tMaxX < tMaxZ)
                 {
+                    nextStep = tMaxX;
                     x += stepX;
                     distance = tMaxX;
                     tMaxX += tDeltaX;
-                    hitNormal = new Vector3Int(-stepX, 0, 0);
                 }
                 else
                 {
+                    nextStep = tMaxZ;
                     z += stepZ;
                     distance = tMaxZ;
                     tMaxZ += tDeltaZ;
-                    hitNormal = new Vector3Int(0, 0, -stepZ);
                 }
             }
             else
             {
                 if (tMaxY < tMaxZ)
                 {
+                    nextStep = tMaxY;
                     y += stepY;
                     distance = tMaxY;
                     tMaxY += tDeltaY;
-                    hitNormal = new Vector3Int(0, -stepY, 0);
                 }
                 else
                 {
+                    nextStep = tMaxZ;
                     z += stepZ;
                     distance = tMaxZ;
                     tMaxZ += tDeltaZ;
-                    hitNormal = new Vector3Int(0, 0, -stepZ);
                 }
             }
+
+            if (found && nextStep > closestT)
+                break;
         }
 
-        return false;
+        return found;
     }
 }

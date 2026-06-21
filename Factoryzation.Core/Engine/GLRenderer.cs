@@ -412,8 +412,10 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.DepthTest);
     }
 
-    public unsafe void RenderBlockHighlight(Matrix4x4 view, Matrix4x4 projection, Vector3 blockPos)
+    public unsafe void RenderBlockHighlight(Matrix4x4 view, Matrix4x4 projection, Vector3 blockPos, ReadOnlySpan<Vector3> wireframe)
     {
+        if (wireframe.IsEmpty) return;
+
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.LineWidth(3.0f);
@@ -423,13 +425,28 @@ public sealed class GLRenderer : IDisposable
         _gl.UniformMatrix4(_highlightProjLoc, 1, false, (float*)&projection);
         _gl.Uniform3(_highlightBlockPosLoc, blockPos);
 
+        float e = -0.02f;
+        int vertexCount = wireframe.Length;
+        float[] vertices = new float[vertexCount * 3];
+        for (int i = 0; i < vertexCount; i++)
+        {
+            vertices[i * 3 + 0] = wireframe[i].X + (wireframe[i].X < 0.5f ? e : -e);
+            vertices[i * 3 + 1] = wireframe[i].Y + (wireframe[i].Y < 0.5f ? e : -e);
+            vertices[i * 3 + 2] = wireframe[i].Z + (wireframe[i].Z < 0.5f ? e : -e);
+        }
+
         _gl.BindVertexArray(_highlightVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _highlightVbo);
+
+        fixed (float* ptr = vertices)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(vertices.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+        }
 
         _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, (void*)0);
         _gl.EnableVertexAttribArray(0);
 
-        _gl.DrawArrays(PrimitiveType.Lines, 0, 24);
+        _gl.DrawArrays(PrimitiveType.Lines, 0, (uint)vertexCount);
 
         _gl.BindVertexArray(0);
 
@@ -566,14 +583,14 @@ public sealed class GLRenderer : IDisposable
 
             case BlockId.HorizontalPlate:
                 DrawBoxFaces(centerX, centerY, s,
-                    0, 0, 0, 1, 0.125f, 1,
+                    0, 0, 0, 1, 0.5f, 1,
                     topUMin, topUMax, topVMin, topVMax,
                     sideUMin, sideUMax, sideVMin, sideVMax);
                 break;
 
             case BlockId.VerticalPlate:
                 DrawBoxFaces(centerX, centerY, s,
-                    0, 0, 0, 0.125f, 1, 1,
+                    0, 0, 0, 0.5f, 1, 1,
                     topUMin, topUMax, topVMin, topVMax,
                     sideUMin, sideUMax, sideVMin, sideVMax);
                 break;
@@ -598,8 +615,9 @@ public sealed class GLRenderer : IDisposable
                     float halfW = data.Size * 0.5f;
                     float ox = 0.5f - halfW;
                     float oz = 0.5f - halfW;
+                    float height = BlockClassifier.IsTrunk(blockId) ? 1f : data.Size;
                     DrawBoxFaces(centerX, centerY, s,
-                        ox, 0, oz, data.Size, 1f, data.Size,
+                        ox, 0, oz, data.Size, height, data.Size,
                         topUMin, topUMax, topVMin, topVMax,
                         sideUMin, sideUMax, sideVMin, sideVMax);
                 }
@@ -944,14 +962,14 @@ public sealed class GLRenderer : IDisposable
 
             case BlockId.HorizontalPlate:
                 DrawBoxFaces(centerX, centerY, s,
-                    0, 0, 0, 1, 0.125f, 1,
+                    0, 0, 0, 1, 0.5f, 1,
                     topUMin, topUMax, topVMin, topVMax,
                     sideUMin, sideUMax, sideVMin, sideVMax);
                 break;
 
             case BlockId.VerticalPlate:
                 DrawBoxFaces(centerX, centerY, s,
-                    0, 0, 0, 0.125f, 1, 1,
+                    0, 0, 0, 0.5f, 1, 1,
                     topUMin, topUMax, topVMin, topVMax,
                     sideUMin, sideUMax, sideVMin, sideVMax);
                 break;
@@ -976,8 +994,9 @@ public sealed class GLRenderer : IDisposable
                     float halfW = data.Size * 0.5f;
                     float ox = 0.5f - halfW;
                     float oz = 0.5f - halfW;
+                    float height = BlockClassifier.IsTrunk(blockId) ? 1f : data.Size;
                     DrawBoxFaces(centerX, centerY, s,
-                        ox, 0, oz, data.Size, 1f, data.Size,
+                        ox, 0, oz, data.Size, height, data.Size,
                         topUMin, topUMax, topVMin, topVMax,
                         sideUMin, sideUMax, sideVMin, sideVMax);
                 }

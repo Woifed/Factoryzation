@@ -2,8 +2,10 @@ using System.Numerics;
 using Arch.Core;
 using ArchWorld = Arch.Core.World;
 using Factoryzation.Core.Math;
+using Factoryzation.Core.World;
 using VoxelWorld = Factoryzation.Core.World.VoxelWorld;
 using BlockRegistry = Factoryzation.Core.World.BlockRegistry;
+using BlockHitboxRegistry = Factoryzation.Core.World.BlockHitboxRegistry;
 
 namespace Factoryzation.Core.Ecs;
 
@@ -50,52 +52,64 @@ public static class CollisionSystem
 
     private static void ResolveAxisCollision(ref CPosition pos, ref CVelocity vel, ref CPhysics phys, VoxelWorld world, int axis, float height)
     {
-        AABB box = GetBoundingBox(pos.Value, height);
+        AABB playerBox = GetBoundingBox(pos.Value, height);
 
-        int minX = (int)MathF.Floor(box.Min.X);
-        int minY = (int)MathF.Floor(box.Min.Y);
-        int minZ = (int)MathF.Floor(box.Min.Z);
-        int maxX = (int)MathF.Floor(box.Max.X);
-        int maxY = (int)MathF.Floor(box.Max.Y);
-        int maxZ = (int)MathF.Floor(box.Max.Z);
+        int minX = (int)MathF.Floor(playerBox.Min.X);
+        int minY = (int)MathF.Floor(playerBox.Min.Y);
+        int minZ = (int)MathF.Floor(playerBox.Min.Z);
+        int maxX = (int)MathF.Floor(playerBox.Max.X);
+        int maxY = (int)MathF.Floor(playerBox.Max.Y);
+        int maxZ = (int)MathF.Floor(playerBox.Max.Z);
 
         for (int x = minX; x <= maxX; x++)
         for (int y = minY; y <= maxY; y++)
         for (int z = minZ; z <= maxZ; z++)
         {
-            if (!BlockRegistry.IsSolid(world.GetBlock(x, y, z))) continue;
+            BlockId blockId = world.GetBlock(x, y, z);
+            if (!BlockRegistry.IsSolid(blockId)) continue;
 
-            AABB blockBox = new(new Vector3(x, y, z), new Vector3(x + 1, y + 1, z + 1));
-            if (!GetBoundingBox(pos.Value, height).Intersects(blockBox)) continue;
+            var hitbox = BlockHitboxRegistry.Get(blockId);
+            ushort variant = world.GetVariant(x, y, z);
+            var aabbs = hitbox.GetLocalAABBs(world.GetBlock, x, y, z, variant);
 
-            switch (axis)
+            foreach (var localAABB in aabbs)
             {
-                case 0:
-                    if (vel.Value.X > 0)
-                        pos.Value = new Vector3(blockBox.Min.X - DefaultWidth * 0.5f - 0.001f, pos.Value.Y, pos.Value.Z);
-                    else
-                        pos.Value = new Vector3(blockBox.Max.X + DefaultWidth * 0.5f + 0.001f, pos.Value.Y, pos.Value.Z);
-                    vel.Value = new Vector3(0, vel.Value.Y, vel.Value.Z);
-                    break;
-                case 1:
-                    if (vel.Value.Y <= 0)
-                    {
-                        pos.Value = new Vector3(pos.Value.X, blockBox.Max.Y + 0.001f, pos.Value.Z);
-                        phys.IsGrounded = true;
-                    }
-                    else
-                    {
-                        pos.Value = new Vector3(pos.Value.X, blockBox.Min.Y - height - 0.001f, pos.Value.Z);
-                    }
-                    vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
-                    break;
-                case 2:
-                    if (vel.Value.Z > 0)
-                        pos.Value = new Vector3(pos.Value.X, pos.Value.Y, blockBox.Min.Z - DefaultWidth * 0.5f - 0.001f);
-                    else
-                        pos.Value = new Vector3(pos.Value.X, pos.Value.Y, blockBox.Max.Z + DefaultWidth * 0.5f + 0.001f);
-                    vel.Value = new Vector3(vel.Value.X, vel.Value.Y, 0);
-                    break;
+                AABB blockBox = new(
+                    new Vector3(x, y, z) + localAABB.Min,
+                    new Vector3(x, y, z) + localAABB.Max);
+
+                playerBox = GetBoundingBox(pos.Value, height);
+                if (!playerBox.Intersects(blockBox)) continue;
+
+                switch (axis)
+                {
+                    case 0:
+                        if (vel.Value.X > 0)
+                            pos.Value = new Vector3(blockBox.Min.X - DefaultWidth * 0.5f - 0.001f, pos.Value.Y, pos.Value.Z);
+                        else
+                            pos.Value = new Vector3(blockBox.Max.X + DefaultWidth * 0.5f + 0.001f, pos.Value.Y, pos.Value.Z);
+                        vel.Value = new Vector3(0, vel.Value.Y, vel.Value.Z);
+                        return;
+                    case 1:
+                        if (vel.Value.Y <= 0)
+                        {
+                            pos.Value = new Vector3(pos.Value.X, blockBox.Max.Y + 0.001f, pos.Value.Z);
+                            phys.IsGrounded = true;
+                        }
+                        else
+                        {
+                            pos.Value = new Vector3(pos.Value.X, blockBox.Min.Y - height - 0.001f, pos.Value.Z);
+                        }
+                        vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
+                        return;
+                    case 2:
+                        if (vel.Value.Z > 0)
+                            pos.Value = new Vector3(pos.Value.X, pos.Value.Y, blockBox.Min.Z - DefaultWidth * 0.5f - 0.001f);
+                        else
+                            pos.Value = new Vector3(pos.Value.X, pos.Value.Y, blockBox.Max.Z + DefaultWidth * 0.5f + 0.001f);
+                        vel.Value = new Vector3(vel.Value.X, vel.Value.Y, 0);
+                        return;
+                }
             }
         }
     }

@@ -10,6 +10,9 @@ public sealed class Chunk
     public const int Size = 32;
     public const int Volume = Size * Size * Size;
 
+    public const ushort BlockIdMask = 0x00FF;
+    public const int VariantBit = 8;
+
     public Vector3Int ChunkCoord { get; }
     public Vector3 WorldOrigin { get; }
     public bool IsDirty { get; set; } = true;
@@ -35,7 +38,28 @@ public sealed class Chunk
     public BlockId GetVoxel(int x, int y, int z)
     {
         if (!InBounds(x, y, z)) return BlockId.Air;
-        return (BlockId)_voxels[Index(x, y, z)];
+        return (BlockId)(_voxels[Index(x, y, z)] & BlockIdMask);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ushort GetVariant(int x, int y, int z)
+    {
+        if (!InBounds(x, y, z)) return 0;
+        return (ushort)(_voxels[Index(x, y, z)] >> VariantBit);
+    }
+
+    public void SetVoxelWithVariant(int x, int y, int z, BlockId block, ushort variant)
+    {
+        if (!InBounds(x, y, z)) return;
+        int idx = Index(x, y, z);
+        BlockId old = (BlockId)(_voxels[idx] & BlockIdMask);
+        _voxels[idx] = (ushort)((ushort)block | (variant << VariantBit));
+        IsDirty = true;
+
+        if (old == BlockId.Air && block != BlockId.Air)
+            _nonAirCount++;
+        else if (old != BlockId.Air && block == BlockId.Air)
+            _nonAirCount--;
     }
 
     public void SetVoxel(int x, int y, int z, BlockId block)

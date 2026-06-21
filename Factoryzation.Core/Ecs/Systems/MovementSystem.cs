@@ -10,7 +10,7 @@ public static class MovementSystem
     private const float WalkSpeed = 4.317f;
     private const float SprintSpeed = 5.612f;
     private const float CrouchSpeed = 1.3f;
-    private const float FlySpeed = 12f;
+    private const float FlySpeed = 10.8f;
     private const float JumpForce = 8.5f;
     private const float DashSpeed = 20f;
     private const float DashDuration = 0.2f;
@@ -122,7 +122,11 @@ public static class MovementSystem
     {
         if (phys.IsFlying)
         {
-            if (input.FlyUpHeld)
+            if (input.CrouchHeld && phys.IsGrounded)
+            {
+                phys.IsFlying = false;
+            }
+            else if (input.FlyUpHeld)
             {
                 vel.Value = new Vector3(vel.Value.X, FlySpeed, vel.Value.Z);
             }

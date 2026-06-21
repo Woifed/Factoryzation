@@ -33,6 +33,9 @@ public class Game
     private bool _initialized;
 
     private Vector3Int? _targetedBlock;
+    private BlockId _targetedBlockId;
+    private ushort _targetedBlockVariant;
+    private Vector3[] _targetedWireframe = [];
 
     private bool _lastLeftButton;
     private bool _lastRightButton;
@@ -158,10 +161,7 @@ public class Game
                     _gameState = GameState.MainMenu;
                     _menu!.State = GameState.MainMenu;
                 }
-                else if (_gameState == GameState.MainMenu)
-                {
-                    _window.Close();
-                }
+
             }
             return;
         }
@@ -516,7 +516,7 @@ public class Game
         if (leftDown)
         {
             var ray = new Ray(eye.Value, forward, 6f);
-            if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
+            if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _, out _))
             {
                 if (!BlockRegistry.IsBreakable(_world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z)))
                 {
@@ -533,10 +533,22 @@ public class Game
 
                 if (_gameMode == GameMode.Creative)
                 {
-                    BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-                    _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
-                    _miningTarget = null;
-                    _miningProgress = 0f;
+                    if (leftClicked)
+                    {
+                        BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                        _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+                        _miningProgress = 0f;
+                    }
+                    else
+                    {
+                        _miningProgress += deltaTime;
+                        if (_miningProgress >= 0.25f)
+                        {
+                            BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                            _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+                            _miningProgress = 0f;
+                        }
+                    }
                 }
                 else
                 {
@@ -570,23 +582,110 @@ public class Game
         if (rightClicked && _inventory != null)
         {
             var ray = new Ray(eye.Value, forward, 6f);
-            if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal))
+            if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal, out var hitPoint))
             {
                 int px = hitBlock.X + hitNormal.X;
                 int py = hitBlock.Y + hitNormal.Y;
                 int pz = hitBlock.Z + hitNormal.Z;
 
                 var playerBox = _ecs.GetPlayerBoundingBox();
-                var blockBox = new AABB(new Vector3(px, py, pz), new Vector3(px + 1, py + 1, pz + 1));
+                bool overlaps = false;
 
-                if (!playerBox.Intersects(blockBox))
+                BlockId blockToPlace = _inventory.GetBlock(_selectedSlot);
+                if (blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
                 {
-                    BlockId blockToPlace = _inventory.GetBlock(_selectedSlot);
-                    if (blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
+                    var placeHitbox = BlockHitboxRegistry.Get(blockToPlace);
+                    ushort placeVariant = 0;
+                    if (blockToPlace == BlockId.HorizontalPlate)
+                    {
+                        if (hitNormal.Y > 0.5f)
+                            placeVariant = 0;
+                        else if (hitNormal.Y < -0.5f)
+                            placeVariant = 1;
+                        else
+                        {
+                            float localY = hitPoint.Y - hitBlock.Y;
+                            placeVariant = localY > 0.5f ? (ushort)1 : (ushort)0;
+                        }
+                    }
+                    else if (blockToPlace == BlockId.VerticalPlate)
+                    {
+                        if (hitNormal.X > 0.5f)
+                            placeVariant = 0;
+                        else if (hitNormal.X < -0.5f)
+                            placeVariant = 1;
+                        else if (hitNormal.Z > 0.5f)
+                            placeVariant = 2;
+                        else if (hitNormal.Z < -0.5f)
+                            placeVariant = 3;
+                        else
+                        {
+                            float offsetX = hitPoint.X - (hitBlock.X + 0.5f);
+                            float offsetZ = hitPoint.Z - (hitBlock.Z + 0.5f);
+                            if (MathF.Abs(offsetX) >= MathF.Abs(offsetZ))
+                                placeVariant = offsetX < 0 ? (ushort)0 : (ushort)1;
+                            else
+                                placeVariant = offsetZ < 0 ? (ushort)2 : (ushort)3;
+                        }
+                    }
+
+                    var placeAABBs = placeHitbox.GetLocalAABBs(placeVariant);
+                    Vector3 placePos = new Vector3(px, py, pz);
+                    foreach (var localAABB in placeAABBs)
+                    {
+                        AABB blockBox = new(placePos + localAABB.Min, placePos + localAABB.Max);
+                        if (playerBox.Intersects(blockBox))
+                        {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!overlaps && blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
+                {
+                    if (blockToPlace == BlockId.HorizontalPlate)
+                    {
+                        ushort variant;
+                        if (hitNormal.Y > 0.5f)
+                            variant = 0;
+                        else if (hitNormal.Y < -0.5f)
+                            variant = 1;
+                        else
+                        {
+                            float localY = hitPoint.Y - hitBlock.Y;
+                            variant = localY > 0.5f ? (ushort)1 : (ushort)0;
+                        }
+                        _world.SetBlockWithVariant(px, py, pz, blockToPlace, variant);
+                    }
+                    else if (blockToPlace == BlockId.VerticalPlate)
+                    {
+                        ushort variant;
+                        if (hitNormal.X > 0.5f)
+                            variant = 0;
+                        else if (hitNormal.X < -0.5f)
+                            variant = 1;
+                        else if (hitNormal.Z > 0.5f)
+                            variant = 2;
+                        else if (hitNormal.Z < -0.5f)
+                            variant = 3;
+                        else
+                        {
+                            float offsetX = hitPoint.X - (hitBlock.X + 0.5f);
+                            float offsetZ = hitPoint.Z - (hitBlock.Z + 0.5f);
+                            if (MathF.Abs(offsetX) >= MathF.Abs(offsetZ))
+                                variant = offsetX < 0 ? (ushort)0 : (ushort)1;
+                            else
+                                variant = offsetZ < 0 ? (ushort)2 : (ushort)3;
+                        }
+                        _world.SetBlockWithVariant(px, py, pz, blockToPlace, variant);
+                    }
+                    else
                     {
                         _world.SetBlock(px, py, pz, blockToPlace);
-                        _inventory.ConsumeBlock(_selectedSlot);
                     }
+
+                    _inventory.ConsumeBlock(_selectedSlot);
                 }
             }
         }
@@ -605,13 +704,20 @@ public class Game
         var (forward, _, _) = CameraSyncSystem.GetOrientation(moveInput);
 
         var ray = new Ray(eye.Value, forward, 6f);
-        if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _))
+        if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _, out _))
         {
             _targetedBlock = hitBlock;
+            _targetedBlockId = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+            _targetedBlockVariant = _world.GetVariant(hitBlock.X, hitBlock.Y, hitBlock.Z);
+
+            var hitbox = BlockHitboxRegistry.Get(_targetedBlockId);
+            var wireframe = hitbox.GetWireframeVertices(_world.GetBlock, hitBlock.X, hitBlock.Y, hitBlock.Z, _targetedBlockVariant);
+            _targetedWireframe = wireframe.ToArray();
         }
         else
         {
             _targetedBlock = null;
+            _targetedWireframe = [];
         }
     }
 
@@ -708,12 +814,13 @@ public class Game
                 fogDistance,
                 _totalTime);
 
-            if (_targetedBlock.HasValue)
+            if (_targetedBlock.HasValue && _targetedWireframe.Length > 0)
             {
                 _renderer.RenderBlockHighlight(
                     matrices.View,
                     matrices.Projection,
-                    new Vector3(_targetedBlock.Value.X, _targetedBlock.Value.Y, _targetedBlock.Value.Z));
+                    new Vector3(_targetedBlock.Value.X, _targetedBlock.Value.Y, _targetedBlock.Value.Z),
+                    _targetedWireframe);
             }
 
             _renderer.RenderCrosshair();

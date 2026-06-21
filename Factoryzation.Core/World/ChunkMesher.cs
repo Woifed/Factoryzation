@@ -247,6 +247,7 @@ public static class ChunkMesher
             BlockId block = chunk.GetVoxel(x, y, z);
             if (block == BlockId.Air) continue;
 
+            ushort variant = chunk.GetVariant(x, y, z);
             Vector3 color = BlockRegistry.GetColor(block);
             float blockSize = BlockRegistry.GetSize(block);
             bool widthOnly = BlockRegistry.GetScaleWidthOnly(block);
@@ -309,7 +310,8 @@ public static class ChunkMesher
             }
 
             if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
-                block == BlockId.VerticalPlate || block == BlockId.Wire ||
+                block == BlockId.VerticalPlate ||
+                block == BlockId.Wire ||
                 BlockClassifier.IsBranchOrRoot(block))
             {
                 var strategy = BlockMeshStrategyRegistry.Get(block);
@@ -321,7 +323,7 @@ public static class ChunkMesher
                     Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
                     strategy.GenerateMesh(verts, inds, worldPos, block,
                         getWorldBlock, originX + x, originY + y, originZ + z,
-                        color, blockAO, uvRect);
+                        color, blockAO, uvRect, variant);
                 }
                 continue;
             }
