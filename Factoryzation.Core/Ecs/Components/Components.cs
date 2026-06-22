@@ -48,6 +48,9 @@ public record struct CParkour
     public float TimeSinceGrounded;
     public bool WallSprintActive;
     public bool IsSprinting;
+    public float WallRunTilt;
+    public Vector3 WallJumpKickVelocity;
+    public float WallJumpBoostTimer;
 
     public static CParkour Default => new()
     {
@@ -59,7 +62,10 @@ public record struct CParkour
         LastWallNormal = Vector3.Zero,
         TimeSinceGrounded = 0,
         WallSprintActive = false,
-        IsSprinting = false
+        IsSprinting = false,
+        WallRunTilt = 0,
+        WallJumpKickVelocity = Vector3.Zero,
+        WallJumpBoostTimer = 0
     };
 }
 

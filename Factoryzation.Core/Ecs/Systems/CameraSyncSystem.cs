@@ -15,6 +15,8 @@ public static class CameraSyncSystem
     public static float AspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
     private const float WallRunTiltDegrees = 12f;
+    private const float TiltSmoothIn = 8f;
+    private const float TiltSmoothOut = 5f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
         .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour>();
@@ -35,13 +37,24 @@ public static class CameraSyncSystem
                 MathF.Cos(pitchRad) * MathF.Sin(yawRad));
 
             Vector3 up = Vector3.UnitY;
-            if (parkour.IsWallRunning)
+
+            bool shouldTilt = parkour.IsWallRunning;
+            float targetTilt = 0f;
+            if (shouldTilt && parkour.WallNormal.LengthSquared() > 0.001f)
             {
                 Vector3 hForward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
                 Vector3 hRight = Vector3.Normalize(Vector3.Cross(hForward, Vector3.UnitY));
                 float dot = Vector3.Dot(hRight, parkour.WallNormal);
-                float tiltAngle = -dot * WallRunTiltDegrees * MathHelper.Deg2Rad;
-                up = Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(forward, tiltAngle));
+                targetTilt = -dot * WallRunTiltDegrees;
+            }
+
+            float smoothSpeed = targetTilt > MathF.Abs(parkour.WallRunTilt) ? TiltSmoothIn : TiltSmoothOut;
+            parkour.WallRunTilt = MathHelper.Lerp(parkour.WallRunTilt, targetTilt, smoothSpeed * dt);
+
+            if (MathF.Abs(parkour.WallRunTilt) > 0.01f)
+            {
+                float tiltRad = parkour.WallRunTilt * MathHelper.Deg2Rad;
+                up = Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(forward, tiltRad));
             }
 
             matrices.View = Matrix4x4.CreateLookAt(eye.Value, eye.Value + forward, up);

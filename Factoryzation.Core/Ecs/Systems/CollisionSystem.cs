@@ -17,11 +17,11 @@ public static class CollisionSystem
     public const float EyeHeight = 1.62f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput>();
+        .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput, CParkour>();
 
     public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input) =>
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input, ref CParkour parkour) =>
         {
             float height = input.CrouchHeld ? CrouchHeight : DefaultHeight;
 
@@ -39,18 +39,18 @@ public static class CollisionSystem
             for (int s = 0; s < steps; s++)
             {
                 pos.Value = new Vector3(pos.Value.X + stepDisp.X, pos.Value.Y, pos.Value.Z);
-                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 0, height);
+                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 0, height, parkour);
 
                 pos.Value = new Vector3(pos.Value.X, pos.Value.Y + stepDisp.Y, pos.Value.Z);
-                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 1, height);
+                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 1, height, parkour);
 
                 pos.Value = new Vector3(pos.Value.X, pos.Value.Y, pos.Value.Z + stepDisp.Z);
-                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 2, height);
+                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 2, height, parkour);
             }
         });
     }
 
-    private static void ResolveAxisCollision(ref CPosition pos, ref CVelocity vel, ref CPhysics phys, VoxelWorld world, int axis, float height)
+    private static void ResolveAxisCollision(ref CPosition pos, ref CVelocity vel, ref CPhysics phys, VoxelWorld world, int axis, float height, CParkour parkour)
     {
         AABB playerBox = GetBoundingBox(pos.Value, height);
 
@@ -84,6 +84,12 @@ public static class CollisionSystem
                 switch (axis)
                 {
                     case 0:
+                        if (parkour.IsWallRunning && MathF.Abs(parkour.WallNormal.X) > 0.5f)
+                        {
+                            bool pushAway = (vel.Value.X <= 0 && parkour.WallNormal.X > 0) ||
+                                            (vel.Value.X > 0 && parkour.WallNormal.X < 0);
+                            if (pushAway) return;
+                        }
                         if (vel.Value.X > 0)
                             pos.Value = new Vector3(blockBox.Min.X - DefaultWidth * 0.5f - 0.001f, pos.Value.Y, pos.Value.Z);
                         else
@@ -103,6 +109,12 @@ public static class CollisionSystem
                         vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
                         return;
                     case 2:
+                        if (parkour.IsWallRunning && MathF.Abs(parkour.WallNormal.Z) > 0.5f)
+                        {
+                            bool pushAway = (vel.Value.Z <= 0 && parkour.WallNormal.Z > 0) ||
+                                            (vel.Value.Z > 0 && parkour.WallNormal.Z < 0);
+                            if (pushAway) return;
+                        }
                         if (vel.Value.Z > 0)
                             pos.Value = new Vector3(pos.Value.X, pos.Value.Y, blockBox.Min.Z - DefaultWidth * 0.5f - 0.001f);
                         else

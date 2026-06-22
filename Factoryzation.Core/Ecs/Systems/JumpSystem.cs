@@ -15,23 +15,26 @@ public static class JumpSystem
         {
             parkour.TimeSinceGrounded += dt;
 
+            if (parkour.WallJumpBoostTimer > 0)
+                parkour.WallJumpBoostTimer -= dt;
+
             if (phys.IsGrounded)
             {
+                if (parkour.IsWallRunning)
+                    Console.WriteLine("[JumpSystem] Grounded while wall running! Resetting state");
                 parkour.JumpCount = 0;
                 parkour.TimeSinceGrounded = 0;
                 parkour.LastWallNormal = Vector3.Zero;
                 parkour.WallSprintActive = false;
+                parkour.WallJumpBoostTimer = 0;
+                parkour.WallJumpKickVelocity = Vector3.Zero;
             }
 
             if (!parkour.IsWallRunning)
                 return;
 
             parkour.WallRunTimer -= dt;
-            if (parkour.WallRunTimer <= 0 || phys.IsGrounded)
-            {
-                parkour.IsWallRunning = false;
-                parkour.WallRunTimer = 0;
-            }
+            Console.WriteLine($"[JumpSystem] WallRun tick: timer={parkour.WallRunTimer:F3} grounded={phys.IsGrounded}");
         });
     }
 }
