@@ -18,6 +18,7 @@ public sealed class BbAnimationPlayer
 
     public Dictionary<string, Matrix4x4> BoneTransforms { get; } = new();
     public Dictionary<string, Matrix4x4> LocalBoneTransforms { get; } = new();
+    private readonly Dictionary<string, Vector3> _positionDeltas = new();
 
     public BbAnimationPlayer(BbModelData model)
     {
@@ -48,13 +49,23 @@ public sealed class BbAnimationPlayer
         _currentAnim = null;
         _currentAnimName = "";
         _currentTime = 0f;
+        _positionDeltas.Clear();
 
         ResetAllBones();
     }
 
+    public void ApplyBoneTransforms(BbModelMesh mesh, Span<BbVertex> destination)
+    {
+        mesh.ApplyBoneTransforms(BoneTransforms, destination);
+    }
+
     public void Update(float deltaTime)
     {
-        if (_currentAnim == null) return;
+        if (_currentAnim == null)
+        {
+            ResetAllBones();
+            return;
+        }
 
         _currentTime += deltaTime;
 
@@ -88,7 +99,9 @@ public sealed class BbAnimationPlayer
     {
         foreach (var bone in _model.Bones)
         {
-            LocalBoneTransforms[bone.Uuid] = Matrix4x4.Identity;
+            LocalBoneTransforms[bone.Uuid] = bone.Rotation != Vector3.Zero
+                ? BbMathHelper.CreateFromEulerDegrees(bone.Rotation)
+                : Matrix4x4.Identity;
         }
 
         foreach (var kvp in anim.Animators)
@@ -119,10 +132,10 @@ public sealed class BbAnimationPlayer
             }
 
             var boneLocal = Matrix4x4.CreateScale(scaleDelta)
-                * BbMathHelper.CreateFromEulerDegrees(rotDelta)
-                * Matrix4x4.CreateTranslation(posDelta * (1f / 16f));
+                * BbMathHelper.CreateFromEulerDegrees(rotDelta);
 
             LocalBoneTransforms[boneUuid] = boneLocal;
+            _positionDeltas[boneUuid] = posDelta;
         }
 
         foreach (var bone in _model.Bones)
@@ -138,9 +151,11 @@ public sealed class BbAnimationPlayer
 
         Matrix4x4 local = LocalBoneTransforms.GetValueOrDefault(boneUuid, Matrix4x4.Identity);
 
-        Vector3 boneOrigin = bone.Origin * (1f / 16f);
-        var boneOriginMatrix = Matrix4x4.CreateTranslation(boneOrigin);
-        var boneOriginInv = Matrix4x4.CreateTranslation(-boneOrigin);
+        Vector3 posDelta = _positionDeltas.GetValueOrDefault(boneUuid, Vector3.Zero);
+        Vector3 effectiveOrigin = (bone.Origin + posDelta) * (1f / 16f);
+
+        var boneOriginMatrix = Matrix4x4.CreateTranslation(effectiveOrigin);
+        var boneOriginInv = Matrix4x4.CreateTranslation(-effectiveOrigin);
 
         Matrix4x4 worldTransform = boneOriginInv * local * boneOriginMatrix;
 
@@ -230,10 +245,18 @@ public sealed class BbAnimationPlayer
 
     private void ResetAllBones()
     {
+        _positionDeltas.Clear();
+
         foreach (var bone in _model.Bones)
         {
-            BoneTransforms[bone.Uuid] = Matrix4x4.Identity;
-            LocalBoneTransforms[bone.Uuid] = Matrix4x4.Identity;
+            LocalBoneTransforms[bone.Uuid] = bone.Rotation != Vector3.Zero
+                ? BbMathHelper.CreateFromEulerDegrees(bone.Rotation)
+                : Matrix4x4.Identity;
+        }
+
+        foreach (var bone in _model.Bones)
+        {
+            ComputeBoneWorldTransform(bone.Uuid);
         }
     }
 }
