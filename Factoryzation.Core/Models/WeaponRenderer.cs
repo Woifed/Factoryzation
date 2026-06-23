@@ -23,7 +23,6 @@ public sealed class WeaponRenderer : IDisposable
     private readonly Dictionary<ItemId, uint> _textures = new();
     private readonly Dictionary<ItemId, (uint Vao, uint Vbo, uint Ibo, int IndexCount)> _gpuBuffers = new();
     private readonly Dictionary<ItemId, ModelOffset> _offsets = new();
-    private readonly Dictionary<ItemId, BbVertex[]> _animatedVertices = new();
 
     private float _idleTime;
     private ItemId _currentItemId;
@@ -70,8 +69,6 @@ public sealed class WeaponRenderer : IDisposable
 
         uint tex = LoadTextureFromData(model.TextureData);
         _textures[itemId] = tex;
-
-        _animatedVertices[itemId] = new BbVertex[mesh.VertexCount];
 
         UploadMesh(itemId, mesh);
     }
@@ -204,11 +201,6 @@ public sealed class WeaponRenderer : IDisposable
         if (_currentItemId == ItemId.None) return;
         if (!_gpuBuffers.TryGetValue(_currentItemId, out var buffers)) return;
         if (!_textures.TryGetValue(_currentItemId, out var tex)) return;
-        if (!_meshes.TryGetValue(_currentItemId, out var mesh)) return;
-        if (!_animPlayers.TryGetValue(_currentItemId, out var animPlayer)) return;
-        if (!_animatedVertices.TryGetValue(_currentItemId, out var animatedVerts)) return;
-
-        animPlayer.ApplyBoneTransforms(mesh, animatedVerts.AsSpan());
 
         float bobX = MathF.Sin(_idleTime * IdleBobSpeed) * IdleBobAmount;
         float bobY = MathF.Abs(MathF.Cos(_idleTime * IdleBobSpeed * 0.7f)) * IdleBobAmount;
@@ -247,12 +239,6 @@ public sealed class WeaponRenderer : IDisposable
 
         _gl.BindVertexArray(buffers.Vao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, buffers.Vbo);
-
-        fixed (BbVertex* ptr = animatedVerts)
-        {
-            _gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(mesh.VertexCount * BbVertex.Stride), ptr);
-        }
-
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, buffers.Ibo);
 
         uint stride = BbVertex.Stride;
@@ -279,7 +265,7 @@ public sealed class WeaponRenderer : IDisposable
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
         fixed (BbVertex* ptr = mesh.Vertices)
         {
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.VertexCount * BbVertex.Stride), ptr, BufferUsageARB.StreamDraw);
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.VertexCount * BbVertex.Stride), ptr, BufferUsageARB.StaticDraw);
         }
 
         uint ibo = _gl.GenBuffer();

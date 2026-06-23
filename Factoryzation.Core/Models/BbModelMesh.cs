@@ -22,28 +22,12 @@ public struct BbVertex
     }
 }
 
-public struct ElementBoneBinding
-{
-    public int StartVertex;
-    public int VertexCount;
-    public string BoneUuid;
-
-    public ElementBoneBinding(int startVertex, int vertexCount, string boneUuid)
-    {
-        StartVertex = startVertex;
-        VertexCount = vertexCount;
-        BoneUuid = boneUuid;
-    }
-}
-
 public sealed class BbModelMesh : IDisposable
 {
     private const float Scale = 1f / 16f;
 
     public BbVertex[] Vertices { get; private set; } = [];
-    public BbVertex[] BaseVertices { get; private set; } = [];
     public uint[] Indices { get; private set; } = [];
-    public ElementBoneBinding[] Bindings { get; private set; } = [];
     public int VertexCount => Vertices.Length;
     public int IndexCount => Indices.Length;
 
@@ -56,7 +40,6 @@ public sealed class BbModelMesh : IDisposable
     {
         var vertices = new List<BbVertex>();
         var indices = new List<uint>();
-        var bindings = new List<ElementBoneBinding>();
         uint vertexOffset = 0;
 
         int texW = model.TextureWidth > 0 ? model.TextureWidth : 64;
@@ -66,52 +49,17 @@ public sealed class BbModelMesh : IDisposable
         foreach (var bone in model.Bones)
             boneMap[bone.Uuid] = bone;
 
-        var elemStarts = new List<int>();
-
         foreach (var elem in model.Elements)
         {
-            elemStarts.Add(vertices.Count);
+            int startVertex = vertices.Count;
             BuildCube(elem, vertices, indices, ref vertexOffset, texW, texH);
-            int vertexCount = vertices.Count - elemStarts[^1];
-
-            if (vertexCount > 0 && !string.IsNullOrEmpty(elem.ParentBoneUuid))
-                bindings.Add(new ElementBoneBinding(elemStarts[^1], vertexCount, elem.ParentBoneUuid));
+            ApplyBoneHierarchyRotation(elem, vertices, startVertex, boneMap);
         }
 
         ConvertBlockbenchToOpenGL(vertices);
 
-        BaseVertices = vertices.ToArray();
-
-        for (int i = 0; i < model.Elements.Length; i++)
-        {
-            ApplyBoneHierarchyRotation(model.Elements[i], vertices, elemStarts[i], boneMap);
-        }
-
         Vertices = vertices.ToArray();
         Indices = indices.ToArray();
-        Bindings = bindings.ToArray();
-    }
-
-    public void ApplyBoneTransforms(Dictionary<string, Matrix4x4> boneTransforms, Span<BbVertex> destination)
-    {
-        BaseVertices.AsSpan().CopyTo(destination);
-
-        foreach (var binding in Bindings)
-        {
-            if (!boneTransforms.TryGetValue(binding.BoneUuid, out var boneMatrix))
-                continue;
-
-            Matrix4x4 normalMatrix = Matrix4x4.Identity;
-            if (Matrix4x4.Invert(boneMatrix, out var inverted))
-                normalMatrix = Matrix4x4.Transpose(inverted);
-
-            for (int i = binding.StartVertex; i < binding.StartVertex + binding.VertexCount; i++)
-            {
-                ref var v = ref destination[i];
-                v.Position = Vector3.Transform(v.Position, boneMatrix);
-                v.Normal = Vector3.Normalize(Vector3.TransformNormal(v.Normal, normalMatrix));
-            }
-        }
     }
 
     private static void BuildCube(BbElement elem, List<BbVertex> vertices, List<uint> indices,
