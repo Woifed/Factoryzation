@@ -20,8 +20,6 @@ public static class JumpSystem
 
             if (phys.IsGrounded)
             {
-                if (parkour.IsWallRunning)
-                    Console.WriteLine("[JumpSystem] Grounded while wall running! Resetting state");
                 parkour.JumpCount = 0;
                 parkour.TimeSinceGrounded = 0;
                 parkour.LastWallNormal = Vector3.Zero;
@@ -34,7 +32,6 @@ public static class JumpSystem
                 return;
 
             parkour.WallRunTimer -= dt;
-            Console.WriteLine($"[JumpSystem] WallRun tick: timer={parkour.WallRunTimer:F3} grounded={phys.IsGrounded}");
         });
     }
 }

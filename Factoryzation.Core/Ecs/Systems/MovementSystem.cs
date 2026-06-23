@@ -53,10 +53,8 @@ public static class MovementSystem
             vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
 
             bool wallGone = !HasWallOfHeight(pos.Value, parkour.WallNormal, voxelWorld, WallRunMinHeight);
-            Console.WriteLine($"[Movement] WallRun active: timer={parkour.WallRunTimer:F3} wallGone={wallGone} pos={pos.Value} wallNormal={parkour.WallNormal}");
             if (parkour.WallRunTimer <= 0 || wallGone)
             {
-                Console.WriteLine($"[Movement] WallRun CANCELLED: timer={parkour.WallRunTimer <= 0} wallGone={wallGone}");
                 parkour.LastWallNormal = parkour.WallNormal;
                 parkour.IsWallRunning = false;
                 parkour.WallRunTimer = 0;
@@ -65,10 +63,10 @@ public static class MovementSystem
         }
 
         if (!input.SprintHeld && !parkour.IsSprinting) return;
-        if (phys.IsGrounded) { Console.WriteLine("[Movement] WallRun blocked: grounded"); return; }
-        if (vel.Value.Y > WallRunJumpForce * 0.6f) { Console.WriteLine($"[Movement] WallRun blocked: vel.Y={vel.Value.Y:F3}"); return; }
-        if (parkour.TimeSinceGrounded < 0.1f || parkour.TimeSinceGrounded > 2.0f) { Console.WriteLine($"[Movement] WallRun blocked: timeSinceGrounded={parkour.TimeSinceGrounded:F3}"); return; }
-        if (input.MoveDirection.LengthSquared() < 0.01f) { Console.WriteLine("[Movement] WallRun blocked: no move direction"); return; }
+        if (phys.IsGrounded) return;
+        if (vel.Value.Y > WallRunJumpForce * 0.6f) return;
+        if (parkour.TimeSinceGrounded < 0.1f || parkour.TimeSinceGrounded > 2.0f) return;
+        if (input.MoveDirection.LengthSquared() < 0.01f) return;
 
         float yawRad = input.Yaw * MathHelper.Deg2Rad;
         Vector3 forward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
@@ -80,7 +78,6 @@ public static class MovementSystem
             wallDir = right;
             if (!HasWallOfHeight(pos.Value, wallDir, voxelWorld, WallRunMinHeight))
             {
-                Console.WriteLine("[Movement] WallRun blocked: no wall found left or right");
                 return;
             }
         }
@@ -90,12 +87,10 @@ public static class MovementSystem
             float dot = Vector3.Dot(Vector3.Normalize(wallDir), Vector3.Normalize(parkour.LastWallNormal));
             if (dot > SameWallDotThreshold)
             {
-                Console.WriteLine($"[Movement] WallRun blocked: same wall (dot={dot:F3})");
                 return;
             }
         }
 
-        Console.WriteLine($"[Movement] WallRun STARTED: wallDir={wallDir} pos={pos.Value}");
         parkour.WallNormal = wallDir;
         parkour.IsWallRunning = true;
         parkour.WallRunTimer = WallRunDuration;

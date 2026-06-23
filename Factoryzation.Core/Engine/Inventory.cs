@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Factoryzation.Core.World;
+using Factoryzation.Core.Items;
 
 namespace Factoryzation.Core.Engine;
 
@@ -13,6 +14,7 @@ public sealed class Inventory
     public const int MaxStackSize = 64;
 
     private readonly BlockId[] _gridBlocks = new BlockId[GridSize];
+    private readonly ItemId[] _gridItems = new ItemId[GridSize];
     private readonly int[] _gridCounts = new int[GridSize];
     private readonly GameMode _mode;
     private readonly bool _isCreative;
@@ -25,6 +27,7 @@ public sealed class Inventory
         for (int i = 0; i < GridSize; i++)
         {
             _gridBlocks[i] = BlockId.Air;
+            _gridItems[i] = ItemId.None;
             _gridCounts[i] = 0;
         }
     }
@@ -38,6 +41,18 @@ public sealed class Inventory
         return _gridBlocks[slot];
     }
 
+    public ItemId GetItem(int slot)
+    {
+        if (slot < 0 || slot >= GridSize) return ItemId.None;
+        return _gridItems[slot];
+    }
+
+    public bool IsItem(int slot)
+    {
+        if (slot < 0 || slot >= GridSize) return false;
+        return _gridItems[slot] != ItemId.None;
+    }
+
     public int GetCount(int slot)
     {
         if (slot < 0 || slot >= GridSize) return 0;
@@ -48,6 +63,15 @@ public sealed class Inventory
     {
         if (slot < 0 || slot >= GridSize) return;
         _gridBlocks[slot] = block;
+        _gridItems[slot] = ItemId.None;
+        _gridCounts[slot] = count;
+    }
+
+    public void SetSlotItem(int slot, ItemId item, int count = 1)
+    {
+        if (slot < 0 || slot >= GridSize) return;
+        _gridBlocks[slot] = BlockId.Air;
+        _gridItems[slot] = item;
         _gridCounts[slot] = count;
     }
 
@@ -56,6 +80,7 @@ public sealed class Inventory
         for (int i = 0; i < HotbarSize && i < blocks.Length; i++)
         {
             _gridBlocks[i] = blocks[i];
+            _gridItems[i] = ItemId.None;
             _gridCounts[i] = _isCreative ? 999 : 0;
         }
     }
@@ -67,6 +92,18 @@ public sealed class Inventory
         return _gridBlocks[slot] != BlockId.Air && _gridCounts[slot] > 0;
     }
 
+    public bool HasItem(int slot)
+    {
+        if (slot < 0 || slot >= GridSize) return false;
+        if (_isCreative) return _gridItems[slot] != ItemId.None;
+        return _gridItems[slot] != ItemId.None && _gridCounts[slot] > 0;
+    }
+
+    public bool HasContent(int slot)
+    {
+        return HasBlock(slot) || HasItem(slot);
+    }
+
     public bool ConsumeBlock(int slot)
     {
         if (!HasBlock(slot)) return false;
@@ -76,6 +113,19 @@ public sealed class Inventory
         {
             _gridCounts[slot] = 0;
             _gridBlocks[slot] = BlockId.Air;
+        }
+        return true;
+    }
+
+    public bool ConsumeItem(int slot)
+    {
+        if (!HasItem(slot)) return false;
+        if (_isCreative) return true;
+        _gridCounts[slot]--;
+        if (_gridCounts[slot] <= 0)
+        {
+            _gridCounts[slot] = 0;
+            _gridItems[slot] = ItemId.None;
         }
         return true;
     }
@@ -97,10 +147,38 @@ public sealed class Inventory
 
         for (int i = 0; i < GridSize; i++)
         {
-            if (_gridBlocks[i] == BlockId.Air)
+            if (_gridBlocks[i] == BlockId.Air && _gridItems[i] == ItemId.None)
             {
                 int canAdd = System.Math.Min(count, MaxStackSize);
                 _gridBlocks[i] = block;
+                _gridCounts[i] = canAdd;
+                count -= canAdd;
+                if (count <= 0) return;
+            }
+        }
+    }
+
+    public void AddItem(ItemId item, int count = 1)
+    {
+        if (_isCreative) return;
+
+        for (int i = 0; i < GridSize; i++)
+        {
+            if (_gridItems[i] == item && _gridCounts[i] < MaxStackSize)
+            {
+                int canAdd = System.Math.Min(count, MaxStackSize - _gridCounts[i]);
+                _gridCounts[i] += canAdd;
+                count -= canAdd;
+                if (count <= 0) return;
+            }
+        }
+
+        for (int i = 0; i < GridSize; i++)
+        {
+            if (_gridBlocks[i] == BlockId.Air && _gridItems[i] == ItemId.None)
+            {
+                int canAdd = System.Math.Min(count, MaxStackSize);
+                _gridItems[i] = item;
                 _gridCounts[i] = canAdd;
                 count -= canAdd;
                 if (count <= 0) return;
@@ -115,6 +193,13 @@ public sealed class Inventory
         return result;
     }
 
+    public ItemId[] GetHotbarItems()
+    {
+        var result = new ItemId[HotbarSize];
+        Array.Copy(_gridItems, result, HotbarSize);
+        return result;
+    }
+
     public int[] GetHotbarCounts()
     {
         var result = new int[HotbarSize];
@@ -126,6 +211,13 @@ public sealed class Inventory
     {
         var result = new BlockId[GridSize];
         Array.Copy(_gridBlocks, result, GridSize);
+        return result;
+    }
+
+    public ItemId[] GetGridItems()
+    {
+        var result = new ItemId[GridSize];
+        Array.Copy(_gridItems, result, GridSize);
         return result;
     }
 
@@ -147,4 +239,32 @@ public sealed class Inventory
         }
         return result.ToArray();
     }
+
+    public static ItemId[] GetAllItemIds()
+    {
+        return ItemRegistry.GetAllItemIds();
+    }
+
+    public static List<CreativeEntry> GetAllCreativeEntries()
+    {
+        var entries = new List<CreativeEntry>();
+        foreach (var id in BlockRegistry.GetAllBlockIds())
+        {
+            if (id != BlockId.Air)
+                entries.Add(new CreativeEntry { Block = id, Item = ItemId.None });
+        }
+        foreach (var id in ItemRegistry.GetAllItemIds())
+        {
+            if (id != ItemId.None)
+                entries.Add(new CreativeEntry { Block = BlockId.Air, Item = id });
+        }
+        return entries;
+    }
+}
+
+public struct CreativeEntry
+{
+    public BlockId Block;
+    public ItemId Item;
+    public bool IsItem => Item != ItemId.None;
 }

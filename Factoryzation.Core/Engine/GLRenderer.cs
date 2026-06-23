@@ -7,6 +7,7 @@ using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
 using Silk.NET.Input;
 using Factoryzation.Core.World;
+using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
 
 using Silk.NET.Maths;
@@ -642,7 +643,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.CullFace);
     }
 
-    public unsafe void RenderHotbar(BlockId[] hotbar, int selectedSlot, float miningProgress, float miningTime, int[]? counts = null)
+    public unsafe void RenderHotbar(BlockId[] hotbar, int selectedSlot, float miningProgress, float miningTime, int[]? counts = null, ItemId[]? hotbarItems = null)
     {
         _gl.Disable(EnableCap.DepthTest);
         _gl.Enable(EnableCap.Blend);
@@ -700,6 +701,24 @@ public sealed class GLRenderer : IDisposable
                 float blockCenterX = x + slotW * 0.5f;
                 float blockCenterY = startY + slotH * 0.5f;
                 RenderIsometricBlock(blockCenterX, blockCenterY, slotW, hotbar[i]);
+            }
+        }
+
+        if (hotbarItems != null)
+        {
+            for (int i = 0; i < HotbarSize; i++)
+            {
+                if (hotbar[i] == BlockId.Air && hotbarItems[i] != ItemId.None)
+                {
+                    float x = startX + i * (slotW + gap);
+                    var itemData = ItemRegistry.Get(hotbarItems[i]);
+                    string name = itemData.Name;
+                    float nameScale = 0.005f;
+                    _text!.DrawText(name,
+                        x + slotW * 0.5f - MeasureTextWidth(name, nameScale) / 2f,
+                        startY + slotH * 0.5f - nameScale * 2f,
+                        nameScale, 0.9f, 0.8f, 0.3f);
+                }
             }
         }
 
@@ -877,8 +896,8 @@ public sealed class GLRenderer : IDisposable
 
     private unsafe void RenderCreativeInventory(float time, float slotSize, float gap, int scrollOffset)
     {
-        var allBlocks = Inventory.GetAllBlockIds();
-        int totalRows = (int)MathF.Ceiling(allBlocks.Length / (float)Inventory.GridCols);
+        var entries = Inventory.GetAllCreativeEntries();
+        int totalRows = (int)MathF.Ceiling(entries.Count / (float)Inventory.GridCols);
 
         string title = "CREATIVE MODE";
         float titleScale = 0.016f;
@@ -896,7 +915,7 @@ public sealed class GLRenderer : IDisposable
         _text.DrawQuad(gridX - 0.01f, startY - gridHeight - 0.01f, gridWidth + 0.02f, gridHeight + 0.02f,
             0.15f, 0.15f, 0.2f, 0.85f);
 
-        for (int i = 0; i < allBlocks.Length; i++)
+        for (int i = 0; i < entries.Count; i++)
         {
             int col = i % Inventory.GridCols;
             int row = i / Inventory.GridCols;
@@ -907,13 +926,31 @@ public sealed class GLRenderer : IDisposable
             if (y < -1.1f || y > 0.9f) continue;
 
             float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
+            if (entries[i].IsItem)
+            {
+                bgR = 0.28f; bgG = 0.22f; bgB = 0.18f;
+            }
             _text.DrawQuad(x, y, slotSize, slotSize, bgR, bgG, bgB, 0.9f);
             _text.DrawQuad(x + 0.003f, y + 0.003f, slotSize - 0.006f, slotSize - 0.006f,
                 bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
 
             float blockCX = x + slotSize * 0.5f;
             float blockCY = y + slotSize * 0.5f;
-            RenderInventoryBlock(blockCX, blockCY, slotSize, allBlocks[i]);
+
+            if (entries[i].IsItem)
+            {
+                var itemData = ItemRegistry.Get(entries[i].Item);
+                string name = itemData.Name;
+                float nameScale = 0.005f;
+                _text.DrawText(name,
+                    blockCX - MeasureTextWidth(name, nameScale) / 2f,
+                    blockCY - nameScale * 2f,
+                    nameScale, 0.9f, 0.8f, 0.3f);
+            }
+            else
+            {
+                RenderInventoryBlock(blockCX, blockCY, slotSize, entries[i].Block);
+            }
         }
     }
 

@@ -7,6 +7,8 @@ using System.Numerics;
 using Factoryzation.Core.Ecs;
 using Factoryzation.Core.World;
 using Factoryzation.Core.Math;
+using Factoryzation.Core.Items;
+using Factoryzation.Core.Models;
 
 namespace Factoryzation.Core.Engine;
 
@@ -68,6 +70,8 @@ public class Game
 
     private GameState _gameState = GameState.MainMenu;
 
+    private WeaponRenderer? _weaponRenderer;
+
     public void Run()
     {
         var options = WindowOptions.Default with
@@ -97,10 +101,7 @@ public class Game
     {
         try
         {
-            Console.WriteLine("[Game] OnInit start");
-
             _gl = GL.GetApi(_window);
-            Console.WriteLine("[Game] GL loaded");
 
             var size = _window.Size;
             _gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
@@ -109,10 +110,11 @@ public class Game
 
             _renderer = new GLRenderer();
             _renderer.Initialize(_gl);
-            Console.WriteLine("[Game] Renderer initialized");
+
+            _weaponRenderer = new WeaponRenderer();
+            _weaponRenderer.Initialize(_gl);
 
             _menu = new MenuUI(_gl);
-            Console.WriteLine("[Game] Menu initialized");
 
             _inputContext = _window.CreateInput();
             _keyboard = _inputContext.Keyboards.Count > 0 ? _inputContext.Keyboards[0] : null;
@@ -138,7 +140,6 @@ public class Game
             }
 
             _initialized = true;
-            Console.WriteLine("[Game] OnInit complete - window should be visible");
         }
         catch (Exception ex)
         {
@@ -243,6 +244,11 @@ public class Game
             _ => -1
         };
         if (slot >= 0) _selectedSlot = slot;
+
+        if (key == Key.R)
+        {
+            _weaponRenderer?.TriggerReload();
+        }
     }
 
     private void OnMouseDown(IMouse mouse, MouseButton button)
@@ -274,6 +280,10 @@ public class Game
 
         if (button == MouseButton.Left && _mouseCaptured)
         {
+            if (_inventory != null && _inventory.IsItem(_selectedSlot))
+            {
+                _weaponRenderer?.TriggerShoot();
+            }
         }
 
         if (_inventoryOpen && button == MouseButton.Left)
@@ -343,8 +353,6 @@ public class Game
 
     private void StartGame(int seed, GameMode mode)
     {
-        Console.WriteLine($"[Game] Starting game with seed {seed}, mode {mode}");
-
         _gameMode = mode;
         _world?.Dispose();
 
@@ -362,12 +370,30 @@ public class Game
 
         _inventory = new Inventory(mode);
 
+        _weaponRenderer?.LoadWeapon(ItemId.MP5, "Models/mp5_bb.bbmodel");
+        _weaponRenderer?.LoadWeapon(ItemId.Spear, "Models/Spear.bbmodel");
+
+        _weaponRenderer?.SetWeaponOffset(ItemId.MP5, new ModelOffset
+        {
+            Position = new Vector3(0.25f, -0.25f, -0.5f),
+            Rotation = Vector3.Zero,
+            Scale = Vector3.One
+        });
+
+        _weaponRenderer?.SetWeaponOffset(ItemId.Spear, new ModelOffset
+        {
+            Position = new Vector3(0.25f, -0.25f, -0.5f),
+            Rotation = Vector3.Zero,
+            Scale = Vector3.One
+        });
+
         if (mode == GameMode.Creative)
         {
             _inventory.SetHotbarBlocks([
                 BlockId.Dustone, BlockId.Dirt, BlockId.Grass, BlockId.Wood, BlockId.Leaves,
                 BlockId.Sand, BlockId.Glass, BlockId.Water, BlockId.Branch
             ]);
+            _inventory.SetSlotItem(0, ItemId.MP5, 1);
         }
         else
         {
@@ -388,7 +414,6 @@ public class Game
             _mouse.Cursor.CursorMode = CursorMode.Disabled;
         }
 
-        Console.WriteLine($"[Game] Player at {_ecs.GetPlayerPosition()}, mode={mode}");
     }
 
     private Vector3 FindSpawnPosition()
@@ -501,6 +526,8 @@ public class Game
             _world.UpdateTreeGrowth(deltaTime);
             ProcessMining(deltaTime);
             UpdateTargetedBlock();
+
+            UpdateWeapon(deltaTime);
         }
         catch (Exception ex)
         {
@@ -732,6 +759,23 @@ public class Game
         }
     }
 
+    private void UpdateWeapon(float deltaTime)
+    {
+        if (_inventory == null || _weaponRenderer == null) return;
+
+        if (_inventory.IsItem(_selectedSlot))
+        {
+            var itemId = _inventory.GetItem(_selectedSlot);
+            _weaponRenderer.SetCurrentWeapon(itemId);
+        }
+        else
+        {
+            _weaponRenderer.SetCurrentWeapon(ItemId.None);
+        }
+
+        _weaponRenderer.Update(deltaTime);
+    }
+
     private void HandleInventoryClick(float mouseX, float mouseY, int screenW, int screenH)
     {
         if (_inventory == null) return;
@@ -744,15 +788,15 @@ public class Game
 
         if (_gameMode == GameMode.Creative)
         {
-            var allBlocks = Inventory.GetAllBlockIds();
-            int totalRows = (int)MathF.Ceiling(allBlocks.Length / (float)Inventory.GridCols);
+            var entries = Inventory.GetAllCreativeEntries();
+            int totalRows = (int)MathF.Ceiling(entries.Count / (float)Inventory.GridCols);
 
             float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
             float gridHeight = totalRows * slotSize + (totalRows - 1) * gap;
             float startX = -gridWidth / 2f;
             float startY = 0.6f + _creativeScrollOffset * (slotSize + gap);
 
-            for (int i = 0; i < allBlocks.Length; i++)
+            for (int i = 0; i < entries.Count; i++)
             {
                 int col = i % Inventory.GridCols;
                 int row = i / Inventory.GridCols;
@@ -762,7 +806,10 @@ public class Game
 
                 if (nx >= sx && nx <= sx + slotSize && ny >= sy && ny <= sy + slotSize)
                 {
-                    _inventory.SetSlot(_selectedSlot, allBlocks[i], 999);
+                    if (entries[i].IsItem)
+                        _inventory.SetSlotItem(_selectedSlot, entries[i].Item, 1);
+                    else
+                        _inventory.SetSlot(_selectedSlot, entries[i].Block, 999);
                     return;
                 }
             }
@@ -836,6 +883,8 @@ public class Game
 
             _renderer.RenderCrosshair();
 
+            _weaponRenderer?.Render(matrices.View, matrices.Projection);
+
             float miningTime = 0f;
             float miningProgress = 0f;
             if (_miningTarget.HasValue && _world != null)
@@ -850,7 +899,7 @@ public class Game
                 }
                 miningProgress = _miningProgress;
             }
-            _renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[HotbarSize], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts());
+            _renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[HotbarSize], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems());
 
             if (isUnderwater)
             {
@@ -883,6 +932,7 @@ public class Game
         _ecs?.Dispose();
         _world?.Dispose();
         _renderer?.Dispose();
+        _weaponRenderer?.Dispose();
         _menu?.Dispose();
         _inputContext?.Dispose();
     }
