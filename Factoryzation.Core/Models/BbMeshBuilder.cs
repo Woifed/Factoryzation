@@ -22,7 +22,7 @@ public struct BbVertex
     }
 }
 
-public sealed class BbModelMesh : IDisposable
+public sealed class BbMeshBuilder : IMeshBuilder, IDisposable
 {
     private const float Scale = 1f / 16f;
 
@@ -31,10 +31,8 @@ public sealed class BbModelMesh : IDisposable
     public int VertexCount => Vertices.Length;
     public int IndexCount => Indices.Length;
 
-    public uint Vbo { get; set; }
-    public uint Ibo { get; set; }
-    public uint Vao { get; set; }
-    public bool IsUploaded { get; set; }
+    internal BbVertex[] BaseVertices { get; private set; } = [];
+    internal int[] ElementVertexRanges { get; private set; } = [];
 
     public void Build(BbModelData model)
     {
@@ -45,21 +43,46 @@ public sealed class BbModelMesh : IDisposable
         int texW = model.TextureWidth > 0 ? model.TextureWidth : 64;
         int texH = model.TextureHeight > 0 ? model.TextureHeight : 64;
 
-        var boneMap = new Dictionary<string, BbBone>();
-        foreach (var bone in model.Bones)
-            boneMap[bone.Uuid] = bone;
+        var elemRanges = new List<int>();
 
         foreach (var elem in model.Elements)
         {
-            int startVertex = vertices.Count;
-            BuildCube(elem, vertices, indices, ref vertexOffset, texW, texH);
-            ApplyBoneHierarchyRotation(elem, vertices, startVertex, boneMap);
-        }
+            Vector3 parentOriginBB = Vector3.Zero;
+            if (!string.IsNullOrEmpty(elem.ParentBoneUuid))
+            {
+                foreach (var bone in model.Bones)
+                {
+                    if (bone.Uuid == elem.ParentBoneUuid)
+                    {
+                        parentOriginBB = bone.Origin;
+                        break;
+                    }
+                }
+            }
 
-        ConvertBlockbenchToOpenGL(vertices);
+            var localElem = new BbElement
+            {
+                Uuid = elem.Uuid,
+                Name = elem.Name,
+                From = elem.From - parentOriginBB,
+                To = elem.To - parentOriginBB,
+                Origin = elem.Origin - parentOriginBB,
+                Rotation = elem.Rotation,
+                Inflate = elem.Inflate,
+                ParentBoneUuid = elem.ParentBoneUuid,
+                RootGroupUuid = elem.RootGroupUuid,
+                Faces = elem.Faces
+            };
+
+            int startVertex = vertices.Count;
+            BuildCube(localElem, vertices, indices, ref vertexOffset, texW, texH);
+            elemRanges.Add(startVertex);
+        }
 
         Vertices = vertices.ToArray();
         Indices = indices.ToArray();
+        BaseVertices = (BbVertex[])Vertices.Clone();
+        ElementVertexRanges = elemRanges.ToArray();
     }
 
     private static void BuildCube(BbElement elem, List<BbVertex> vertices, List<uint> indices,
@@ -123,45 +146,6 @@ public sealed class BbModelMesh : IDisposable
             elemRotMatrix, elemOrigin, hasElemRotation);
     }
 
-    private static void ApplyBoneHierarchyRotation(BbElement elem, List<BbVertex> vertices, int startVertex, Dictionary<string, BbBone> boneMap)
-    {
-        string? currentUuid = elem.ParentBoneUuid;
-        var transforms = new List<(Matrix4x4 Matrix, Vector3 Origin)>();
-
-        while (!string.IsNullOrEmpty(currentUuid) && boneMap.TryGetValue(currentUuid, out var bone))
-        {
-            if (bone.Rotation != Vector3.Zero)
-            {
-                Vector3 boneOrigin = bone.Origin * Scale;
-                Matrix4x4 rotMatrix = BbMathHelper.CreateFromEulerDegrees(bone.Rotation);
-                transforms.Add((rotMatrix, boneOrigin));
-            }
-            currentUuid = bone.ParentUuid;
-        }
-
-        Matrix4x4 combined = Matrix4x4.Identity;
-        for (int t = 0; t < transforms.Count; t++)
-        {
-            var (rotMatrix, origin) = transforms[t];
-            Matrix4x4 pivot = Matrix4x4.CreateTranslation(-origin) * rotMatrix * Matrix4x4.CreateTranslation(origin);
-            combined = combined * pivot;
-        }
-
-        for (int i = startVertex; i < vertices.Count; i++)
-        {
-            var v = vertices[i];
-            v.Position = Vector3.Transform(v.Position, combined);
-            v.Normal = Vector3.Normalize(Vector3.TransformNormal(v.Normal, combined));
-            vertices[i] = v;
-        }
-    }
-
-    private static void ConvertBlockbenchToOpenGL(List<BbVertex> vertices)
-    {
-        // Blockbench and OpenGL use the same coordinate system (right-handed, X-right, Y-up, Z-towards-viewer).
-        // No coordinate conversion is needed.
-    }
-
     private static Vector3 RotateVertex(Vector3 pos, Matrix4x4 rotMatrix, Vector3 origin)
     {
         Vector3 p = pos - origin;
@@ -215,18 +199,5 @@ public sealed class BbModelMesh : IDisposable
     {
         Vertices = [];
         Indices = [];
-    }
-}
-
-internal static class BbMathHelper
-{
-    public static float DegreesToRadians(float degrees) => degrees * MathF.PI / 180f;
-
-    public static Matrix4x4 CreateFromEulerDegrees(Vector3 euler)
-    {
-        float rx = DegreesToRadians(euler.X);
-        float ry = DegreesToRadians(euler.Y);
-        float rz = DegreesToRadians(euler.Z);
-        return Matrix4x4.CreateRotationX(rx) * Matrix4x4.CreateRotationY(ry) * Matrix4x4.CreateRotationZ(rz);
     }
 }

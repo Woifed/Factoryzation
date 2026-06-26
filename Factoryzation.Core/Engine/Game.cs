@@ -111,7 +111,7 @@ public class Game
             _renderer = new GLRenderer();
             _renderer.Initialize(_gl);
 
-            _weaponRenderer = new WeaponRenderer();
+            _weaponRenderer = new WeaponRenderer(new ResourceLocator());
             _weaponRenderer.Initialize(_gl);
 
             _menu = new MenuUI(_gl);
@@ -282,7 +282,7 @@ public class Game
         {
             if (_inventory != null && _inventory.IsItem(_selectedSlot))
             {
-                _weaponRenderer?.TriggerShoot();
+                _weaponRenderer?.ToggleIdle();
             }
         }
 
@@ -519,8 +519,8 @@ public class Game
                 Pitch = _pitch
             };
 
-            _ecs.SetPlayerInput(input);
-            _ecs.UpdateSystems(deltaTime, _world);
+            _ecs!.SetPlayerInput(input);
+            _ecs.UpdateSystems(deltaTime, _world!);
 
             _world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition());
             _world.UpdateTreeGrowth(deltaTime);
@@ -918,7 +918,7 @@ public class Game
 
             if (_showFps)
             {
-                _renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount);
+                _renderer!.RenderFps(_currentFps, _ecs!.GetPlayerPosition(), _world!.LoadedChunkCount);
             }
         }
         catch (Exception ex)

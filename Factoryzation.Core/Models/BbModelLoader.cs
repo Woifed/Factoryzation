@@ -6,11 +6,18 @@ using System.Text.Json;
 
 namespace Factoryzation.Core.Models;
 
-public static class BbModelLoader
+public sealed class BbModelLoader : IModelLoader
 {
-    public static BbModelData Load(string path, int rootGroupIndex = -1)
+    private readonly ResourceLocator _locator;
+
+    public BbModelLoader(ResourceLocator locator)
     {
-        string fullPath = FindModelPath(path);
+        _locator = locator;
+    }
+
+    public BbModelData Load(string path, int rootGroupIndex = -1)
+    {
+        string fullPath = _locator.Resolve(path);
         string json = File.ReadAllText(fullPath);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -20,21 +27,8 @@ public static class BbModelLoader
             Name = root.GetProperty("name").GetString() ?? "",
         };
 
-        if (root.TryGetProperty("resolution", out var res))
-        {
-            model.TextureWidth = res.GetProperty("width").GetInt32();
-            model.TextureHeight = res.GetProperty("height").GetInt32();
-        }
-
-        if (root.TryGetProperty("textures", out var textures) && textures.GetArrayLength() > 0)
-        {
-            var tex = textures[0];
-            if (tex.TryGetProperty("source", out var source))
-            {
-                string src = source.GetString() ?? "";
-                model.TextureData = DecodeBase64Texture(src);
-            }
-        }
+        ParseResolution(root, model);
+        ParseTextures(root, model);
 
         var boneUuidToIndex = new Dictionary<string, int>();
         var elementUuidToBoneUuid = new Dictionary<string, string>();
@@ -57,83 +51,109 @@ public static class BbModelLoader
             model.Bones = bones.ToArray();
         }
 
-        if (root.TryGetProperty("groups", out var groups))
-        {
-            foreach (var grp in groups.EnumerateArray())
-            {
-                string grpUuid = grp.TryGetProperty("uuid", out var gu) ? gu.GetString() ?? "" : "";
-                if (grpUuid.Length == 0) continue;
-                if (!boneUuidToIndex.TryGetValue(grpUuid, out int idx)) continue;
-
-                if (grp.TryGetProperty("origin", out var origin) && origin.GetArrayLength() >= 3)
-                    model.Bones[idx].Origin = new Vector3(origin[0].GetSingle(), origin[1].GetSingle(), origin[2].GetSingle());
-
-                if (grp.TryGetProperty("rotation", out var rotation) && rotation.GetArrayLength() >= 3)
-                    model.Bones[idx].Rotation = new Vector3(rotation[0].GetSingle(), rotation[1].GetSingle(), rotation[2].GetSingle());
-
-                if (grp.TryGetProperty("name", out var name))
-                    model.Bones[idx].Name = name.GetString() ?? model.Bones[idx].Name;
-            }
-        }
+        ParseGroups(root, model, boneUuidToIndex);
 
         model.RootGroupUuids = rootGroupUuids.ToArray();
 
         var elementRootGroupMap = new Dictionary<string, string>();
         BuildElementRootGroupMap(model.Bones, outliner, elementRootGroupMap);
 
+        ParseElements(root, model, rootGroupIndex, rootGroupUuids, elementUuidToBoneUuid, elementRootGroupMap, boneUuidToIndex);
+        ParseAnimations(root, model, boneUuidToIndex);
+
+        return model;
+    }
+
+    private static void ParseResolution(JsonElement root, BbModelData model)
+    {
+        if (!root.TryGetProperty("resolution", out var res)) return;
+        model.TextureWidth = res.GetProperty("width").GetInt32();
+        model.TextureHeight = res.GetProperty("height").GetInt32();
+    }
+
+    private static void ParseTextures(JsonElement root, BbModelData model)
+    {
+        if (!root.TryGetProperty("textures", out var textures) || textures.GetArrayLength() == 0) return;
+        var tex = textures[0];
+        if (tex.TryGetProperty("source", out var source))
+        {
+            string src = source.GetString() ?? "";
+            model.TextureData = DecodeBase64Texture(src);
+        }
+    }
+
+    private static void ParseGroups(JsonElement root, BbModelData model, Dictionary<string, int> boneUuidToIndex)
+    {
+        if (!root.TryGetProperty("groups", out var groups)) return;
+        foreach (var grp in groups.EnumerateArray())
+        {
+            string grpUuid = grp.TryGetProperty("uuid", out var gu) ? gu.GetString() ?? "" : "";
+            if (grpUuid.Length == 0) continue;
+            if (!boneUuidToIndex.TryGetValue(grpUuid, out int idx)) continue;
+
+            if (grp.TryGetProperty("origin", out var origin) && origin.GetArrayLength() >= 3)
+                model.Bones[idx].Origin = new Vector3(origin[0].GetSingle(), origin[1].GetSingle(), origin[2].GetSingle());
+
+            if (grp.TryGetProperty("rotation", out var rotation) && rotation.GetArrayLength() >= 3)
+                model.Bones[idx].Rotation = new Vector3(rotation[0].GetSingle(), rotation[1].GetSingle(), rotation[2].GetSingle());
+
+            if (grp.TryGetProperty("name", out var name))
+                model.Bones[idx].Name = name.GetString() ?? model.Bones[idx].Name;
+        }
+    }
+
+    private static void ParseElements(JsonElement root, BbModelData model, int rootGroupIndex,
+        List<string> rootGroupUuids, Dictionary<string, string> elementUuidToBoneUuid,
+        Dictionary<string, string> elementRootGroupMap, Dictionary<string, int> boneUuidToIndex)
+    {
+        if (!root.TryGetProperty("elements", out var elements)) return;
+
         if (rootGroupIndex >= 0 && rootGroupIndex < rootGroupUuids.Count)
         {
             string targetRoot = rootGroupUuids[rootGroupIndex];
             var filteredElements = new List<BbElement>();
-            if (root.TryGetProperty("elements", out var elements))
+            foreach (var elem in elements.EnumerateArray())
             {
-                foreach (var elem in elements.EnumerateArray())
+                var e = ParseElement(elem);
+                if (elementUuidToBoneUuid.TryGetValue(e.Uuid, out string? parentBone))
+                    e.ParentBoneUuid = parentBone;
+                if (elementRootGroupMap.TryGetValue(e.Uuid, out string? elemRoot) && elemRoot == targetRoot)
                 {
-                    var e = ParseElement(elem);
-                    if (elementUuidToBoneUuid.TryGetValue(e.Uuid, out string? parentBone))
-                        e.ParentBoneUuid = parentBone;
-                    if (elementRootGroupMap.TryGetValue(e.Uuid, out string? elemRoot) && elemRoot == targetRoot)
-                    {
-                        e.RootGroupUuid = elemRoot;
-                        if (boneUuidToIndex.TryGetValue(e.ParentBoneUuid ?? "", out int boneIdx))
-                            model.Bones[boneIdx].ElementUuids.Add(e.Uuid);
-                        filteredElements.Add(e);
-                    }
+                    e.RootGroupUuid = elemRoot;
+                    if (boneUuidToIndex.TryGetValue(e.ParentBoneUuid ?? "", out int boneIdx))
+                        model.Bones[boneIdx].ElementUuids.Add(e.Uuid);
+                    filteredElements.Add(e);
                 }
-                model.Elements = filteredElements.ToArray();
             }
+            model.Elements = filteredElements.ToArray();
         }
         else
         {
-            if (root.TryGetProperty("elements", out var elements))
+            var elems = new List<BbElement>();
+            foreach (var elem in elements.EnumerateArray())
             {
-                var elems = new List<BbElement>();
-                foreach (var elem in elements.EnumerateArray())
-                {
-                    var e = ParseElement(elem);
-                    if (elementUuidToBoneUuid.TryGetValue(e.Uuid, out string? parentBone))
-                        e.ParentBoneUuid = parentBone;
-                    if (elementRootGroupMap.TryGetValue(e.Uuid, out string? elemRoot))
-                        e.RootGroupUuid = elemRoot;
-                    if (boneUuidToIndex.TryGetValue(e.ParentBoneUuid ?? "", out int boneIdx))
-                        model.Bones[boneIdx].ElementUuids.Add(e.Uuid);
-                    elems.Add(e);
-                }
-                model.Elements = elems.ToArray();
+                var e = ParseElement(elem);
+                if (elementUuidToBoneUuid.TryGetValue(e.Uuid, out string? parentBone))
+                    e.ParentBoneUuid = parentBone;
+                if (elementRootGroupMap.TryGetValue(e.Uuid, out string? elemRoot))
+                    e.RootGroupUuid = elemRoot;
+                if (boneUuidToIndex.TryGetValue(e.ParentBoneUuid ?? "", out int boneIdx))
+                    model.Bones[boneIdx].ElementUuids.Add(e.Uuid);
+                elems.Add(e);
             }
+            model.Elements = elems.ToArray();
         }
+    }
 
-        if (root.TryGetProperty("animations", out var animations))
+    private static void ParseAnimations(JsonElement root, BbModelData model, Dictionary<string, int> boneUuidToIndex)
+    {
+        if (!root.TryGetProperty("animations", out var animations)) return;
+        foreach (var anim in animations.EnumerateArray())
         {
-            foreach (var anim in animations.EnumerateArray())
-            {
-                var a = ParseAnimation(anim, boneUuidToIndex);
-                if (a != null)
-                    model.Animations[a.Name] = a;
-            }
+            var a = ParseAnimation(anim, boneUuidToIndex);
+            if (a != null)
+                model.Animations[a.Name] = a;
         }
-
-        return model;
     }
 
     private static void BuildElementRootGroupMap(BbBone[] bones, JsonElement outliner, Dictionary<string, string> elementRootGroupMap)
@@ -172,7 +192,8 @@ public static class BbModelLoader
         }
     }
 
-    private static void ParseOutliner(JsonElement element, string? parentUuid, List<BbBone> bones, Dictionary<string, int> boneUuidToIndex, Dictionary<string, string> elementUuidToBoneUuid, int rootIndex)
+    private static void ParseOutliner(JsonElement element, string? parentUuid, List<BbBone> bones,
+        Dictionary<string, int> boneUuidToIndex, Dictionary<string, string> elementUuidToBoneUuid, int rootIndex)
     {
         if (element.ValueKind == JsonValueKind.Array)
         {
@@ -367,17 +388,5 @@ public static class BbModelLoader
                 return result;
         }
         return 0f;
-    }
-
-    private static string FindModelPath(string path)
-    {
-        string fullPath = Path.Combine(AppContext.BaseDirectory, path);
-        if (File.Exists(fullPath)) return fullPath;
-
-        string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
-        fullPath = Path.Combine(projectDir, path);
-        if (File.Exists(fullPath)) return fullPath;
-
-        throw new FileNotFoundException($"BbModel not found: {path}");
     }
 }

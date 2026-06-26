@@ -17,24 +17,32 @@ public sealed class WeaponRenderer : IDisposable
     private int _modelLoc;
     private int _textureLoc;
 
+    private readonly ResourceLocator _locator;
+    private readonly ModelCache _modelCache;
+
     private readonly Dictionary<ItemId, BbModelData> _models = new();
-    private readonly Dictionary<ItemId, BbModelMesh> _meshes = new();
+    private readonly Dictionary<ItemId, BbMeshBuilder> _meshes = new();
+    private readonly Dictionary<ItemId, BbSkeletalAnimator> _animators = new();
     private readonly Dictionary<ItemId, BbAnimationPlayer> _animPlayers = new();
     private readonly Dictionary<ItemId, uint> _textures = new();
     private readonly Dictionary<ItemId, (uint Vao, uint Vbo, uint Ibo, int IndexCount)> _gpuBuffers = new();
     private readonly Dictionary<ItemId, ModelOffset> _offsets = new();
 
-    private float _idleTime;
     private ItemId _currentItemId;
     private bool _isShooting;
     private float _shootTimer;
     private bool _isReloading;
     private float _reloadTimer;
+    private bool _idleEnabled = false;
 
-    private const float IdleBobSpeed = 1.5f;
-    private const float IdleBobAmount = 0.003f;
     private const float ShootAnimDuration = 0.1f;
     private const float ReloadAnimDuration = 2.5f;
+
+    public WeaponRenderer(ResourceLocator locator)
+    {
+        _locator = locator;
+        _modelCache = new ModelCache(new BbModelLoader(locator));
+    }
 
     public void Initialize(GL gl)
     {
@@ -50,49 +58,24 @@ public sealed class WeaponRenderer : IDisposable
     {
         if (_models.ContainsKey(itemId)) return;
 
-        var model = BbModelLoader.Load(modelPath, rootGroupIndex);
+        var model = _modelCache.GetOrLoad(modelPath, rootGroupIndex);
         _models[itemId] = model;
 
-        var mesh = new BbModelMesh();
+        var mesh = new BbMeshBuilder();
         mesh.Build(model);
         _meshes[itemId] = mesh;
 
+        var animator = new BbSkeletalAnimator();
+        animator.Initialize(mesh, model);
+        _animators[itemId] = animator;
+
         var animPlayer = new BbAnimationPlayer(model);
         _animPlayers[itemId] = animPlayer;
-
-        if (model.Animations.Count > 0)
-        {
-            string idleAnim = FindIdleAnimation(model);
-            if (idleAnim != null)
-                animPlayer.Play(idleAnim);
-        }
 
         uint tex = LoadTextureFromData(model.TextureData);
         _textures[itemId] = tex;
 
         UploadMesh(itemId, mesh);
-    }
-
-    private static string? FindIdleAnimation(BbModelData model)
-    {
-        foreach (var name in model.Animations.Keys)
-        {
-            if (name.Contains("idle") && !name.Contains("shoot") && !name.Contains("reload"))
-                return name;
-        }
-        foreach (var name in model.Animations.Keys)
-            return name;
-        return null;
-    }
-
-    private static string? FindAnimation(BbModelData model, string keyword)
-    {
-        foreach (var name in model.Animations.Keys)
-        {
-            if (name.Contains(keyword))
-                return name;
-        }
-        return null;
     }
 
     public void SetWeaponOffset(ItemId itemId, ModelOffset offset)
@@ -116,7 +99,7 @@ public sealed class WeaponRenderer : IDisposable
 
         if (itemId != ItemId.None && _animPlayers.TryGetValue(itemId, out var player))
         {
-            if (_models.TryGetValue(itemId, out var model) && model.Animations.Count > 0)
+            if (_idleEnabled && _models.TryGetValue(itemId, out var model) && model.Animations.Count > 0)
             {
                 string? idle = FindIdleAnimation(model);
                 if (idle != null)
@@ -139,6 +122,29 @@ public sealed class WeaponRenderer : IDisposable
         }
     }
 
+    public void ToggleIdle()
+    {
+        _idleEnabled = !_idleEnabled;
+
+        if (_currentItemId == ItemId.None) return;
+        if (!_animPlayers.TryGetValue(_currentItemId, out var player)) return;
+        if (!_models.TryGetValue(_currentItemId, out var model)) return;
+
+        if (_idleEnabled)
+        {
+            if (model.Animations.Count > 0)
+            {
+                string? idle = FindIdleAnimation(model);
+                if (idle != null)
+                    player.Play(idle);
+            }
+        }
+        else
+        {
+            player.Stop();
+        }
+    }
+
     public void TriggerReload()
     {
         if (_isReloading) return;
@@ -156,8 +162,6 @@ public sealed class WeaponRenderer : IDisposable
 
     public void Update(float deltaTime)
     {
-        _idleTime += deltaTime;
-
         if (_isShooting)
         {
             _shootTimer -= deltaTime;
@@ -179,11 +183,32 @@ public sealed class WeaponRenderer : IDisposable
         }
 
         if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var animPlayer))
+        {
             animPlayer.Update(deltaTime);
+            ApplyAndUploadAnimation(_currentItemId, animPlayer);
+        }
+    }
+
+    private unsafe void ApplyAndUploadAnimation(ItemId itemId, BbAnimationPlayer animPlayer)
+    {
+        if (!_animators.TryGetValue(itemId, out var animator)) return;
+        if (!_gpuBuffers.TryGetValue(itemId, out var buffers)) return;
+
+        var animatedVertices = animator.ApplyAnimation(animPlayer);
+        if (animatedVertices.Length == 0) return;
+
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, buffers.Vbo);
+        fixed (BbVertex* ptr = animatedVertices)
+        {
+            _gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0,
+                (nuint)(animatedVertices.Length * BbVertex.Stride), ptr);
+        }
     }
 
     private void ReturnToIdle()
     {
+        if (!_idleEnabled) return;
+
         if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var player)
             && _models.TryGetValue(_currentItemId, out var model))
         {
@@ -202,19 +227,8 @@ public sealed class WeaponRenderer : IDisposable
         if (!_gpuBuffers.TryGetValue(_currentItemId, out var buffers)) return;
         if (!_textures.TryGetValue(_currentItemId, out var tex)) return;
 
-        float bobX = MathF.Sin(_idleTime * IdleBobSpeed) * IdleBobAmount;
-        float bobY = MathF.Abs(MathF.Cos(_idleTime * IdleBobSpeed * 0.7f)) * IdleBobAmount;
-
         ModelOffset weaponOffset = GetWeaponOffset(_currentItemId);
-        Vector3 finalPosition = weaponOffset.Position + new Vector3(bobX, bobY, 0f);
-
-        Matrix4x4 translation = Matrix4x4.CreateTranslation(finalPosition);
-        Matrix4x4 rotationX = Matrix4x4.CreateRotationX(BbMathHelper.DegreesToRadians(weaponOffset.Rotation.X));
-        Matrix4x4 rotationY = Matrix4x4.CreateRotationY(BbMathHelper.DegreesToRadians(weaponOffset.Rotation.Y));
-        Matrix4x4 rotationZ = Matrix4x4.CreateRotationZ(BbMathHelper.DegreesToRadians(weaponOffset.Rotation.Z));
-        Matrix4x4 scale = Matrix4x4.CreateScale(weaponOffset.Scale);
-
-        Matrix4x4 model = scale * rotationX * rotationY * rotationZ * translation;
+        Matrix4x4 model = weaponOffset.ToMatrix();
 
         Matrix4x4 viewNoTranslation = view;
         viewNoTranslation.M14 = 0;
@@ -238,25 +252,14 @@ public sealed class WeaponRenderer : IDisposable
         _gl.Uniform1(_textureLoc, 0);
 
         _gl.BindVertexArray(buffers.Vao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, buffers.Vbo);
-        _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, buffers.Ibo);
-
-        uint stride = BbVertex.Stride;
-        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
-        _gl.EnableVertexAttribArray(0);
-        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)12);
-        _gl.EnableVertexAttribArray(1);
-        _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, stride, (void*)24);
-        _gl.EnableVertexAttribArray(2);
 
         _gl.DrawElements(PrimitiveType.Triangles, (uint)buffers.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
 
         _gl.BindVertexArray(0);
         _gl.Enable(EnableCap.CullFace);
-        _gl.Enable(EnableCap.DepthTest);
     }
 
-    private unsafe void UploadMesh(ItemId itemId, BbModelMesh mesh)
+    private unsafe void UploadMesh(ItemId itemId, BbMeshBuilder mesh)
     {
         uint vao = _gl.GenVertexArray();
         _gl.BindVertexArray(vao);
@@ -274,6 +277,14 @@ public sealed class WeaponRenderer : IDisposable
         {
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(mesh.IndexCount * sizeof(uint)), ptr, BufferUsageARB.StaticDraw);
         }
+
+        uint stride = BbVertex.Stride;
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)12);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, stride, (void*)24);
+        _gl.EnableVertexAttribArray(2);
 
         _gl.BindVertexArray(0);
 
@@ -325,6 +336,28 @@ public sealed class WeaponRenderer : IDisposable
         return tex;
     }
 
+    private static string? FindIdleAnimation(BbModelData model)
+    {
+        foreach (var name in model.Animations.Keys)
+        {
+            if (name.Contains("idle") && !name.Contains("shoot") && !name.Contains("reload"))
+                return name;
+        }
+        foreach (var name in model.Animations.Keys)
+            return name;
+        return null;
+    }
+
+    private static string? FindAnimation(BbModelData model, string keyword)
+    {
+        foreach (var name in model.Animations.Keys)
+        {
+            if (name.Contains(keyword))
+                return name;
+        }
+        return null;
+    }
+
     private uint CompileProgram(string vertPath, string fragPath)
     {
         string vertSource = LoadShaderSource(vertPath);
@@ -355,18 +388,9 @@ public sealed class WeaponRenderer : IDisposable
         return program;
     }
 
-    private static string LoadShaderSource(string path)
+    private string LoadShaderSource(string path)
     {
-        string fullPath = Path.Combine(AppContext.BaseDirectory, path);
-        if (!File.Exists(fullPath))
-        {
-            string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
-            fullPath = Path.Combine(projectDir, path);
-        }
-
-        if (!File.Exists(fullPath))
-            throw new FileNotFoundException($"Shader not found: {path}");
-
+        string fullPath = _locator.Resolve(path);
         return File.ReadAllText(fullPath);
     }
 

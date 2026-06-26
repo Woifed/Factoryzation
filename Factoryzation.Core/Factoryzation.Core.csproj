@@ -33,8 +33,4 @@
     </None>
   </ItemGroup>
 
-  <ItemGroup>
-    <EmbeddedResource Include="glfw3.dll" LogicalName="Factoryzation.Core.glfw3.dll" />
-  </ItemGroup>
-
 </Project>
