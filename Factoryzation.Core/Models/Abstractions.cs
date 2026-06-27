@@ -22,11 +22,6 @@ public interface ISkeletalAnimator
     BbVertex[] ApplyAnimation(BbAnimationPlayer player);
 }
 
-public interface ITextureProvider
-{
-    uint LoadTexture(byte[]? pngData);
-}
-
 public interface IAnimationPlayer
 {
     bool IsPlaying { get; }

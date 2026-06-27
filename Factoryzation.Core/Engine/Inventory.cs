@@ -19,6 +19,10 @@ public sealed class Inventory
     private readonly GameMode _mode;
     private readonly bool _isCreative;
 
+    private BlockId _heldBlock = BlockId.Air;
+    private ItemId _heldItem = ItemId.None;
+    private int _heldCount;
+
     public Inventory(GameMode mode)
     {
         _mode = mode;
@@ -34,6 +38,18 @@ public sealed class Inventory
 
     public GameMode Mode => _mode;
     public bool IsCreative => _isCreative;
+
+    public BlockId HeldBlock => _heldBlock;
+    public ItemId HeldItem => _heldItem;
+    public int HeldCount => _heldCount;
+    public bool HasHeldItem => _heldBlock != BlockId.Air || _heldItem != ItemId.None;
+
+    private int GetMaxStack(ItemId item)
+    {
+        if (item == ItemId.None) return MaxStackSize;
+        int ms = ItemRegistry.Get(item).MaxStack;
+        return ms > 0 ? ms : 1;
+    }
 
     public BlockId GetBlock(int slot)
     {
@@ -56,7 +72,7 @@ public sealed class Inventory
     public int GetCount(int slot)
     {
         if (slot < 0 || slot >= GridSize) return 0;
-        return _isCreative ? 999 : _gridCounts[slot];
+        return _isCreative ? (_gridItems[slot] != ItemId.None ? GetMaxStack(_gridItems[slot]) : MaxStackSize) : _gridCounts[slot];
     }
 
     public void SetSlot(int slot, BlockId block, int count = 1)
@@ -81,7 +97,7 @@ public sealed class Inventory
         {
             _gridBlocks[i] = blocks[i];
             _gridItems[i] = ItemId.None;
-            _gridCounts[i] = _isCreative ? 999 : 0;
+            _gridCounts[i] = _isCreative ? MaxStackSize : 0;
         }
     }
 
@@ -102,6 +118,92 @@ public sealed class Inventory
     public bool HasContent(int slot)
     {
         return HasBlock(slot) || HasItem(slot);
+    }
+
+    public void PickUpSlot(int slot)
+    {
+        if (slot < 0 || slot >= GridSize) return;
+        if (!HasContent(slot) && !HasHeldItem) return;
+
+        if (!HasHeldItem)
+        {
+            _heldBlock = _gridBlocks[slot];
+            _heldItem = _gridItems[slot];
+            _heldCount = _isCreative ? (_gridItems[slot] != ItemId.None ? GetMaxStack(_gridItems[slot]) : MaxStackSize) : _gridCounts[slot];
+            _gridBlocks[slot] = BlockId.Air;
+            _gridItems[slot] = ItemId.None;
+            _gridCounts[slot] = 0;
+        }
+        else
+        {
+            var tmpBlock = _gridBlocks[slot];
+            var tmpItem = _gridItems[slot];
+            var tmpCount = _isCreative ? (tmpItem != ItemId.None ? GetMaxStack(tmpItem) : MaxStackSize) : _gridCounts[slot];
+
+            _gridBlocks[slot] = _heldBlock;
+            _gridItems[slot] = _heldItem;
+            _gridCounts[slot] = _heldCount;
+
+            _heldBlock = tmpBlock;
+            _heldItem = tmpItem;
+            _heldCount = tmpCount;
+        }
+    }
+
+    public void PlaceHeld(int slot)
+    {
+        if (slot < 0 || slot >= GridSize) return;
+        if (!HasHeldItem) return;
+
+        if (!HasContent(slot))
+        {
+            _gridBlocks[slot] = _heldBlock;
+            _gridItems[slot] = _heldItem;
+            _gridCounts[slot] = _heldCount;
+            _heldBlock = BlockId.Air;
+            _heldItem = ItemId.None;
+            _heldCount = 0;
+        }
+        else
+        {
+            PickUpSlot(slot);
+        }
+    }
+
+    public void DropHeld()
+    {
+        if (!HasHeldItem) return;
+
+        if (_isCreative)
+        {
+            _heldBlock = BlockId.Air;
+            _heldItem = ItemId.None;
+            _heldCount = 0;
+            return;
+        }
+
+        if (_heldBlock != BlockId.Air)
+            AddBlock(_heldBlock, _heldCount);
+        else if (_heldItem != ItemId.None)
+            AddItem(_heldItem, _heldCount);
+
+        _heldBlock = BlockId.Air;
+        _heldItem = ItemId.None;
+        _heldCount = 0;
+    }
+
+    public void SetHeld(BlockId block, int count)
+    {
+        _heldBlock = block;
+        _heldItem = ItemId.None;
+        _heldCount = count;
+    }
+
+    public void SetHeldItem(ItemId item, int count)
+    {
+        _heldBlock = BlockId.Air;
+        _heldItem = item;
+        _heldCount = count;
     }
 
     public bool ConsumeBlock(int slot)
@@ -162,11 +264,14 @@ public sealed class Inventory
     {
         if (_isCreative) return;
 
+        int maxStack = ItemRegistry.Get(item).MaxStack;
+        if (maxStack <= 0) maxStack = 1;
+
         for (int i = 0; i < GridSize; i++)
         {
-            if (_gridItems[i] == item && _gridCounts[i] < MaxStackSize)
+            if (_gridItems[i] == item && _gridCounts[i] < maxStack)
             {
-                int canAdd = System.Math.Min(count, MaxStackSize - _gridCounts[i]);
+                int canAdd = System.Math.Min(count, maxStack - _gridCounts[i]);
                 _gridCounts[i] += canAdd;
                 count -= canAdd;
                 if (count <= 0) return;
@@ -177,7 +282,7 @@ public sealed class Inventory
         {
             if (_gridBlocks[i] == BlockId.Air && _gridItems[i] == ItemId.None)
             {
-                int canAdd = System.Math.Min(count, MaxStackSize);
+                int canAdd = System.Math.Min(count, maxStack);
                 _gridItems[i] = item;
                 _gridCounts[i] = canAdd;
                 count -= canAdd;

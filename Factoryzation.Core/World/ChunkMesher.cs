@@ -10,6 +10,9 @@ public static class ChunkMesher
     private const int AtlasColumns = 3;
     private const int AtlasRows = 3;
 
+    [ThreadStatic] private static List<Vertex>? _vertBuf;
+    [ThreadStatic] private static List<uint>? _idxBuf;
+
     private static readonly Vector3[] FaceNormals =
     [
         new(1, 0, 0),   // Right +X
@@ -232,8 +235,10 @@ public static class ChunkMesher
         Func<int, int, int, BlockId> getWorldBlock,
         HashSet<(int X, int Y, int Z)> exposedLogTops)
     {
-        var verts = new List<Vertex>(4096);
-        var inds = new List<uint>(8192);
+        var verts = _vertBuf ??= new List<Vertex>(4096);
+        var inds = _idxBuf ??= new List<uint>(8192);
+        verts.Clear();
+        inds.Clear();
 
         Vector3 worldOrigin = chunk.WorldOrigin;
         int originX = (int)worldOrigin.X;

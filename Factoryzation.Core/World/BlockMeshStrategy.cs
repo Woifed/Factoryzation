@@ -14,7 +14,7 @@ public abstract class BlockMeshStrategy
     protected const float Epsilon = 0.001f;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    protected static bool IsSolidNeighbor(BlockId id)
+    protected virtual bool IsSolidNeighbor(BlockId id)
         => id != BlockId.Air && BlockRegistry.IsSolid(id);
 
     /// <summary>
@@ -133,6 +133,13 @@ public class PlateMeshStrategy : BlockMeshStrategy
         _thickness = thickness;
     }
 
+    protected override bool IsSolidNeighbor(BlockId id)
+    {
+        if (id == BlockId.Air) return false;
+        if (!BlockRegistry.IsSolid(id)) return false;
+        return BlockMeshStrategyRegistry.Get(id) == null;
+    }
+
     public override void GenerateMesh(
         List<Vertex> verts, List<uint> inds,
         Vector3 worldPos, BlockId blockId,
@@ -234,6 +241,9 @@ public class WireMeshStrategy : BlockMeshStrategy
 
 public class BranchMeshStrategy : BlockMeshStrategy
 {
+    protected override bool IsSolidNeighbor(BlockId id)
+        => id != BlockId.Air && BlockRegistry.IsSolid(id) && !BlockClassifier.IsBranchOrRoot(id);
+
     public override void GenerateMesh(
         List<Vertex> verts, List<uint> inds,
         Vector3 worldPos, BlockId blockId,
@@ -282,6 +292,9 @@ public class BranchMeshStrategy : BlockMeshStrategy
 
 public class RootMeshStrategy : BlockMeshStrategy
 {
+    protected override bool IsSolidNeighbor(BlockId id)
+        => id != BlockId.Air && BlockRegistry.IsSolid(id) && !BlockClassifier.IsBranchOrRoot(id);
+
     public override void GenerateMesh(
         List<Vertex> verts, List<uint> inds,
         Vector3 worldPos, BlockId blockId,

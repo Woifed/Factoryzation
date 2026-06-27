@@ -27,9 +27,10 @@ public struct ItemData
     public float Damage;
     public float AttackSpeed;
     public float MiningSpeed;
+    public int MaxStack;
 
     public ItemData(ItemId id, string name, string modelPath, ItemCategory category,
-        float damage = 0f, float attackSpeed = 4f, float miningSpeed = 1f)
+        float damage = 0f, float attackSpeed = 4f, float miningSpeed = 1f, int maxStack = 64)
     {
         Id = id;
         Name = name;
@@ -38,6 +39,7 @@ public struct ItemData
         Damage = damage;
         AttackSpeed = attackSpeed;
         MiningSpeed = miningSpeed;
+        MaxStack = maxStack;
     }
 }
 
@@ -53,7 +55,8 @@ public static class ItemRegistry
             "Models/mp5_bb.bbmodel",
             ItemCategory.Weapon,
             damage: 15f,
-            attackSpeed: 8f
+            attackSpeed: 8f,
+            maxStack: 1
         ));
 
         Register(new ItemData(
@@ -62,7 +65,8 @@ public static class ItemRegistry
             "Models/Spear.bbmodel",
             ItemCategory.Weapon,
             damage: 8f,
-            attackSpeed: 4f
+            attackSpeed: 4f,
+            maxStack: 1
         ));
     }
 

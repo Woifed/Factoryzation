@@ -4,6 +4,7 @@ using System.IO;
 using System.Numerics;
 using Silk.NET.OpenGL;
 using Factoryzation.Core.Items;
+using Factoryzation.Core.Engine;
 using StbImageSharp;
 
 namespace Factoryzation.Core.Models;
@@ -47,7 +48,7 @@ public sealed class WeaponRenderer : IDisposable
     public void Initialize(GL gl)
     {
         _gl = gl;
-        _shaderProgram = CompileProgram("Shaders/item.vert", "Shaders/item.frag");
+        _shaderProgram = ShaderHelper.CompileProgram(_gl, "Shaders/item.vert", "Shaders/item.frag");
         _viewLoc = _gl.GetUniformLocation(_shaderProgram, "uView");
         _projLoc = _gl.GetUniformLocation(_shaderProgram, "uProjection");
         _modelLoc = _gl.GetUniformLocation(_shaderProgram, "uModel");
@@ -356,36 +357,6 @@ public sealed class WeaponRenderer : IDisposable
                 return name;
         }
         return null;
-    }
-
-    private uint CompileProgram(string vertPath, string fragPath)
-    {
-        string vertSource = LoadShaderSource(vertPath);
-        string fragSource = LoadShaderSource(fragPath);
-
-        uint vert = _gl.CreateShader(ShaderType.VertexShader);
-        _gl.ShaderSource(vert, vertSource);
-        _gl.CompileShader(vert);
-        _gl.GetShader(vert, ShaderParameterName.CompileStatus, out int status);
-        if (status == 0) throw new Exception($"Vertex shader error ({vertPath}): {_gl.GetShaderInfoLog(vert)}");
-
-        uint frag = _gl.CreateShader(ShaderType.FragmentShader);
-        _gl.ShaderSource(frag, fragSource);
-        _gl.CompileShader(frag);
-        _gl.GetShader(frag, ShaderParameterName.CompileStatus, out status);
-        if (status == 0) throw new Exception($"Fragment shader error ({fragPath}): {_gl.GetShaderInfoLog(frag)}");
-
-        uint program = _gl.CreateProgram();
-        _gl.AttachShader(program, vert);
-        _gl.AttachShader(program, frag);
-        _gl.LinkProgram(program);
-        _gl.GetProgram(program, ProgramPropertyARB.LinkStatus, out status);
-        if (status == 0) throw new Exception($"Link error ({vertPath}): {_gl.GetProgramInfoLog(program)}");
-
-        _gl.DeleteShader(vert);
-        _gl.DeleteShader(frag);
-
-        return program;
     }
 
     private string LoadShaderSource(string path)

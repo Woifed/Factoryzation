@@ -28,7 +28,8 @@ public sealed class WorldFacade : IDisposable
             CPhysics.Default,
             new CMoveInput(),
             CParkour.Default,
-            CArmor.Default
+            CArmor.Default,
+            CPlayerScale.Default
         );
         return _playerEntity;
     }
@@ -90,18 +91,21 @@ public sealed class WorldFacade : IDisposable
         if (!_playerEntity.IsAlive()) return new AABB(Vector3.Zero, Vector3.Zero);
         var pos = _playerEntity.Get<CPosition>();
         var moveInput = _playerEntity.Get<CMoveInput>();
-        float height = moveInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight;
-        return CollisionSystem.GetBoundingBox(pos.Value, height);
+        var scale = _playerEntity.Get<CPlayerScale>();
+        float s = scale.Value;
+        float height = (moveInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
+        float width = CollisionSystem.DefaultWidth * s;
+        return CollisionSystem.GetBoundingBox(pos.Value, width, height);
     }
 
-    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld)
+    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio)
     {
         PlayerInputSystem.Update(ArchWorld, dt);
         JumpSystem.Update(ArchWorld, dt);
         GravitySystem.Update(ArchWorld, dt);
         MovementSystem.Update(ArchWorld, dt, voxelWorld);
         CollisionSystem.Update(ArchWorld, dt, voxelWorld);
-        CameraSyncSystem.Update(ArchWorld, dt);
+        CameraSyncSystem.Update(ArchWorld, dt, aspectRatio);
     }
 
     public void Dispose()

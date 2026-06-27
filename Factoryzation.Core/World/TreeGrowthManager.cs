@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using System.Threading;
 using Factoryzation.Core.Math;
 
 namespace Factoryzation.Core.World;
@@ -45,8 +44,7 @@ public class TreeGrowthManager
 
     private readonly List<SaplingData> _saplings = new();
     private readonly HashSet<Vector3Int> _dirtyChunks = new();
-    private readonly Random _rng;
-    private readonly ThreadLocal<Random> _threadRng;
+    private readonly int _worldSeed;
 
     private const float TrunkGrowInterval = 0.3f;
     private const float BranchGrowInterval = 0.5f;
@@ -97,11 +95,8 @@ public class TreeGrowthManager
 
     public TreeGrowthManager(int seed = 42)
     {
-        _rng = new Random(seed);
-        _threadRng = new ThreadLocal<Random>(() => new Random(Interlocked.Increment(ref _rngSeedCounter)));
+        _worldSeed = seed;
     }
-
-    private static int _rngSeedCounter;
 
     public void AddSapling(int wx, int wy, int wz)
     {
@@ -109,23 +104,24 @@ public class TreeGrowthManager
         {
             Position = new Vector3Int(wx, wy, wz),
             Stage = GrowthStage.GrowingTrunk,
-            TargetHeight = _rng.Next(MinTrunkHeight, MaxTrunkHeight + 1),
+            TargetHeight = Random.Shared.Next(MinTrunkHeight, MaxTrunkHeight + 1),
             CurrentHeight = 0,
             GrowTimer = 0f,
             BranchesGrown = 0,
-            TargetBranches = _rng.Next(2, DefaultBranchCount + 1),
-            MaxBranchLength = _rng.Next(2, DefaultBranchLength + 1),
+            TargetBranches = Random.Shared.Next(2, DefaultBranchCount + 1),
+            MaxBranchLength = Random.Shared.Next(2, DefaultBranchLength + 1),
             LeafPositions = new List<Vector3Int>(),
             BranchPositions = new List<Vector3Int>(),
             ActiveBranchTips = new List<BranchTip>(),
             LeavesGrown = 0,
-            Rng = new Random(_rng.Next())
+            Rng = new Random(Random.Shared.Next())
         });
     }
 
     public void InstantGrowTree(int wx, int wy, int wz, Chunk chunk)
     {
-        var rng = _threadRng.Value!;
+        int treeSeed = _worldSeed ^ (wx * 73856093) ^ (wy * 19349669) ^ (wz * 83492791);
+        var rng = new Random(treeSeed);
         int targetHeight = rng.Next(MinTrunkHeight, MaxTrunkHeight + 1);
         int targetBranches = rng.Next(2, DefaultBranchCount + 1);
         int maxBranchLength = rng.Next(2, DefaultBranchLength + 1);
@@ -435,14 +431,14 @@ public class TreeGrowthManager
 
     private void GrowRoots(int wx, int wy, int wz, Func<int, int, int, BlockId> getBlock, Action<int, int, int, BlockId> setBlock)
     {
-        int rootLen = _rng.Next(2, 4);
+        int rootLen = Random.Shared.Next(2, 4);
         int[][] rootDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-        int rootCount = WeightedRootCount(_rng);
+        int rootCount = WeightedRootCount(Random.Shared);
 
         for (int i = 0; i < rootCount; i++)
         {
-            int j = _rng.Next(i, rootDirs.Length);
+            int j = Random.Shared.Next(i, rootDirs.Length);
             (rootDirs[i], rootDirs[j]) = (rootDirs[j], rootDirs[i]);
         }
 

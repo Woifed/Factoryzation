@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Silk.NET.OpenGL;
@@ -20,7 +19,7 @@ public sealed class GLRenderer : IDisposable
     private uint _shaderProgram;
     private uint _vao;
 
-    private readonly Dictionary<Vector3Int, (uint Vbo, uint Ibo, int IndexCount)> _chunkBuffers = new();
+    private readonly Dictionary<Vector3Int, (uint Vao, uint Vbo, uint Ibo, int VertexCapacity, int IndexCapacity, int IndexCount)> _chunkBuffers = new();
     private int _totalIndexCount;
 
     private int _modelLoc;
@@ -99,30 +98,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileShaders()
     {
-        string vertSource = LoadShaderSource("Shaders/shader.vert");
-        string fragSource = LoadShaderSource("Shaders/shader.frag");
-
-        uint vert = _gl.CreateShader(ShaderType.VertexShader);
-        _gl.ShaderSource(vert, vertSource);
-        _gl.CompileShader(vert);
-        _gl.GetShader(vert, ShaderParameterName.CompileStatus, out int status);
-        if (status == 0) throw new Exception($"Vertex shader error: {_gl.GetShaderInfoLog(vert)}");
-
-        uint frag = _gl.CreateShader(ShaderType.FragmentShader);
-        _gl.ShaderSource(frag, fragSource);
-        _gl.CompileShader(frag);
-        _gl.GetShader(frag, ShaderParameterName.CompileStatus, out status);
-        if (status == 0) throw new Exception($"Fragment shader error: {_gl.GetShaderInfoLog(frag)}");
-
-        _shaderProgram = _gl.CreateProgram();
-        _gl.AttachShader(_shaderProgram, vert);
-        _gl.AttachShader(_shaderProgram, frag);
-        _gl.LinkProgram(_shaderProgram);
-        _gl.GetProgram(_shaderProgram, ProgramPropertyARB.LinkStatus, out status);
-        if (status == 0) throw new Exception($"Link error: {_gl.GetProgramInfoLog(_shaderProgram)}");
-
-        _gl.DeleteShader(vert);
-        _gl.DeleteShader(frag);
+        _shaderProgram = ShaderHelper.CompileProgram(_gl, "Shaders/shader.vert", "Shaders/shader.frag");
 
         _modelLoc = _gl.GetUniformLocation(_shaderProgram, "uModel");
         _viewLoc = _gl.GetUniformLocation(_shaderProgram, "uView");
@@ -135,54 +111,9 @@ public sealed class GLRenderer : IDisposable
         _timeLoc = _gl.GetUniformLocation(_shaderProgram, "uTime");
     }
 
-    private static string LoadShaderSource(string path)
-    {
-        string fullPath = Path.Combine(AppContext.BaseDirectory, path);
-        if (!File.Exists(fullPath))
-        {
-            string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
-            fullPath = Path.Combine(projectDir, path);
-        }
-
-        if (!File.Exists(fullPath))
-            throw new FileNotFoundException($"Shader not found: {path}");
-
-        return File.ReadAllText(fullPath);
-    }
-
-    private uint CompileProgram(string vertPath, string fragPath)
-    {
-        string vertSource = LoadShaderSource(vertPath);
-        string fragSource = LoadShaderSource(fragPath);
-
-        uint vert = _gl.CreateShader(ShaderType.VertexShader);
-        _gl.ShaderSource(vert, vertSource);
-        _gl.CompileShader(vert);
-        _gl.GetShader(vert, ShaderParameterName.CompileStatus, out int status);
-        if (status == 0) throw new Exception($"Vertex shader error ({vertPath}): {_gl.GetShaderInfoLog(vert)}");
-
-        uint frag = _gl.CreateShader(ShaderType.FragmentShader);
-        _gl.ShaderSource(frag, fragSource);
-        _gl.CompileShader(frag);
-        _gl.GetShader(frag, ShaderParameterName.CompileStatus, out status);
-        if (status == 0) throw new Exception($"Fragment shader error ({fragPath}): {_gl.GetShaderInfoLog(frag)}");
-
-        uint program = _gl.CreateProgram();
-        _gl.AttachShader(program, vert);
-        _gl.AttachShader(program, frag);
-        _gl.LinkProgram(program);
-        _gl.GetProgram(program, ProgramPropertyARB.LinkStatus, out status);
-        if (status == 0) throw new Exception($"Link error ({vertPath}): {_gl.GetProgramInfoLog(program)}");
-
-        _gl.DeleteShader(vert);
-        _gl.DeleteShader(frag);
-
-        return program;
-    }
-
     private void CompileCrosshairShader()
     {
-        _crosshairProgram = CompileProgram("Shaders/crosshair.vert", "Shaders/crosshair.frag");
+        _crosshairProgram = ShaderHelper.CompileProgram(_gl, "Shaders/crosshair.vert", "Shaders/crosshair.frag");
     }
 
     private unsafe void SetupCrosshairVAO()
@@ -220,7 +151,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileHighlightShader()
     {
-        _highlightProgram = CompileProgram("Shaders/highlight.vert", "Shaders/highlight.frag");
+        _highlightProgram = ShaderHelper.CompileProgram(_gl, "Shaders/highlight.vert", "Shaders/highlight.frag");
         _highlightViewLoc = _gl.GetUniformLocation(_highlightProgram, "uView");
         _highlightProjLoc = _gl.GetUniformLocation(_highlightProgram, "uProjection");
         _highlightBlockPosLoc = _gl.GetUniformLocation(_highlightProgram, "uBlockPos");
@@ -270,6 +201,28 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(0);
     }
 
+    private unsafe void ConfigureChunkAttribs(uint vao, uint vbo, uint ibo)
+    {
+        _gl.BindVertexArray(vao);
+
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
+        _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, ibo);
+
+        uint stride = World.Vertex.Stride;
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)12);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, stride, (void*)24);
+        _gl.EnableVertexAttribArray(2);
+        _gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, stride, (void*)36);
+        _gl.EnableVertexAttribArray(3);
+        _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
+        _gl.EnableVertexAttribArray(4);
+
+        _gl.BindVertexArray(0);
+    }
+
     public unsafe void UploadChunkMesh(Vector3Int coord, ChunkMeshData mesh)
     {
         if (!mesh.IsValid)
@@ -282,23 +235,36 @@ public sealed class GLRenderer : IDisposable
         {
             _totalIndexCount -= existing.IndexCount;
 
+            bool vboFit = mesh.VertexCount <= existing.VertexCapacity;
+            bool iboFit = mesh.IndexCount <= existing.IndexCapacity;
+
             _gl.BindBuffer(BufferTargetARB.ArrayBuffer, existing.Vbo);
             fixed (World.Vertex* ptr = mesh.Vertices)
             {
-                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.VertexCount * World.Vertex.Stride), ptr, BufferUsageARB.DynamicDraw);
+                if (vboFit)
+                    _gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(mesh.VertexCount * World.Vertex.Stride), ptr);
+                else
+                    _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.VertexCount * World.Vertex.Stride), ptr, BufferUsageARB.DynamicDraw);
             }
 
             _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, existing.Ibo);
             fixed (uint* ptr = mesh.Indices)
             {
-                _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(mesh.IndexCount * sizeof(uint)), ptr, BufferUsageARB.DynamicDraw);
+                if (iboFit)
+                    _gl.BufferSubData(BufferTargetARB.ElementArrayBuffer, 0, (nuint)(mesh.IndexCount * sizeof(uint)), ptr);
+                else
+                    _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(mesh.IndexCount * sizeof(uint)), ptr, BufferUsageARB.DynamicDraw);
             }
 
-            _chunkBuffers[coord] = (existing.Vbo, existing.Ibo, mesh.IndexCount);
+            int newVCap = vboFit ? existing.VertexCapacity : mesh.VertexCount;
+            int newICap = iboFit ? existing.IndexCapacity : mesh.IndexCount;
+            _chunkBuffers[coord] = (existing.Vao, existing.Vbo, existing.Ibo, newVCap, newICap, mesh.IndexCount);
             _totalIndexCount += mesh.IndexCount;
         }
         else
         {
+            uint vao = _gl.GenVertexArray();
+
             uint vbo = _gl.GenBuffer();
             _gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
             fixed (World.Vertex* ptr = mesh.Vertices)
@@ -313,7 +279,9 @@ public sealed class GLRenderer : IDisposable
                 _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(mesh.IndexCount * sizeof(uint)), ptr, BufferUsageARB.DynamicDraw);
             }
 
-            _chunkBuffers[coord] = (vbo, ibo, mesh.IndexCount);
+            ConfigureChunkAttribs(vao, vbo, ibo);
+
+            _chunkBuffers[coord] = (vao, vbo, ibo, mesh.VertexCount, mesh.IndexCount, mesh.IndexCount);
             _totalIndexCount += mesh.IndexCount;
         }
     }
@@ -322,6 +290,7 @@ public sealed class GLRenderer : IDisposable
     {
         if (_chunkBuffers.TryGetValue(coord, out var buf))
         {
+            _gl.DeleteVertexArray(buf.Vao);
             _gl.DeleteBuffer(buf.Vbo);
             _gl.DeleteBuffer(buf.Ibo);
             _totalIndexCount -= buf.IndexCount;
@@ -371,25 +340,11 @@ public sealed class GLRenderer : IDisposable
 
     private unsafe void DrawAllChunks()
     {
-        uint stride = World.Vertex.Stride;
         foreach (var (coord, buf) in _chunkBuffers)
         {
             if (buf.IndexCount == 0) continue;
 
-            _gl.BindBuffer(BufferTargetARB.ArrayBuffer, buf.Vbo);
-            _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, buf.Ibo);
-
-            _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
-            _gl.EnableVertexAttribArray(0);
-            _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)12);
-            _gl.EnableVertexAttribArray(1);
-            _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, stride, (void*)24);
-            _gl.EnableVertexAttribArray(2);
-            _gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, stride, (void*)36);
-            _gl.EnableVertexAttribArray(3);
-            _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
-            _gl.EnableVertexAttribArray(4);
-
+            _gl.BindVertexArray(buf.Vao);
             _gl.DrawElements(PrimitiveType.Triangles, (uint)buf.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
         }
     }
@@ -456,14 +411,14 @@ public sealed class GLRenderer : IDisposable
 
     private void SetupHUD()
     {
-        _hudProgram = CompileProgram("Shaders/hud.vert", "Shaders/hud.frag");
+        _hudProgram = ShaderHelper.CompileProgram(_gl, "Shaders/hud.vert", "Shaders/hud.frag");
         _hudVao = _gl.GenVertexArray();
         _hudVbo = _gl.GenBuffer();
     }
 
     private unsafe void SetupIsometricBlock()
     {
-        _blockProgram = CompileProgram("Shaders/block.vert", "Shaders/block.frag");
+        _blockProgram = ShaderHelper.CompileProgram(_gl, "Shaders/block.vert", "Shaders/block.frag");
 
         _blockVao = _gl.GenVertexArray();
         _gl.BindVertexArray(_blockVao);
@@ -567,7 +522,7 @@ public sealed class GLRenderer : IDisposable
         float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
         float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
 
-        float s = slotSize * 0.3f;
+        float s = slotSize * 0.45f;
 
         switch (blockId)
         {
@@ -650,7 +605,7 @@ public sealed class GLRenderer : IDisposable
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
 
         float slotW = 0.08f;
-        float slotH = slotW;
+        float slotH = slotW * 8f / 5f;
         float gap = 0.006f;
         float totalWidth = HotbarSize * slotW + (HotbarSize - 1) * gap;
         float startX = -totalWidth / 2f;
@@ -704,6 +659,10 @@ public sealed class GLRenderer : IDisposable
             }
         }
 
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
         if (hotbarItems != null)
         {
             for (int i = 0; i < HotbarSize; i++)
@@ -715,7 +674,7 @@ public sealed class GLRenderer : IDisposable
                     string name = itemData.Name;
                     float nameScale = 0.005f;
                     _text!.DrawText(name,
-                        x + slotW * 0.5f - MeasureTextWidth(name, nameScale) / 2f,
+                        x + slotW * 0.5f - TextHelper.MeasureWidth(name, nameScale) / 2f,
                         startY + slotH * 0.5f - nameScale * 2f,
                         nameScale, 0.9f, 0.8f, 0.3f);
                 }
@@ -726,14 +685,16 @@ public sealed class GLRenderer : IDisposable
         {
             for (int i = 0; i < HotbarSize; i++)
             {
-                if (hotbar[i] != BlockId.Air && counts[i] > 0 && counts[i] < 999)
+                bool hasBlock = hotbar[i] != BlockId.Air;
+                bool hasItem = hotbarItems != null && hotbar[i] == BlockId.Air && hotbarItems[i] != ItemId.None;
+                if ((hasBlock || hasItem) && counts[i] > 1)
                 {
                     float x = startX + i * (slotW + gap);
                     float countScale = 0.006f;
                     string countText = counts[i].ToString();
                     float textWidth = countText.Length * countScale * 4f;
                     float textX = x + slotW - textWidth - 0.003f;
-                    float textY = startY + 0.003f;
+                    float textY = startY + slotH * 0.35f;
                     _text!.DrawText(countText, textX, textY, countScale, 1f, 1f, 1f);
                 }
             }
@@ -810,7 +771,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.DepthTest);
     }
 
-    public unsafe void RenderInventory(BlockId[] gridBlocks, int[] gridCounts, GameMode mode, float time, int creativeScrollOffset)
+    public unsafe void RenderInventory(BlockId[] gridBlocks, int[] gridCounts, GameMode mode, float time, int creativeScrollOffset, BlockId heldBlock, ItemId heldItem, int heldCount, float mouseScreenX, float mouseScreenY, int screenW, int screenH)
     {
         _gl.Disable(EnableCap.DepthTest);
         _gl.Enable(EnableCap.Blend);
@@ -822,48 +783,75 @@ public sealed class GLRenderer : IDisposable
 
         _text!.DrawQuad(-1f, -1f, 2f, 2f, 0f, 0f, 0f, 0.65f);
 
-        float slotSize = 0.07f;
-        float gap = 0.005f;
+        float slotW = 0.08f;
+        float slotH = slotW * 8f / 5f;
+        float gap = 0.006f;
 
         if (mode == GameMode.Creative)
         {
-            RenderCreativeInventory(time, slotSize, gap, creativeScrollOffset);
+            RenderCreativeInventory(time, slotW, slotH, gap, creativeScrollOffset, gridBlocks, gridCounts);
         }
         else
         {
-            RenderSurvivalInventory(gridBlocks, gridCounts, time, slotSize, gap);
+            RenderSurvivalInventory(gridBlocks, gridCounts, time, slotW, slotH, gap);
         }
 
-        string hint = "E CLOSE";
-        float hintScale = 0.009f;
-        _text.DrawText(hint, -MeasureTextWidth(hint, hintScale) / 2f, -0.88f, hintScale, 0.4f, 0.4f, 0.5f);
+        if (heldBlock != BlockId.Air || heldItem != ItemId.None)
+        {
+            float cursorNX = (mouseScreenX / screenW) * 2f - 1f;
+            float cursorNY = 1f - (mouseScreenY / screenH) * 2f;
+
+            if (heldItem != ItemId.None)
+            {
+                var itemData = ItemRegistry.Get(heldItem);
+                string name = itemData.Name;
+                float nameScale = 0.006f;
+                _text.DrawText(name,
+                    cursorNX - TextHelper.MeasureWidth(name, nameScale) / 2f,
+                    cursorNY + 0.01f,
+                    nameScale, 1f, 1f, 0.5f);
+            }
+            else if (heldBlock != BlockId.Air)
+            {
+                RenderInventoryBlock(cursorNX, cursorNY, 0.08f, heldBlock);
+            }
+
+            if (heldCount > 1)
+            {
+                string countText = heldCount.ToString();
+                float countScale = 0.005f;
+                float tw = countText.Length * countScale * 4f;
+                _text.DrawText(countText, cursorNX + 0.02f - tw, cursorNY - 0.03f, countScale, 1f, 1f, 1f);
+            }
+        }
 
         _gl.BindVertexArray(0);
         _gl.Disable(EnableCap.Blend);
         _gl.Enable(EnableCap.DepthTest);
     }
 
-    private unsafe void RenderSurvivalInventory(BlockId[] gridBlocks, int[] gridCounts, float time, float slotSize, float gap)
+    private unsafe void RenderSurvivalInventory(BlockId[] gridBlocks, int[] gridCounts, float time, float slotW, float slotH, float gap)
     {
-        string title = "INVENTORY";
-        float titleScale = 0.016f;
-        _text!.DrawText(title, -MeasureTextWidth(title, titleScale) / 2f, 0.82f, titleScale, 0.9f, 0.9f, 0.9f);
-
-        float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
-        float gridHeight = Inventory.GridRows * slotSize + (Inventory.GridRows - 1) * gap;
+        float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
+        float gridHeight = Inventory.GridRows * slotH + (Inventory.GridRows - 1) * gap;
         float gridX = -gridWidth / 2f;
-        float gridY = 0.65f;
+        float gridY = -0.448f;
 
-        _text.DrawQuad(gridX - 0.01f, gridY - gridHeight - 0.01f, gridWidth + 0.02f, gridHeight + 0.02f,
+        float pad = 0.01f;
+        float bgLeft = gridX - pad;
+        float bgTop = gridY + slotH + pad;
+        float bgRight = gridX + gridWidth + pad;
+        float bgBottom = gridY - (Inventory.GridRows - 1) * (slotH + gap) - pad;
+        _text!.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
             0.15f, 0.15f, 0.2f, 0.85f);
 
         for (int row = 0; row < Inventory.GridRows; row++)
         {
             for (int col = 0; col < Inventory.GridCols; col++)
             {
-                int slot = row * Inventory.GridCols + col;
-                float x = gridX + col * (slotSize + gap);
-                float y = gridY - row * (slotSize + gap);
+                int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                float x = gridX + col * (slotW + gap);
+                float y = gridY - row * (slotH + gap);
 
                 float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
                 if (slot < Inventory.HotbarSize)
@@ -871,15 +859,15 @@ public sealed class GLRenderer : IDisposable
                     bgR = 0.18f; bgG = 0.25f; bgB = 0.35f;
                 }
 
-                _text.DrawQuad(x, y, slotSize, slotSize, bgR, bgG, bgB, 0.9f);
-                _text.DrawQuad(x + 0.003f, y + 0.003f, slotSize - 0.006f, slotSize - 0.006f,
+                _text.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
+                _text.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
                     bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
 
                 if (slot < gridBlocks.Length && gridBlocks[slot] != BlockId.Air)
                 {
-                    float blockCX = x + slotSize * 0.5f;
-                    float blockCY = y + slotSize * 0.5f;
-                    RenderInventoryBlock(blockCX, blockCY, slotSize, gridBlocks[slot]);
+                    float blockCX = x + slotW * 0.5f;
+                    float blockCY = y + slotH * 0.5f;
+                    RenderInventoryBlock(blockCX, blockCY, slotW, gridBlocks[slot]);
 
                     int count = gridCounts[slot];
                     if (count > 1)
@@ -887,32 +875,36 @@ public sealed class GLRenderer : IDisposable
                         string countText = count.ToString();
                         float countScale = 0.006f;
                         float tw = countText.Length * countScale * 4f;
-                        _text.DrawText(countText, x + slotSize - tw - 0.003f, y + 0.003f, countScale, 1f, 1f, 1f);
+                        _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 1f, 1f, 1f);
                     }
                 }
             }
         }
     }
 
-    private unsafe void RenderCreativeInventory(float time, float slotSize, float gap, int scrollOffset)
+    private unsafe void RenderCreativeInventory(float time, float slotW, float slotH, float gap, int scrollOffset, BlockId[] gridBlocks, int[] gridCounts)
     {
         var entries = Inventory.GetAllCreativeEntries();
         int totalRows = (int)MathF.Ceiling(entries.Count / (float)Inventory.GridCols);
 
-        string title = "CREATIVE MODE";
-        float titleScale = 0.016f;
-        _text!.DrawText(title, -MeasureTextWidth(title, titleScale) / 2f, 0.82f, titleScale, 0.3f, 0.8f, 0.3f);
-
-        float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
-        float gridHeight = totalRows * slotSize + (totalRows - 1) * gap;
+        float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
+        float gridHeight = totalRows * slotH + (totalRows - 1) * gap;
         float gridX = -gridWidth / 2f;
-        float startY = 0.6f + scrollOffset * (slotSize + gap);
+        float startY = 0.6f + scrollOffset * (slotH + gap);
 
         _gl.UseProgram(_hudProgram);
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        _text.DrawQuad(gridX - 0.01f, startY - gridHeight - 0.01f, gridWidth + 0.02f, gridHeight + 0.02f,
+        float pGridHeight = Inventory.GridRows * slotH + (Inventory.GridRows - 1) * gap;
+        float playerGridY = -0.448f;
+
+        float pad = 0.02f;
+        float bgLeft = gridX - pad;
+        float bgRight = gridX + gridWidth + pad;
+        float bgTop = startY + slotH + pad;
+        float bgBottom = playerGridY - (Inventory.GridRows - 1) * (slotH + gap) - pad;
+        _text.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
             0.15f, 0.15f, 0.2f, 0.85f);
 
         for (int i = 0; i < entries.Count; i++)
@@ -920,8 +912,8 @@ public sealed class GLRenderer : IDisposable
             int col = i % Inventory.GridCols;
             int row = i / Inventory.GridCols;
 
-            float x = gridX + col * (slotSize + gap);
-            float y = startY - row * (slotSize + gap);
+            float x = gridX + col * (slotW + gap);
+            float y = startY - row * (slotH + gap);
 
             if (y < -1.1f || y > 0.9f) continue;
 
@@ -930,12 +922,12 @@ public sealed class GLRenderer : IDisposable
             {
                 bgR = 0.28f; bgG = 0.22f; bgB = 0.18f;
             }
-            _text.DrawQuad(x, y, slotSize, slotSize, bgR, bgG, bgB, 0.9f);
-            _text.DrawQuad(x + 0.003f, y + 0.003f, slotSize - 0.006f, slotSize - 0.006f,
+            _text.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
+            _text.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
                 bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
 
-            float blockCX = x + slotSize * 0.5f;
-            float blockCY = y + slotSize * 0.5f;
+            float blockCX = x + slotW * 0.5f;
+            float blockCY = y + slotH * 0.5f;
 
             if (entries[i].IsItem)
             {
@@ -943,13 +935,49 @@ public sealed class GLRenderer : IDisposable
                 string name = itemData.Name;
                 float nameScale = 0.005f;
                 _text.DrawText(name,
-                    blockCX - MeasureTextWidth(name, nameScale) / 2f,
+                    blockCX - TextHelper.MeasureWidth(name, nameScale) / 2f,
                     blockCY - nameScale * 2f,
                     nameScale, 0.9f, 0.8f, 0.3f);
             }
             else
             {
-                RenderInventoryBlock(blockCX, blockCY, slotSize, entries[i].Block);
+                RenderInventoryBlock(blockCX, blockCY, slotW, entries[i].Block);
+            }
+        }
+
+        for (int row = 0; row < Inventory.GridRows; row++)
+        {
+            for (int col = 0; col < Inventory.GridCols; col++)
+            {
+                int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                float x = gridX + col * (slotW + gap);
+                float y = playerGridY - row * (slotH + gap);
+
+                float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
+                if (slot < Inventory.HotbarSize)
+                {
+                    bgR = 0.18f; bgG = 0.25f; bgB = 0.35f;
+                }
+
+                _text.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
+                _text.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
+                    bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
+
+                if (slot < gridBlocks.Length && gridBlocks[slot] != BlockId.Air)
+                {
+                    float blockCX = x + slotW * 0.5f;
+                    float blockCY = y + slotH * 0.5f;
+                    RenderInventoryBlock(blockCX, blockCY, slotW, gridBlocks[slot]);
+
+                    int count = gridCounts[slot];
+                    if (count > 1)
+                    {
+                        string countText = count.ToString();
+                        float countScale = 0.006f;
+                        float tw = countText.Length * countScale * 4f;
+                        _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 1f, 1f, 1f);
+                    }
+                }
             }
         }
     }
@@ -982,7 +1010,7 @@ public sealed class GLRenderer : IDisposable
         float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
         float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
 
-        float s = slotSize * 0.3f;
+        float s = slotSize * 0.45f;
 
         switch (blockId)
         {
@@ -1062,24 +1090,13 @@ public sealed class GLRenderer : IDisposable
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
     }
 
-    private static float MeasureTextWidth(string text, float scale)
-    {
-        float width = 0f;
-        for (int i = 0; i < text.Length; i++)
-        {
-            char ch = text[i];
-            if (ch == ' ')
-                width += scale * 2f;
-            else
-                width += scale * 4f;
-        }
-        return width;
-    }
+
 
     public void Dispose()
     {
         foreach (var buf in _chunkBuffers.Values)
         {
+            _gl.DeleteVertexArray(buf.Vao);
             _gl.DeleteBuffer(buf.Vbo);
             _gl.DeleteBuffer(buf.Ibo);
         }

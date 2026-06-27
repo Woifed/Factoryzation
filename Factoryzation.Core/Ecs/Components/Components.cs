@@ -91,3 +91,9 @@ public record struct CCameraMatrices
     public Matrix4x4 View;
     public Matrix4x4 Projection;
 }
+
+public record struct CPlayerScale
+{
+    public float Value;
+    public static CPlayerScale Default => new() { Value = 1.0f };
+}

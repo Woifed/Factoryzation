@@ -12,20 +12,21 @@ public static class CameraSyncSystem
     public const float FOV = 70f;
     public const float NearPlane = 0.1f;
     public const float FarPlane = 500f;
-    public static float AspectRatio = 16f / 9f;
+    public const float DefaultAspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
     private const float WallRunTiltDegrees = 12f;
     private const float TiltSmoothIn = 8f;
     private const float TiltSmoothOut = 5f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour>();
+        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour, CPlayerScale>();
 
-    public static void Update(ArchWorld world, float dt)
+    public static void Update(ArchWorld world, float dt, float aspectRatio)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CCamera cam, ref CMoveInput input, ref CEyePosition eye, ref CCameraMatrices matrices, ref CParkour parkour) =>
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CCamera cam, ref CMoveInput input, ref CEyePosition eye, ref CCameraMatrices matrices, ref CParkour parkour, ref CPlayerScale scale) =>
         {
-            float eyeOffset = input.CrouchHeld ? EyeHeight - CrouchEyeOffset : EyeHeight;
+            float s = scale.Value;
+            float eyeOffset = (input.CrouchHeld ? EyeHeight - CrouchEyeOffset : EyeHeight) * s;
             eye.Value = pos.Value + Vector3.UnitY * eyeOffset;
 
             float yawRad = input.Yaw * MathHelper.Deg2Rad;
@@ -59,7 +60,7 @@ public static class CameraSyncSystem
 
             matrices.View = Matrix4x4.CreateLookAt(eye.Value, eye.Value + forward, up);
             matrices.Projection = Matrix4x4.CreatePerspectiveFieldOfView(
-                FOV * MathHelper.Deg2Rad, AspectRatio, NearPlane, FarPlane);
+                FOV * MathHelper.Deg2Rad, aspectRatio, NearPlane, FarPlane);
         });
     }
 

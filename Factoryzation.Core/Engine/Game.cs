@@ -4,6 +4,7 @@ using Silk.NET.Windowing;
 using Silk.NET.OpenGL;
 using Silk.NET.Input;
 using System.Numerics;
+using Arch.Core.Extensions;
 using Factoryzation.Core.Ecs;
 using Factoryzation.Core.World;
 using Factoryzation.Core.Math;
@@ -12,7 +13,7 @@ using Factoryzation.Core.Models;
 
 namespace Factoryzation.Core.Engine;
 
-public class Game
+public class Game : IDisposable
 {
     private IWindow _window = null!;
     private GL? _gl;
@@ -66,11 +67,23 @@ public class Game
 
     private const int DefaultWindowWidth = 1280;
     private const int DefaultWindowHeight = 720;
+    private const float MaxDeltaTime = 0.1f;
+    private const float InteractionRange = 6f;
+    private const float CreativeInstantMineTime = 0.25f;
+    private const float SurvivalFallbackMineTime = 0.1f;
+    private const float SpawnSearchMaxY = 128f;
+    private const float DefaultSpawnY = 80f;
+    private const float PlayerSpawnOffset = 2f;
+    private const float WaterOverlayAlpha = 0.35f;
+    private const float DefaultFogDistance = 200f;
+    private const float UnderwaterFogDistance = 80f;
     private bool _isFullscreen;
 
     private GameState _gameState = GameState.MainMenu;
 
     private WeaponRenderer? _weaponRenderer;
+
+    private float _aspectRatio = CameraSyncSystem.DefaultAspectRatio;
 
     public void Run()
     {
@@ -106,7 +119,7 @@ public class Game
             var size = _window.Size;
             _gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
             if (size.Y > 0)
-                CameraSyncSystem.AspectRatio = (float)size.X / size.Y;
+                _aspectRatio = (float)size.X / size.Y;
 
             _renderer = new GLRenderer();
             _renderer.Initialize(_gl);
@@ -171,6 +184,7 @@ public class Game
         {
             if (_inventoryOpen)
             {
+                _inventory?.DropHeld();
                 _inventoryOpen = false;
                 _mouseCaptured = true;
                 if (_mouse != null)
@@ -199,6 +213,7 @@ public class Game
             }
             else
             {
+                _inventory?.DropHeld();
                 _mouseCaptured = true;
                 if (_mouse != null)
                 {
@@ -248,6 +263,27 @@ public class Game
         if (key == Key.R)
         {
             _weaponRenderer?.TriggerReload();
+        }
+
+        if (key == Key.Equal)
+        {
+            var entity = _ecs!.GetPlayerEntity();
+            if (entity.IsAlive())
+            {
+                var s = entity.Get<CPlayerScale>();
+                s.Value = MathF.Min(s.Value + 0.1f, 5.0f);
+                entity.Set(s);
+            }
+        }
+        if (key == Key.Minus)
+        {
+            var entity = _ecs!.GetPlayerEntity();
+            if (entity.IsAlive())
+            {
+                var s = entity.Get<CPlayerScale>();
+                s.Value = MathF.Max(s.Value - 0.1f, 0.1f);
+                entity.Set(s);
+            }
         }
     }
 
@@ -421,16 +457,16 @@ public class Game
         int spawnCX = (int)MathF.Floor(0f / Chunk.Size);
         int spawnCZ = (int)MathF.Floor(0f / Chunk.Size);
 
-        for (int y = 128; y >= 0; y--)
+        for (int y = (int)SpawnSearchMaxY; y >= 0; y--)
         {
             int spawnCY = (int)MathF.Floor((float)y / Chunk.Size);
             _world!.GetOrCreateChunk(new Vector3Int(spawnCX, spawnCY, spawnCZ));
 
             var block = _world.GetBlock(0, y, 0);
             if (block != BlockId.Air && block != BlockId.Water)
-                return new Vector3(0.5f, y + 2f, 0.5f);
+                return new Vector3(0.5f, y + PlayerSpawnOffset, 0.5f);
         }
-        return new Vector3(0.5f, 80f, 0.5f);
+        return new Vector3(0.5f, DefaultSpawnY, 0.5f);
     }
 
     private void OnUpdate(double dt)
@@ -439,7 +475,7 @@ public class Game
 
         try
         {
-            float deltaTime = MathF.Min((float)dt, 0.1f);
+            float deltaTime = MathF.Min((float)dt, MaxDeltaTime);
             _totalTime += deltaTime;
 
             _frameCount++;
@@ -520,7 +556,7 @@ public class Game
             };
 
             _ecs!.SetPlayerInput(input);
-            _ecs.UpdateSystems(deltaTime, _world!);
+            _ecs.UpdateSystems(deltaTime, _world!, _aspectRatio);
 
             _world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition());
             _world.UpdateTreeGrowth(deltaTime);
@@ -553,7 +589,7 @@ public class Game
 
         if (leftDown)
         {
-            var ray = new Ray(eye.Value, forward, 6f);
+            var ray = new Ray(eye.Value, forward, InteractionRange);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _, out _))
             {
                 if (!BlockRegistry.IsBreakable(_world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z)))
@@ -573,16 +609,14 @@ public class Game
                 {
                     if (leftClicked)
                     {
-                        BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
                         _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
                         _miningProgress = 0f;
                     }
                     else
                     {
                         _miningProgress += deltaTime;
-                        if (_miningProgress >= 0.25f)
+                        if (_miningProgress >= CreativeInstantMineTime)
                         {
-                            BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
                             _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
                             _miningProgress = 0f;
                         }
@@ -591,7 +625,7 @@ public class Game
                 else
                 {
                     float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _ecs.GetPlayerToolSpeedMultiplier());
-                    if (miningTime <= 0f) miningTime = 0.1f;
+                    if (miningTime <= 0f) miningTime = SurvivalFallbackMineTime;
 
                     _miningProgress += deltaTime;
 
@@ -619,7 +653,7 @@ public class Game
 
         if (rightClicked && _inventory != null)
         {
-            var ray = new Ray(eye.Value, forward, 6f);
+            var ray = new Ray(eye.Value, forward, InteractionRange);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal, out var hitPoint))
             {
                 int px = hitBlock.X + hitNormal.X;
@@ -741,7 +775,7 @@ public class Game
         var moveInput = _ecs.GetPlayerInput();
         var (forward, _, _) = CameraSyncSystem.GetOrientation(moveInput);
 
-        var ray = new Ray(eye.Value, forward, 6f);
+        var ray = new Ray(eye.Value, forward, InteractionRange);
         if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out _, out _))
         {
             _targetedBlock = hitBlock;
@@ -783,34 +817,73 @@ public class Game
         float nx = (mouseX / screenW) * 2f - 1f;
         float ny = 1f - (mouseY / screenH) * 2f;
 
-        float slotSize = 0.07f;
-        float gap = 0.005f;
+        float slotW = 0.08f;
+        float slotH = slotW * 8f / 5f;
+        float gap = 0.006f;
 
-        if (_gameMode == GameMode.Creative)
+        float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
+        float gridX = -gridWidth / 2f;
+
+        if (_gameMode == GameMode.Survival)
         {
-            var entries = Inventory.GetAllCreativeEntries();
-            int totalRows = (int)MathF.Ceiling(entries.Count / (float)Inventory.GridCols);
+            float gridY = -0.448f;
 
-            float gridWidth = Inventory.GridCols * slotSize + (Inventory.GridCols - 1) * gap;
-            float gridHeight = totalRows * slotSize + (totalRows - 1) * gap;
-            float startX = -gridWidth / 2f;
-            float startY = 0.6f + _creativeScrollOffset * (slotSize + gap);
+            for (int row = 0; row < Inventory.GridRows; row++)
+            {
+                for (int col = 0; col < Inventory.GridCols; col++)
+                {
+                    int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                    float x = gridX + col * (slotW + gap);
+                    float y = gridY - row * (slotH + gap);
+
+                    if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
+                    {
+                        _inventory.PickUpSlot(slot);
+                        return;
+                    }
+                }
+            }
+        }
+        else if (_gameMode == GameMode.Creative)
+        {
+            float startY = 0.6f + _creativeScrollOffset * (slotH + gap);
+
+            var entries = Inventory.GetAllCreativeEntries();
 
             for (int i = 0; i < entries.Count; i++)
             {
                 int col = i % Inventory.GridCols;
                 int row = i / Inventory.GridCols;
 
-                float sx = startX + col * (slotSize + gap);
-                float sy = startY - row * (slotSize + gap);
+                float x = gridX + col * (slotW + gap);
+                float y = startY - row * (slotH + gap);
 
-                if (nx >= sx && nx <= sx + slotSize && ny >= sy && ny <= sy + slotSize)
+                if (y < -1.1f || y > 0.9f) continue;
+
+                if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
                 {
                     if (entries[i].IsItem)
-                        _inventory.SetSlotItem(_selectedSlot, entries[i].Item, 1);
+                        _inventory.SetHeldItem(entries[i].Item, ItemRegistry.Get(entries[i].Item).MaxStack);
                     else
-                        _inventory.SetSlot(_selectedSlot, entries[i].Block, 999);
+                        _inventory.SetHeld(entries[i].Block, Inventory.MaxStackSize);
                     return;
+                }
+            }
+
+            float playerGridY = -0.448f;
+            for (int row = 0; row < Inventory.GridRows; row++)
+            {
+                for (int col = 0; col < Inventory.GridCols; col++)
+                {
+                    int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                    float x = gridX + col * (slotW + gap);
+                    float y = playerGridY - row * (slotH + gap);
+
+                    if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
+                    {
+                        _inventory.PickUpSlot(slot);
+                        return;
+                    }
                 }
             }
         }
@@ -857,11 +930,11 @@ public class Game
             bool isUnderwater = _world.GetBlock(eyeBX, eyeBY, eyeBZ) == BlockId.Water;
 
             Vector3 fogColor = new Vector3(0.52f, 0.73f, 0.92f);
-            float fogDistance = 200f;
+            float fogDistance = DefaultFogDistance;
             if (isUnderwater)
             {
                 fogColor = new Vector3(0.15f, 0.35f, 0.60f);
-                fogDistance = 80f;
+                fogDistance = UnderwaterFogDistance;
             }
 
             _renderer.Render(
@@ -903,7 +976,7 @@ public class Game
 
             if (isUnderwater)
             {
-                _renderer.RenderWaterOverlay(0.35f);
+                _renderer.RenderWaterOverlay(WaterOverlayAlpha);
             }
 
             if (_inventoryOpen)
@@ -913,7 +986,14 @@ public class Game
                     _inventory?.GetGridCounts() ?? new int[Inventory.GridSize],
                     _gameMode,
                     _totalTime,
-                    _creativeScrollOffset);
+                    _creativeScrollOffset,
+                    _inventory?.HeldBlock ?? BlockId.Air,
+                    _inventory?.HeldItem ?? ItemId.None,
+                    _inventory?.HeldCount ?? 0,
+                    _lastMousePos.X,
+                    _lastMousePos.Y,
+                    _window.Size.X,
+                    _window.Size.Y);
             }
 
             if (_showFps)
@@ -928,6 +1008,11 @@ public class Game
     }
 
     private void OnClose()
+    {
+        Dispose();
+    }
+
+    public void Dispose()
     {
         _ecs?.Dispose();
         _world?.Dispose();
@@ -957,6 +1042,6 @@ public class Game
         _gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
 
         if (size.Y > 0)
-            CameraSyncSystem.AspectRatio = (float)size.X / size.Y;
+            _aspectRatio = (float)size.X / size.Y;
     }
 }

@@ -8,7 +8,7 @@ using Factoryzation.Core.Math;
 
 namespace Factoryzation.Core.World;
 
-public class VoxelWorld
+public class VoxelWorld : IDisposable
 {
     public const int ChunkSize = Chunk.Size;
 
@@ -25,7 +25,7 @@ public class VoxelWorld
     private readonly object _meshLock = new();
     private readonly Dictionary<Vector3Int, ChunkMeshData> _chunkMeshes = new();
 
-    private readonly Thread _meshThread;
+    private readonly Thread[] _meshThreads;
     private readonly ManualResetEventSlim _meshSignal = new(true);
     private readonly Thread[] _genThreads;
     private readonly ManualResetEventSlim _genSignal = new(true);
@@ -55,12 +55,17 @@ public class VoxelWorld
         _generator = new WorldGenerator(settings);
         _treeGrowth = new TreeGrowthManager(settings.Seed);
 
-        _meshThread = new Thread(MeshWorkerLoop)
+        int meshThreadCount = System.Math.Min(System.Environment.ProcessorCount, 4);
+        _meshThreads = new Thread[meshThreadCount];
+        for (int i = 0; i < meshThreadCount; i++)
         {
-            IsBackground = true,
-            Name = "ChunkMeshWorker"
-        };
-        _meshThread.Start();
+            _meshThreads[i] = new Thread(MeshWorkerLoop)
+            {
+                IsBackground = true,
+                Name = $"ChunkMeshWorker{i}"
+            };
+            _meshThreads[i].Start();
+        }
 
         int genThreadCount = System.Math.Min(System.Environment.ProcessorCount, 4);
         _genThreads = new Thread[genThreadCount];
@@ -440,7 +445,8 @@ public class VoxelWorld
         _running = false;
         _meshSignal.Set();
         _genSignal.Set();
-        _meshThread.Join(TimeSpan.FromSeconds(2));
+        for (int i = 0; i < _meshThreads.Length; i++)
+            _meshThreads[i].Join(TimeSpan.FromSeconds(2));
         for (int i = 0; i < _genThreads.Length; i++)
             _genThreads[i].Join(TimeSpan.FromSeconds(2));
         _meshSignal.Dispose();
