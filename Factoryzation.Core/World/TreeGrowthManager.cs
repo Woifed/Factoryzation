@@ -50,11 +50,29 @@ public class TreeGrowthManager
     private const float BranchGrowInterval = 0.5f;
     private const float LeafGrowInterval = 0.05f;
     private const int LeavesPerTick = 2;
-    private const int MinTrunkHeight = 4;
-    private const int MaxTrunkHeight = 7;
-    private const int DefaultBranchCount = 3;
-    private const int DefaultBranchLength = 3;
+    private const int MinTrunkHeight = 8;
+    private const int MaxTrunkHeight = 14;
+    private const int DefaultBranchCount = 5;
+    private const int DefaultBranchLength = 4;
     private const int LeafRadius = 2;
+
+    private static readonly float[] TrunkThicknessByIndex =
+    [
+        1.0f,   // Trunk16
+        0.875f, // Trunk14
+        0.75f,  // Trunk12
+        0.625f, // Trunk10
+        0.5f,   // Trunk8
+        0.25f   // Trunk4
+    ];
+
+    private static readonly float[] BranchThicknessByIndex =
+    [
+        0.5f,  // Branch
+        0.4f,  // Branch8
+        0.3f,  // Branch6
+        0.2f   // Branch4
+    ];
 
     private static readonly int[][] BranchDirections =
     [
@@ -63,6 +81,10 @@ public class TreeGrowthManager
 
     private const float ForkChance = 0.35f;
     private const int MinForkLength = 2;
+    private const double LeafNoiseScale = 0.35;
+    private const double LeafDensityThreshold = 0.05;
+    private const double CrownNoiseScale = 0.25;
+    private const double CrownDensityThreshold = 0.08;
 
     private static readonly BlockId[] TrunkBlocksByHeight =
     [
@@ -150,10 +172,13 @@ public class TreeGrowthManager
             int ry = wy;
             int rz = wz;
 
+            bool lastDropped = false;
+
             for (int s = 0; s < rootLen; s++)
             {
                 rx += dir[0];
                 rz += dir[1];
+                lastDropped = false;
 
                 if (GetChunkBlock(chunk, rx, ry, wz) == BlockId.Air)
                 {
@@ -163,8 +188,21 @@ public class TreeGrowthManager
                     while (GetChunkBlock(chunk, rx, ry - 1, rz) == BlockId.Air)
                     {
                         ry--;
+                        lastDropped = true;
                         SetChunkBlock(chunk, rx, ry, rz, rootBlock);
                     }
+                }
+            }
+
+            if (lastDropped)
+            {
+                rx += dir[0];
+                rz += dir[1];
+
+                if (GetChunkBlock(chunk, rx, ry, rz) == BlockId.Air)
+                {
+                    BlockId rootBlock = GetRootBlock(rootLen + 1);
+                    SetChunkBlock(chunk, rx, ry, rz, rootBlock);
                 }
             }
         }
@@ -177,7 +215,7 @@ public class TreeGrowthManager
             int y = wy + h - 1;
             if (GetChunkBlock(chunk, wx, y, wz) == BlockId.Air)
             {
-                SetChunkBlock(chunk, wx, y, wz, GetTrunkBlock(h));
+                SetChunkBlock(chunk, wx, y, wz, GetTrunkBlock(h, targetHeight));
             }
         }
     }
@@ -188,18 +226,67 @@ public class TreeGrowthManager
         var branchPositions = new List<Vector3Int>();
         var activeTips = new List<BranchTip>();
         int topY = wy + targetHeight - 1;
+        int lowestBranchY = topY;
+
+        int branchZoneBottom = wy + 3;
+        int branchZoneTop = topY - 1;
+        int totalRange = branchZoneTop - branchZoneBottom + 1;
+        int maxFitBranches = System.Math.Max(1, (totalRange + 1) / 2);
+        int actualBranches = System.Math.Min(targetBranches, maxFitBranches);
+        int segmentSize = totalRange / System.Math.Max(1, actualBranches);
+
+        var branchYs = new int[actualBranches];
+        for (int i = 0; i < actualBranches; i++)
+        {
+            int segStart = System.Math.Min(branchZoneBottom + i * segmentSize, branchZoneTop);
+            int segEnd = System.Math.Min(segStart + segmentSize, branchZoneTop + 1);
+            if (segEnd <= segStart) segEnd = segStart + 1;
+
+            int branchY = rng.Next(segStart, segEnd);
+
+            int minGap = 2;
+            for (int j = 0; j < i; j++)
+            {
+                if (System.Math.Abs(branchY - branchYs[j]) < minGap)
+                {
+                    int needAbove = branchYs[j] + minGap;
+                    int needBelow = branchYs[j] - minGap;
+                    int pushUp = (needAbove >= segStart && needAbove <= branchZoneTop) ? needAbove : int.MaxValue;
+                    int pushDown = (needBelow >= segStart && needBelow <= branchZoneTop) ? needBelow : int.MinValue;
+
+                    if (pushUp != int.MaxValue && pushDown != int.MinValue)
+                        branchY = rng.Next(0, 2) == 0 ? pushUp : pushDown;
+                    else if (pushUp != int.MaxValue)
+                        branchY = pushUp;
+                    else if (pushDown != int.MinValue)
+                        branchY = pushDown;
+                    break;
+                }
+            }
+
+            branchYs[i] = branchY;
+        }
+        targetBranches = actualBranches;
 
         for (int i = 0; i < targetBranches; i++)
         {
             int[] dir = BranchDirections[rng.Next(BranchDirections.Length)];
-            int branchY = System.Math.Max(wy + 3, topY - rng.Next(0, 3));
-            int branchLen = rng.Next(2, maxBranchLength + 2);
+            int branchY = branchYs[i];
+            int heightFromBase = branchY - wy + 1;
+            int maxThickIdx = GetMaxBranchThicknessIndex(heightFromBase, targetHeight);
+
+            float heightRatio = (float)(branchY - wy) / targetHeight;
+            int scaledLen = System.Math.Max(1, (int)(maxBranchLength * (1.5f - heightRatio)));
+            int branchLen = rng.Next(1, scaledLen + 2);
+
+            if (branchY < lowestBranchY)
+                lowestBranchY = branchY;
 
             activeTips.Add(new BranchTip
             {
                 Position = new Vector3Int(wx, branchY, wz),
                 RemainingLength = branchLen,
-                ThicknessIndex = 0,
+                ThicknessIndex = maxThickIdx,
                 Dx = dir[0],
                 Dz = dir[1],
                 Dy = 0
@@ -216,7 +303,7 @@ public class TreeGrowthManager
             int nz = tip.Position.Z + tip.Dz;
 
             BlockId existing = GetChunkBlock(chunk, nx, ny, nz);
-            if (existing == BlockId.Air || existing == BlockId.DynamicLeaves)
+            if (existing == BlockId.Air || existing == BlockId.Leaves)
             {
                 BlockId branchBlock = GetBranchBlock(tip.ThicknessIndex + 1);
                 SetChunkBlock(chunk, nx, ny, nz, branchBlock);
@@ -254,52 +341,89 @@ public class TreeGrowthManager
         GrowLeavesInstant(wx, wy, wz, targetHeight, branchPositions, chunk);
     }
 
+    private static bool ShouldPlaceLeaf(int x, int y, int z, int seed, double densityThreshold)
+    {
+        double n = Noise.OctaveNoise(x * LeafNoiseScale, y * LeafNoiseScale, z * LeafNoiseScale, 2, 0.5, 2.0);
+        return System.Math.Abs(n) > densityThreshold;
+    }
+
     private void GrowLeavesInstant(int wx, int wy, int wz, int targetHeight,
         List<Vector3Int> branchPositions, Chunk chunk)
     {
         int topY = wy + targetHeight - 1;
+        int seedX = unchecked(wx * 73856093);
+        int seedZ = unchecked(wz * 19349663);
 
         foreach (var bp in branchPositions)
         {
-            for (int dy = -LeafRadius; dy <= LeafRadius; dy++)
-            for (int dx = -LeafRadius; dx <= LeafRadius; dx++)
-            for (int dz = -LeafRadius; dz <= LeafRadius; dz++)
+            int branchSeed = unchecked(seedX ^ bp.X * 83492791 ^ bp.Z * unchecked((int)2654435761));
+            var branchRng = new Random(branchSeed);
+            int radius = branchRng.Next(LeafRadius - 1, LeafRadius + 2);
+            double radiusF = radius + 0.5;
+            double rSq = radiusF * radiusF;
+
+            for (int dy = -radius; dy <= radius + 1; dy++)
+            for (int dx = -radius; dx <= radius; dx++)
+            for (int dz = -radius; dz <= radius; dz++)
             {
-                if (dx * dx + dy * dy + dz * dz > (LeafRadius + 0.5f) * (LeafRadius + 0.5f)) continue;
+                double distSq = dx * dx + dy * dy * 1.2 + dz * dz;
+                if (distSq > rSq) continue;
 
                 int lx = bp.X + dx;
                 int ly = bp.Y + dy;
                 int lz = bp.Z + dz;
 
-                if (GetChunkBlock(chunk, lx, ly, lz) == BlockId.Air)
+                if (GetChunkBlock(chunk, lx, ly, lz) != BlockId.Air) continue;
+
+                if (IsNearTreeWoodInstant(chunk, lx, ly, lz))
                 {
-                    if (IsNearTreeWoodInstant(chunk, lx, ly, lz))
-                    {
-                        SetChunkBlock(chunk, lx, ly, lz, BlockId.DynamicLeaves);
-                    }
+                    SetChunkBlock(chunk, lx, ly, lz, BlockId.Leaves);
+                }
+                else
+                {
+                    double edgeFactor = distSq / rSq;
+                    double threshold = LeafDensityThreshold + edgeFactor * 0.1;
+                    if (ShouldPlaceLeaf(lx, ly, lz, _worldSeed, threshold))
+                        SetChunkBlock(chunk, lx, ly, lz, BlockId.Leaves);
                 }
             }
         }
 
-        for (int dy = -1; dy <= LeafRadius + 1; dy++)
+        for (int dy = -1; dy <= LeafRadius + 2; dy++)
         {
             int y = topY + dy;
-            int radius = dy <= 0 ? LeafRadius + 1 : LeafRadius;
+            int radius;
+            if (dy <= 0)
+                radius = LeafRadius + 2;
+            else if (dy == 1)
+                radius = LeafRadius + 1;
+            else
+                radius = LeafRadius;
+
+            double radiusF = radius + 0.5;
+            double rSq = radiusF * radiusF;
 
             for (int dx = -radius; dx <= radius; dx++)
             for (int dz = -radius; dz <= radius; dz++)
             {
-                if (dx * dx + dz * dz > (radius + 0.5f) * (radius + 0.5f)) continue;
+                double distSq = dx * dx + dz * dz;
+                if (distSq > rSq) continue;
 
                 int lx = wx + dx;
                 int lz = wz + dz;
 
-                if (GetChunkBlock(chunk, lx, y, lz) == BlockId.Air)
+                if (GetChunkBlock(chunk, lx, y, lz) != BlockId.Air) continue;
+
+                if (IsNearTreeWoodInstant(chunk, lx, y, lz))
                 {
-                    if (IsNearTreeWoodInstant(chunk, lx, y, lz))
-                    {
-                        SetChunkBlock(chunk, lx, y, lz, BlockId.DynamicLeaves);
-                    }
+                    SetChunkBlock(chunk, lx, y, lz, BlockId.Leaves);
+                }
+                else
+                {
+                    double edgeFactor = distSq / rSq;
+                    double threshold = CrownDensityThreshold + edgeFactor * 0.12;
+                    if (ShouldPlaceLeaf(lx, y, lz, _worldSeed, threshold))
+                        SetChunkBlock(chunk, lx, y, lz, BlockId.Leaves);
                 }
             }
         }
@@ -403,7 +527,7 @@ public class TreeGrowthManager
         {
             GrowRoots(wx, wy, wz, getBlock, setBlock);
 
-            setBlock(wx, wy, wz, GetTrunkBlock(1));
+            setBlock(wx, wy, wz, GetTrunkBlock(1, sapling.TargetHeight));
             MarkChunkDirty(wx, wy, wz);
 
             sapling.CurrentHeight = 1;
@@ -415,7 +539,7 @@ public class TreeGrowthManager
 
             if (getBlock(wx, y, wz) == BlockId.Air)
             {
-                setBlock(wx, y, wz, GetTrunkBlock(nextHeight));
+                setBlock(wx, y, wz, GetTrunkBlock(nextHeight, sapling.TargetHeight));
                 MarkChunkDirty(wx, y, wz);
             }
 
@@ -449,10 +573,13 @@ public class TreeGrowthManager
             int ry = wy;
             int rz = wz;
 
+            bool lastDropped = false;
+
             for (int s = 0; s < rootLen; s++)
             {
                 rx += dir[0];
                 rz += dir[1];
+                lastDropped = false;
 
                 if (getBlock(rx, ry, rz) == BlockId.Air)
                 {
@@ -463,9 +590,23 @@ public class TreeGrowthManager
                     while (getBlock(rx, ry - 1, rz) == BlockId.Air)
                     {
                         ry--;
+                        lastDropped = true;
                         setBlock(rx, ry, rz, rootBlock);
                         MarkChunkDirty(rx, ry, rz);
                     }
+                }
+            }
+
+            if (lastDropped)
+            {
+                rx += dir[0];
+                rz += dir[1];
+
+                if (getBlock(rx, ry, rz) == BlockId.Air)
+                {
+                    BlockId rootBlock = GetRootBlock(rootLen + 1);
+                    setBlock(rx, ry, rz, rootBlock);
+                    MarkChunkDirty(rx, ry, rz);
                 }
             }
         }
@@ -493,17 +634,57 @@ public class TreeGrowthManager
 
         if (sapling.ActiveBranchTips.Count == 0)
         {
-            for (int i = 0; i < sapling.TargetBranches; i++)
+            int branchZoneBottom = wy + 3;
+            int branchZoneTop = topY - 1;
+            int totalRange = branchZoneTop - branchZoneBottom + 1;
+            int maxFitBranches = System.Math.Max(1, (totalRange + 1) / 2);
+            int actualBranches = System.Math.Min(sapling.TargetBranches, maxFitBranches);
+            int segmentSize = totalRange / System.Math.Max(1, actualBranches);
+
+            var branchYs = new int[actualBranches];
+            for (int i = 0; i < actualBranches; i++)
             {
+                int segStart = System.Math.Min(branchZoneBottom + i * segmentSize, branchZoneTop);
+                int segEnd = System.Math.Min(segStart + segmentSize, branchZoneTop + 1);
+                if (segEnd <= segStart) segEnd = segStart + 1;
+
+                int branchY = sapling.Rng.Next(segStart, segEnd);
+
+                int minGap = 2;
+                for (int j = 0; j < i; j++)
+                {
+                    if (System.Math.Abs(branchY - branchYs[j]) < minGap)
+                    {
+                        int needAbove = branchYs[j] + minGap;
+                        int needBelow = branchYs[j] - minGap;
+                        int pushUp = (needAbove >= segStart && needAbove <= branchZoneTop) ? needAbove : int.MaxValue;
+                        int pushDown = (needBelow >= segStart && needBelow <= branchZoneTop) ? needBelow : int.MinValue;
+
+                        if (pushUp != int.MaxValue && pushDown != int.MinValue)
+                            branchY = sapling.Rng.Next(0, 2) == 0 ? pushUp : pushDown;
+                        else if (pushUp != int.MaxValue)
+                            branchY = pushUp;
+                        else if (pushDown != int.MinValue)
+                            branchY = pushDown;
+                        break;
+                    }
+                }
+
+                branchYs[i] = branchY;
+
                 int[] dir = BranchDirections[sapling.Rng.Next(BranchDirections.Length)];
-                int branchY = System.Math.Max(wy + 3, topY - sapling.Rng.Next(0, 3));
-                int branchLen = sapling.Rng.Next(2, sapling.MaxBranchLength + 2);
+                int heightFromBase = branchY - wy + 1;
+                int maxThickIdx = GetMaxBranchThicknessIndex(heightFromBase, sapling.TargetHeight);
+
+                float heightRatio = (float)(branchY - wy) / sapling.TargetHeight;
+                int scaledLen = System.Math.Max(1, (int)(sapling.MaxBranchLength * (1.5f - heightRatio)));
+                int branchLen = sapling.Rng.Next(1, scaledLen + 2);
 
                 sapling.ActiveBranchTips.Add(new BranchTip
                 {
                     Position = new Vector3Int(wx, branchY, wz),
                     RemainingLength = branchLen,
-                    ThicknessIndex = 0,
+                    ThicknessIndex = maxThickIdx,
                     Dx = dir[0],
                     Dz = dir[1],
                     Dy = 0
@@ -519,7 +700,7 @@ public class TreeGrowthManager
         int nz = tip.Position.Z + tip.Dz;
 
         BlockId existing = getBlock(nx, ny, nz);
-        if (existing == BlockId.Air || existing == BlockId.DynamicLeaves)
+        if (existing == BlockId.Air || existing == BlockId.Leaves)
         {
             BlockId branchBlock = GetBranchBlock(tip.ThicknessIndex + 1);
             setBlock(nx, ny, nz, branchBlock);
@@ -585,7 +766,7 @@ public class TreeGrowthManager
             var pos = sapling.LeafPositions[sapling.LeavesGrown];
             if (getBlock(pos.X, pos.Y, pos.Z) == BlockId.Air)
             {
-                setBlock(pos.X, pos.Y, pos.Z, BlockId.DynamicLeaves);
+                setBlock(pos.X, pos.Y, pos.Z, BlockId.Leaves);
                 MarkChunkDirty(pos.X, pos.Y, pos.Z);
             }
             sapling.LeavesGrown++;
@@ -601,53 +782,84 @@ public class TreeGrowthManager
     private List<Vector3Int> ComputeLeafPositions(SaplingData sapling, Func<int, int, int, BlockId> getBlock)
     {
         var positions = new List<Vector3Int>();
+        int wx = sapling.Position.X;
+        int wy = sapling.Position.Y;
+        int wz = sapling.Position.Z;
+        int seedX = unchecked(wx * 73856093);
+        int seedZ = unchecked(wz * 19349663);
 
         foreach (var bp in sapling.BranchPositions)
         {
-            for (int dy = -LeafRadius; dy <= LeafRadius; dy++)
-            for (int dx = -LeafRadius; dx <= LeafRadius; dx++)
-            for (int dz = -LeafRadius; dz <= LeafRadius; dz++)
+            int branchSeed = unchecked(seedX ^ bp.X * 83492791 ^ bp.Z * unchecked((int)2654435761));
+            var branchRng = new Random(branchSeed);
+            int radius = branchRng.Next(LeafRadius - 1, LeafRadius + 2);
+            double radiusF = radius + 0.5;
+            double rSq = radiusF * radiusF;
+
+            for (int dy = -radius; dy <= radius + 1; dy++)
+            for (int dx = -radius; dx <= radius; dx++)
+            for (int dz = -radius; dz <= radius; dz++)
             {
-                if (dx * dx + dy * dy + dz * dz > (LeafRadius + 0.5f) * (LeafRadius + 0.5f)) continue;
+                double distSq = dx * dx + dy * dy * 1.2 + dz * dz;
+                if (distSq > rSq) continue;
 
                 int lx = bp.X + dx;
                 int ly = bp.Y + dy;
                 int lz = bp.Z + dz;
 
-                if (getBlock(lx, ly, lz) == BlockId.Air)
+                if (getBlock(lx, ly, lz) != BlockId.Air) continue;
+
+                if (IsNearTreeWood(getBlock, lx, ly, lz))
                 {
-                    if (IsNearTreeWood(getBlock, lx, ly, lz))
-                    {
+                    positions.Add(new Vector3Int(lx, ly, lz));
+                }
+                else
+                {
+                    double edgeFactor = distSq / rSq;
+                    double threshold = LeafDensityThreshold + edgeFactor * 0.1;
+                    if (ShouldPlaceLeaf(lx, ly, lz, _worldSeed, threshold))
                         positions.Add(new Vector3Int(lx, ly, lz));
-                    }
                 }
             }
         }
 
-        int wx = sapling.Position.X;
-        int wy = sapling.Position.Y;
-        int wz = sapling.Position.Z;
         int topY = wy + sapling.TargetHeight - 1;
 
-        for (int dy = -1; dy <= LeafRadius + 1; dy++)
+        for (int dy = -1; dy <= LeafRadius + 2; dy++)
         {
             int y = topY + dy;
-            int radius = dy <= 0 ? LeafRadius + 1 : LeafRadius;
+            int radius;
+            if (dy <= 0)
+                radius = LeafRadius + 2;
+            else if (dy == 1)
+                radius = LeafRadius + 1;
+            else
+                radius = LeafRadius;
+
+            double radiusF = radius + 0.5;
+            double rSq = radiusF * radiusF;
 
             for (int dx = -radius; dx <= radius; dx++)
             for (int dz = -radius; dz <= radius; dz++)
             {
-                if (dx * dx + dz * dz > (radius + 0.5f) * (radius + 0.5f)) continue;
+                double distSq = dx * dx + dz * dz;
+                if (distSq > rSq) continue;
 
                 int lx = wx + dx;
                 int lz = wz + dz;
 
-                if (getBlock(lx, y, lz) == BlockId.Air)
+                if (getBlock(lx, y, lz) != BlockId.Air) continue;
+
+                if (IsNearTreeWood(getBlock, lx, y, lz))
                 {
-                    if (IsNearTreeWood(getBlock, lx, y, lz))
-                    {
+                    positions.Add(new Vector3Int(lx, y, lz));
+                }
+                else
+                {
+                    double edgeFactor = distSq / rSq;
+                    double threshold = CrownDensityThreshold + edgeFactor * 0.12;
+                    if (ShouldPlaceLeaf(lx, y, lz, _worldSeed, threshold))
                         positions.Add(new Vector3Int(lx, y, lz));
-                    }
                 }
             }
         }
@@ -669,10 +881,32 @@ public class TreeGrowthManager
         return false;
     }
 
-    private static BlockId GetTrunkBlock(int heightFromBase)
+    private static int GetTrunkTaperStep(int targetHeight)
     {
-        int idx = System.Math.Min(heightFromBase - 1, TrunkBlocksByHeight.Length - 1);
+        if (targetHeight <= 9) return 1;
+        if (targetHeight <= 11) return 2;
+        return 3;
+    }
+
+    private static BlockId GetTrunkBlock(int heightFromBase, int targetHeight)
+    {
+        int step = GetTrunkTaperStep(targetHeight);
+        int idx = System.Math.Min((heightFromBase - 1) / step, TrunkBlocksByHeight.Length - 1);
         return TrunkBlocksByHeight[idx];
+    }
+
+    private static int GetMaxBranchThicknessIndex(int heightFromBase, int targetHeight)
+    {
+        int step = GetTrunkTaperStep(targetHeight);
+        int trunkIdx = System.Math.Min((heightFromBase - 1) / step, TrunkThicknessByIndex.Length - 1);
+        float trunkThickness = TrunkThicknessByIndex[trunkIdx];
+
+        for (int i = 0; i < BranchThicknessByIndex.Length; i++)
+        {
+            if (BranchThicknessByIndex[i] <= trunkThickness)
+                return i;
+        }
+        return BranchThicknessByIndex.Length - 1;
     }
 
     private static BlockId GetBranchBlock(int distanceFromTrunk)
@@ -726,7 +960,7 @@ public class TreeGrowthManager
 
             if (nearBranch)
             {
-                world.SetBlock(nx, ny, nz, BlockId.DynamicLeaves);
+                world.SetBlock(nx, ny, nz, BlockId.Leaves);
             }
         }
     }

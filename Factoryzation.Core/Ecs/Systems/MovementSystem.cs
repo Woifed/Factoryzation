@@ -190,7 +190,7 @@ public static class MovementSystem
         float flySpeed = FlySpeed * scale;
         float wallRunSpeed = WallRunSpeed * scale;
 
-        bool wantSprint = input.SprintHeld && !input.CrouchHeld && input.MoveDirection.Z > 0;
+        bool wantSprint = input.SprintHeld && !input.CrouchHeld && !phys.IsForceCrouching && input.MoveDirection.Z > 0;
 
         if (wantSprint)
         {
@@ -217,7 +217,7 @@ public static class MovementSystem
         }
 
         bool isSprinting = parkour.IsSprinting || parkour.WallSprintActive;
-        bool isCrouching = input.CrouchHeld;
+        bool isCrouching = input.CrouchHeld || phys.IsForceCrouching;
 
         float speed = phys.IsFlying ? flySpeed : (isSprinting ? sprintSpeed : (isCrouching ? crouchSpeed : walkSpeed));
 

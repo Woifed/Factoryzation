@@ -25,9 +25,29 @@ public static class CollisionSystem
         world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input, ref CParkour parkour, ref CPlayerScale scale) =>
         {
             float s = scale.Value;
-            float height = (input.CrouchHeld ? CrouchHeight : DefaultHeight) * s;
             float width = DefaultWidth * s;
             float stepHeight = StepHeight * s;
+
+            if (!input.CrouchHeld && phys.WasCrouchHeld)
+            {
+                float standHeight = DefaultHeight * s;
+                AABB standBox = GetBoundingBox(pos.Value, width, standHeight);
+                if (HasWorldCollision(standBox, voxelWorld))
+                {
+                    input.CrouchHeld = true;
+                    phys.IsForceCrouching = true;
+                }
+                else
+                {
+                    phys.IsForceCrouching = false;
+                }
+            }
+            else if (!phys.WasCrouchHeld)
+            {
+                phys.IsForceCrouching = false;
+            }
+
+            float height = (input.CrouchHeld ? CrouchHeight : DefaultHeight) * s;
 
             Vector3 displacement = vel.Value * dt;
 
@@ -56,6 +76,8 @@ public static class CollisionSystem
                     ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 2, height, width);
                 wasGrounded = phys.IsGrounded;
             }
+
+            phys.WasCrouchHeld = input.CrouchHeld;
         });
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
 using Silk.NET.OpenGL;
@@ -82,8 +83,26 @@ public class Game : IDisposable
     private GameState _gameState = GameState.MainMenu;
 
     private WeaponRenderer? _weaponRenderer;
+    private FallingTreeManager? _fallingTree;
 
     private float _aspectRatio = CameraSyncSystem.DefaultAspectRatio;
+
+    private float _sunExposure;
+    private float _totalSunGazeTime;
+    private float _permanentBurnIntensity;
+    private Vector3 _sunDir;
+    private const float SunGazeDotThreshold = 0.995f;
+    private const float SunExposureRate = 0.4f;
+    private const float SunExposureDecay = 0.04f;
+    private const float SunMaxExposure = 2.5f;
+    private const float PermanentBurnSmall = 0.3f;
+    private const float PermanentBurnMax = 2.5f;
+    private const float PermanentBurnSmallTime = 10f;
+    private const float PermanentBurnMaxTime = 120f;
+
+    private float _dayTime = 8.0f;
+    private const float DayTimeScale = 1.0f / 60.0f;
+    private float _dayTimeMultiplier = 1.0f;
 
     public void Run()
     {
@@ -265,6 +284,11 @@ public class Game : IDisposable
             _weaponRenderer?.TriggerReload();
         }
 
+        if (key == Key.T)
+        {
+            _dayTimeMultiplier = _dayTimeMultiplier >= 2f ? 1f : 30f;
+        }
+
         if (key == Key.Equal)
         {
             var entity = _ecs!.GetPlayerEntity();
@@ -397,6 +421,9 @@ public class Game : IDisposable
         _world.OnChunkUnloaded += coord => _renderer?.DestroyChunkBuffer(coord);
         _world.UpdateChunksAroundPlayer(Vector3.Zero);
 
+        _fallingTree?.Clear();
+        _fallingTree = new FallingTreeManager();
+
         _ecs?.Dispose();
         _ecs = new WorldFacade();
         var spawnPos = FindSpawnPosition();
@@ -469,6 +496,81 @@ public class Game : IDisposable
         return new Vector3(0.5f, DefaultSpawnY, 0.5f);
     }
 
+    private static Vector3 ComputeSunDirection(float timeHours)
+    {
+        float angle = timeHours / 24.0f * 2.0f * MathF.PI - MathF.PI / 2.0f;
+        float sunY = MathF.Sin(angle);
+        float sunX = MathF.Cos(angle);
+        return Vector3.Normalize(new Vector3(sunX, sunY, 0.3f));
+    }
+
+    private static float ComputeDayFactor(float sunY)
+    {
+        return MathHelper.Clamp(sunY * 2.0f + 0.5f, 0.0f, 1.0f);
+    }
+
+    private static Vector3 ComputeSkyColor(float dayFactor)
+    {
+        Vector3 daySky = new(0.74f, 0.86f, 0.96f);
+        Vector3 sunsetSky = new(0.85f, 0.55f, 0.35f);
+        Vector3 nightSky = new(0.02f, 0.02f, 0.08f);
+
+        if (dayFactor > 0.6f)
+            return Vector3.Lerp(sunsetSky, daySky, (dayFactor - 0.6f) / 0.4f);
+        if (dayFactor > 0.2f)
+            return Vector3.Lerp(nightSky, sunsetSky, (dayFactor - 0.2f) / 0.4f);
+        return nightSky;
+    }
+
+    private static Vector3 ComputeZenithColor(float dayFactor)
+    {
+        Vector3 dayZenith = new(0.35f, 0.55f, 0.92f);
+        Vector3 sunsetZenith = new(0.15f, 0.10f, 0.25f);
+        Vector3 nightZenith = new(0.005f, 0.005f, 0.03f);
+
+        if (dayFactor > 0.6f)
+            return Vector3.Lerp(sunsetZenith, dayZenith, (dayFactor - 0.6f) / 0.4f);
+        if (dayFactor > 0.2f)
+            return Vector3.Lerp(nightZenith, sunsetZenith, (dayFactor - 0.2f) / 0.4f);
+        return nightZenith;
+    }
+
+    private static Vector3 ComputeSunsetColor(float dayFactor)
+    {
+        Vector3 dayMid = new(0.55f, 0.72f, 0.92f);
+        Vector3 sunsetMid = new(0.45f, 0.25f, 0.55f);
+        Vector3 nightMid = new(0.01f, 0.01f, 0.05f);
+
+        if (dayFactor > 0.6f)
+            return Vector3.Lerp(sunsetMid, dayMid, (dayFactor - 0.6f) / 0.4f);
+        if (dayFactor > 0.2f)
+            return Vector3.Lerp(nightMid, sunsetMid, (dayFactor - 0.2f) / 0.4f);
+        return nightMid;
+    }
+
+    private static Vector3 ComputeFogColor(float dayFactor)
+    {
+        Vector3 dayFog = new(0.52f, 0.73f, 0.92f);
+        Vector3 sunsetFog = new(0.75f, 0.45f, 0.30f);
+        Vector3 nightFog = new(0.01f, 0.01f, 0.05f);
+
+        if (dayFactor > 0.6f)
+            return Vector3.Lerp(sunsetFog, dayFog, (dayFactor - 0.6f) / 0.4f);
+        if (dayFactor > 0.2f)
+            return Vector3.Lerp(nightFog, sunsetFog, (dayFactor - 0.2f) / 0.4f);
+        return nightFog;
+    }
+
+    private static float ComputeAmbient(float dayFactor)
+    {
+        return MathHelper.Lerp(0.03f, 0.4f, dayFactor);
+    }
+
+    private static float ComputeDiffuse(float dayFactor)
+    {
+        return MathHelper.Lerp(0.02f, 0.6f, dayFactor);
+    }
+
     private void OnUpdate(double dt)
     {
         if (!_initialized) return;
@@ -477,6 +579,10 @@ public class Game : IDisposable
         {
             float deltaTime = MathF.Min((float)dt, MaxDeltaTime);
             _totalTime += deltaTime;
+            _dayTime += deltaTime * DayTimeScale * _dayTimeMultiplier;
+            if (_dayTime >= 24.0f) _dayTime -= 24.0f;
+
+            _sunDir = ComputeSunDirection(_dayTime);
 
             _frameCount++;
             _fpsTimer += dt;
@@ -491,8 +597,6 @@ public class Game : IDisposable
                 _gameState = _menu.State;
 
             if (_gameState != GameState.Playing || _ecs == null || _world == null) return;
-
-            if (_inventoryOpen) return;
 
             Vector3 moveInput = Vector3.Zero;
             if (_keyboard != null)
@@ -558,8 +662,47 @@ public class Game : IDisposable
             _ecs!.SetPlayerInput(input);
             _ecs.UpdateSystems(deltaTime, _world!, _aspectRatio);
 
+            float yawRad = _yaw * MathHelper.Deg2Rad;
+            float pitchRad = _pitch * MathHelper.Deg2Rad;
+            Vector3 forward = Vector3.Normalize(new Vector3(
+                MathF.Cos(pitchRad) * MathF.Cos(yawRad),
+                MathF.Sin(pitchRad),
+                MathF.Cos(pitchRad) * MathF.Sin(yawRad)));
+            float sunDot = Vector3.Dot(forward, _sunDir);
+            var eye = _ecs.GetPlayerEyePosition();
+            bool eyeUnderwater = _world.GetBlock((int)MathF.Floor(eye.Value.X), (int)MathF.Floor(eye.Value.Y), (int)MathF.Floor(eye.Value.Z)) == BlockId.Water;
+            bool sunBlocked = _world.Raycast(eye.Value, _sunDir, 200f, out _, out _, out _);
+            bool sunAboveHorizon = _sunDir.Y > 0.05f;
+            if (sunDot > SunGazeDotThreshold && !eyeUnderwater && !sunBlocked && sunAboveHorizon)
+            {
+                float heightFactor = MathHelper.Clamp((_sunDir.Y - 0.05f) / 0.5f, 0.0f, 1.0f);
+                _sunExposure = MathF.Min(SunMaxExposure * heightFactor, _sunExposure + SunExposureRate * heightFactor * deltaTime);
+                _totalSunGazeTime += deltaTime * heightFactor;
+                if (_totalSunGazeTime < PermanentBurnSmallTime)
+                    _permanentBurnIntensity = 0f;
+                else if (_totalSunGazeTime >= PermanentBurnMaxTime)
+                    _permanentBurnIntensity = PermanentBurnMax;
+                else
+                {
+                    float t = (_totalSunGazeTime - PermanentBurnSmallTime) / (PermanentBurnMaxTime - PermanentBurnSmallTime);
+                    _permanentBurnIntensity = PermanentBurnSmall + t * (PermanentBurnMax - PermanentBurnSmall);
+                }
+            }
+            else
+            {
+                _sunExposure *= MathF.Exp(-SunExposureDecay * deltaTime);
+            }
+
             _world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition());
             _world.UpdateTreeGrowth(deltaTime);
+            int wasActive = _fallingTree?.ActiveCount ?? 0;
+            _fallingTree?.Update(deltaTime, _world);
+            if (wasActive > 0 && (_fallingTree == null || _fallingTree.ActiveCount == 0) && _gameMode == GameMode.Survival)
+            {
+                int trunkDrops = _fallingTree?.ConsumeTrunkDrops() ?? 0;
+                if (trunkDrops > 0)
+                    _inventory?.AddBlock(BlockId.Wood, trunkDrops);
+            }
             ProcessMining(deltaTime);
             UpdateTargetedBlock();
 
@@ -599,6 +742,14 @@ public class Game : IDisposable
                     return;
                 }
 
+                BlockId targetBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                if (BlockClassifier.IsTreeWood(targetBlock) && HasAdjacentRoots(hitBlock.X, hitBlock.Y, hitBlock.Z))
+                {
+                    _miningTarget = null;
+                    _miningProgress = 0f;
+                    return;
+                }
+
                 if (!_miningTarget.HasValue || _miningTarget.Value != hitBlock)
                 {
                     _miningTarget = hitBlock;
@@ -609,7 +760,7 @@ public class Game : IDisposable
                 {
                     if (leftClicked)
                     {
-                        _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+                        BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
                         _miningProgress = 0f;
                     }
                     else
@@ -617,7 +768,7 @@ public class Game : IDisposable
                         _miningProgress += deltaTime;
                         if (_miningProgress >= CreativeInstantMineTime)
                         {
-                            _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
+                            BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
                             _miningProgress = 0f;
                         }
                     }
@@ -632,8 +783,9 @@ public class Game : IDisposable
                     if (_miningProgress >= miningTime)
                     {
                         BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-                        _world.SetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air);
-                        _inventory?.AddBlock(minedBlock, 1);
+                        BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                        if (_fallingTree == null || _fallingTree.ActiveCount == 0)
+                            _inventory?.AddBlock(minedBlock, 1);
                         _miningTarget = null;
                         _miningProgress = 0f;
                     }
@@ -761,6 +913,44 @@ public class Game : IDisposable
                 }
             }
         }
+    }
+
+    private void BreakBlockWithTreeFall(int x, int y, int z)
+    {
+        BlockId block = _world!.GetBlock(x, y, z);
+
+        if (BlockClassifier.IsRoot(block))
+        {
+            _world.SetBlock(x, y, z, BlockId.Air);
+            return;
+        }
+
+        if (BlockClassifier.IsTreeWood(block) && HasAdjacentRoots(x, y, z))
+        {
+            return;
+        }
+
+        if (BlockClassifier.IsTreeWood(block))
+        {
+            _fallingTree!.TriggerTreeFall(x, y, z, _world!);
+        }
+        else
+        {
+            _world.SetBlock(x, y, z, BlockId.Air);
+        }
+    }
+
+    private bool HasAdjacentRoots(int x, int y, int z)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            if (dx == 0 && dz == 0) continue;
+            BlockId neighbor = _world!.GetBlock(x + dx, y, z + dz);
+            if (BlockClassifier.IsRoot(neighbor))
+                return true;
+        }
+        return false;
     }
 
     private void UpdateTargetedBlock()
@@ -929,21 +1119,48 @@ public class Game : IDisposable
             int eyeBZ = (int)MathF.Floor(eye.Value.Z);
             bool isUnderwater = _world.GetBlock(eyeBX, eyeBY, eyeBZ) == BlockId.Water;
 
-            Vector3 fogColor = new Vector3(0.52f, 0.73f, 0.92f);
+            float dayFactor = ComputeDayFactor(_sunDir.Y);
+            Vector3 skyColor = ComputeSkyColor(dayFactor);
+            Vector3 sunsetColor = ComputeSunsetColor(dayFactor);
+            Vector3 zenithColor = ComputeZenithColor(dayFactor);
+            Vector3 fogColor = ComputeFogColor(dayFactor);
             float fogDistance = DefaultFogDistance;
+            float ambient = ComputeAmbient(dayFactor);
+            float diffuse = ComputeDiffuse(dayFactor);
             if (isUnderwater)
             {
                 fogColor = new Vector3(0.15f, 0.35f, 0.60f);
                 fogDistance = UnderwaterFogDistance;
             }
 
+            _renderer.SetClearColor(skyColor.X, skyColor.Y, skyColor.Z);
+
             _renderer.Render(
                 matrices.View,
                 matrices.Projection,
-                new Vector3(0.5f, 1.0f, 0.3f),
+                _sunDir,
                 fogColor,
                 fogDistance,
-                _totalTime);
+                _totalTime,
+                ambient,
+                diffuse,
+                skyColor,
+                sunsetColor,
+                zenithColor);
+
+            if (_fallingTree != null && _fallingTree.ActiveCount > 0)
+            {
+                _renderer.RenderFallingBlocks(
+                    matrices.View,
+                    matrices.Projection,
+                    _sunDir,
+                    fogColor,
+                    fogDistance,
+                    _totalTime,
+                    _fallingTree.Blocks,
+                    ambient,
+                    diffuse);
+            }
 
             if (_targetedBlock.HasValue && _targetedWireframe.Length > 0)
             {
@@ -972,12 +1189,14 @@ public class Game : IDisposable
                 }
                 miningProgress = _miningProgress;
             }
-            _renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[HotbarSize], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems());
+            _renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[HotbarSize], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems(), _inventoryOpen ? _lastMousePos.X : -1f, _inventoryOpen ? _lastMousePos.Y : -1f, _window.Size.X, _window.Size.Y);
 
             if (isUnderwater)
             {
                 _renderer.RenderWaterOverlay(WaterOverlayAlpha);
             }
+
+            _renderer.RenderAfterimage(MathF.Max(_sunExposure, _permanentBurnIntensity), _aspectRatio);
 
             if (_inventoryOpen)
             {
@@ -998,7 +1217,7 @@ public class Game : IDisposable
 
             if (_showFps)
             {
-                _renderer!.RenderFps(_currentFps, _ecs!.GetPlayerPosition(), _world!.LoadedChunkCount);
+                _renderer!.RenderFps(_currentFps, _ecs!.GetPlayerPosition(), _world!.LoadedChunkCount, _dayTime);
             }
         }
         catch (Exception ex)

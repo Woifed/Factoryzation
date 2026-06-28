@@ -554,7 +554,7 @@ public static class BlockHitboxRegistry
         Register(BlockId.Assembler, FullBlockHitbox.Instance);
         Register(BlockId.Bed, FullBlockHitbox.Instance);
         Register(BlockId.Glass, FullBlockHitbox.Instance);
-        Register(BlockId.DynamicLeaves, FullBlockHitbox.Instance);
+
         Register(BlockId.Sapling, FullBlockHitbox.Instance);
 
         Register(BlockId.Stair, StairHitbox.Instance);

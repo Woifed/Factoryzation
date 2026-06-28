@@ -23,25 +23,24 @@ public enum BlockId : ushort
     Bed = 14,
     Glass = 15,
     Branch = 16,
-    DynamicLeaves = 17,
-    Sapling = 18,
-    Trunk16 = 19,
-    Trunk14 = 20,
-    Trunk12 = 21,
-    Trunk10 = 22,
-    Trunk8 = 23,
-    Trunk4 = 24,
-    Branch8 = 25,
-    Branch6 = 26,
-    Branch4 = 27,
-    Stair = 28,
-    HorizontalPlate = 29,
-    VerticalPlate = 30,
-    Wire = 31,
-    Root = 32,
-    Root8 = 33,
-    Root6 = 34,
-    Root4 = 35
+    Sapling = 17,
+    Trunk16 = 18,
+    Trunk14 = 19,
+    Trunk12 = 20,
+    Trunk10 = 21,
+    Trunk8 = 22,
+    Trunk4 = 23,
+    Branch8 = 24,
+    Branch6 = 25,
+    Branch4 = 26,
+    Stair = 27,
+    HorizontalPlate = 28,
+    VerticalPlate = 29,
+    Wire = 30,
+    Root = 31,
+    Root8 = 32,
+    Root6 = 33,
+    Root4 = 34
 }
 
 public struct BlockData
@@ -105,7 +104,6 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Branch8,        "Branch 8px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.4f, true));
         Register(new BlockData(BlockId.Branch6,        "Branch 6px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.3f, true));
         Register(new BlockData(BlockId.Branch4,        "Branch 4px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.2f, true));
-        Register(new BlockData(BlockId.DynamicLeaves,  "Dynamic Leaves", true,  true,  0.3f,  Vector3.One,                         5, 5, 5, true, 1.0f));
         Register(new BlockData(BlockId.Sapling,        "Sapling",        false, true,  0.1f,  new Vector3(0.4f, 0.6f, 0.2f),      5, 5, 5, false, 0.15f));
         Register(new BlockData(BlockId.Trunk16,        "Trunk 16px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 1.0f, true));
         Register(new BlockData(BlockId.Trunk14,        "Trunk 14px",    true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.875f, true));

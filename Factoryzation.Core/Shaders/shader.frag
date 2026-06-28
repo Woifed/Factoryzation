@@ -15,6 +15,8 @@ uniform float uFogDistance;
 uniform sampler2D uAtlas;
 uniform int uIsOpaque;
 uniform float uTime;
+uniform float uAmbient;
+uniform float uDiffuse;
 
 out vec4 outColor;
 
@@ -75,8 +77,8 @@ void main() {
     vec3 normal = normalize(fragNormal);
     vec3 lightDir = normalize(uLightDir.xyz);
 
-    float ambient = 0.4;
-    float diffuse = max(dot(normal, lightDir), 0.0) * 0.6;
+    float ambient = uAmbient;
+    float diffuse = max(dot(normal, lightDir), 0.0) * uDiffuse;
     float lighting = ambient + diffuse;
 
     vec3 color = (texColor.rgb * fragColor) * lighting;
@@ -136,7 +138,7 @@ void main() {
         vec3 viewDir = normalize(-viewPos);
         float fresnel = pow(1.0 - max(dot(viewDir, waveNormal), 0.0), 4.0);
         fresnel = clamp(fresnel, 0.0, 1.0);
-        vec3 skyReflection = mix(vec3(0.4, 0.65, 0.9), vec3(0.6, 0.82, 1.0), fresnel);
+        vec3 skyReflection = mix(uFogColor.rgb * 1.1, uFogColor.rgb * 1.3, fresnel);
         waterColor = mix(waterColor, skyReflection, fresnel * 0.55);
 
         // -- Specular --
@@ -182,8 +184,8 @@ void main() {
 
         // -- Composite --
         vec3 finalColor = waterColor * lighting;
-        finalColor += (specSharp + specWide + specGlitter) * vec3(1.0) * (1.0 - waterDepth * 0.5);
-        finalColor = mix(finalColor, foamColor, totalFoam * 0.7);
+        finalColor += (specSharp + specWide + specGlitter) * lighting * (1.0 - waterDepth * 0.5);
+        finalColor = mix(finalColor, foamColor * lighting, totalFoam * 0.7);
 
         finalColor = mix(finalColor, uFogColor.rgb, fogFactor);
         finalColor = pow(finalColor, vec3(1.0 / 2.2));

@@ -160,7 +160,7 @@ public class WorldGenerator
             if (surfaceHeight < chunkCoord.Y * Chunk.Size) continue;
 
             int localY = surfaceHeight - chunkCoord.Y * Chunk.Size;
-            if (localY < 1 || localY >= Chunk.Size - 7) continue;
+            if (localY < 1 || localY >= Chunk.Size - 15) continue;
 
             if (chunk.GetVoxel(tx, localY, tz) != BlockId.Grass) continue;
 

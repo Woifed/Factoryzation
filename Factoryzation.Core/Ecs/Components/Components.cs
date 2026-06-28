@@ -12,6 +12,8 @@ public record struct CPhysics
 {
     public bool IsGrounded;
     public bool IsFlying;
+    public bool WasCrouchHeld;
+    public bool IsForceCrouching;
     public float Gravity;
     public float TerminalVelocity;
 
@@ -19,6 +21,8 @@ public record struct CPhysics
     {
         IsGrounded = false,
         IsFlying = false,
+        WasCrouchHeld = false,
+        IsForceCrouching = false,
         Gravity = -25f,
         TerminalVelocity = -50f
     };
