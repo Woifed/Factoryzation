@@ -98,7 +98,7 @@ public class Game : IDisposable
     private const float PermanentBurnSmall = 0.3f;
     private const float PermanentBurnMax = 2.5f;
     private const float PermanentBurnSmallTime = 10f;
-    private const float PermanentBurnMaxTime = 120f;
+    private const float PermanentBurnMaxTime = 60f;
 
     private float _dayTime = 8.0f;
     private const float DayTimeScale = 1.0f / 60.0f;
@@ -454,7 +454,7 @@ public class Game : IDisposable
         {
             _inventory.SetHotbarBlocks([
                 BlockId.Dustone, BlockId.Dirt, BlockId.Grass, BlockId.Wood, BlockId.Leaves,
-                BlockId.Sand, BlockId.Glass, BlockId.Water, BlockId.Branch
+                BlockId.Sand, BlockId.Glass, BlockId.Water, BlockId.DoorDown
             ]);
             _inventory.SetSlotItem(0, ItemId.MP5, 1);
         }
@@ -808,6 +808,25 @@ public class Game : IDisposable
             var ray = new Ray(eye.Value, forward, InteractionRange);
             if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal, out var hitPoint))
             {
+                BlockId targetedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                if (BlockClassifier.IsDoor(targetedBlock))
+                {
+                    ushort curVariant = _world.GetVariant(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                    ushort newVariant = (ushort)(curVariant ^ 2);
+                    _world.SetBlockWithVariant(hitBlock.X, hitBlock.Y, hitBlock.Z, targetedBlock, newVariant);
+
+                    BlockId otherHalf = targetedBlock == BlockId.DoorDown ? BlockId.DoorUp : BlockId.DoorDown;
+                    int otherY = targetedBlock == BlockId.DoorDown ? hitBlock.Y + 1 : hitBlock.Y - 1;
+                    BlockId existingOther = _world.GetBlock(hitBlock.X, otherY, hitBlock.Z);
+                    if (existingOther == otherHalf)
+                    {
+                        ushort otherVariant = _world.GetVariant(hitBlock.X, otherY, hitBlock.Z);
+                        ushort newOtherVariant = (ushort)(otherVariant ^ 2);
+                        _world.SetBlockWithVariant(hitBlock.X, otherY, hitBlock.Z, otherHalf, newOtherVariant);
+                    }
+                    return;
+                }
+
                 int px = hitBlock.X + hitNormal.X;
                 int py = hitBlock.Y + hitNormal.Y;
                 int pz = hitBlock.Z + hitNormal.Z;
@@ -820,7 +839,20 @@ public class Game : IDisposable
                 {
                     var placeHitbox = BlockHitboxRegistry.Get(blockToPlace);
                     ushort placeVariant = 0;
-                    if (blockToPlace == BlockId.HorizontalPlate)
+                    if (blockToPlace == BlockId.DoorDown)
+                    {
+                        if (hitNormal.X > 0.5f || hitNormal.X < -0.5f)
+                            placeVariant = 0;
+                        else if (hitNormal.Z > 0.5f || hitNormal.Z < -0.5f)
+                            placeVariant = 1;
+                        else
+                        {
+                            float offsetX = hitPoint.X - (hitBlock.X + 0.5f);
+                            float offsetZ = hitPoint.Z - (hitBlock.Z + 0.5f);
+                            placeVariant = MathF.Abs(offsetX) >= MathF.Abs(offsetZ) ? (ushort)0 : (ushort)1;
+                        }
+                    }
+                    else if (blockToPlace == BlockId.HorizontalPlate)
                     {
                         if (hitNormal.Y > 0.5f)
                             placeVariant = 0;
@@ -864,11 +896,47 @@ public class Game : IDisposable
                             break;
                         }
                     }
+
+                    if (!overlaps && blockToPlace == BlockId.DoorDown)
+                    {
+                        Vector3 placePosTop = new Vector3(px, py + 1, pz);
+                        var topAABBs = BlockHitboxRegistry.Get(BlockId.DoorUp).GetLocalAABBs(placeVariant);
+                        foreach (var localAABB in topAABBs)
+                        {
+                            AABB blockBox = new(placePosTop + localAABB.Min, placePosTop + localAABB.Max);
+                            if (playerBox.Intersects(blockBox))
+                            {
+                                overlaps = true;
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 if (!overlaps && blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
                 {
-                    if (blockToPlace == BlockId.HorizontalPlate)
+                    if (blockToPlace == BlockId.DoorDown)
+                    {
+                        ushort doorVariant;
+                        if (hitNormal.X > 0.5f)
+                            doorVariant = 0;
+                        else if (hitNormal.X < -0.5f)
+                            doorVariant = 0;
+                        else if (hitNormal.Z > 0.5f)
+                            doorVariant = 1;
+                        else if (hitNormal.Z < -0.5f)
+                            doorVariant = 1;
+                        else
+                        {
+                            float offsetX = hitPoint.X - (hitBlock.X + 0.5f);
+                            float offsetZ = hitPoint.Z - (hitBlock.Z + 0.5f);
+                            doorVariant = MathF.Abs(offsetX) >= MathF.Abs(offsetZ) ? (ushort)0 : (ushort)1;
+                        }
+
+                        _world.SetBlockWithVariant(px, py, pz, BlockId.DoorDown, doorVariant);
+                        _world.SetBlockWithVariant(px, py + 1, pz, BlockId.DoorUp, doorVariant);
+                    }
+                    else if (blockToPlace == BlockId.HorizontalPlate)
                     {
                         ushort variant;
                         if (hitNormal.Y > 0.5f)
@@ -918,6 +986,16 @@ public class Game : IDisposable
     private void BreakBlockWithTreeFall(int x, int y, int z)
     {
         BlockId block = _world!.GetBlock(x, y, z);
+
+        if (BlockClassifier.IsDoor(block))
+        {
+            _world.SetBlock(x, y, z, BlockId.Air);
+            BlockId otherHalf = block == BlockId.DoorDown ? BlockId.DoorUp : BlockId.DoorDown;
+            int otherY = block == BlockId.DoorDown ? y + 1 : y - 1;
+            if (_world.GetBlock(x, otherY, z) == otherHalf)
+                _world.SetBlock(x, otherY, z, BlockId.Air);
+            return;
+        }
 
         if (BlockClassifier.IsRoot(block))
         {

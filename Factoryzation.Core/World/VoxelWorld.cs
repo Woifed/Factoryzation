@@ -96,6 +96,7 @@ public class VoxelWorld : IDisposable
                 }
 
                 if (!chunk.IsDirty) continue;
+                chunk.IsDirty = false;
 
                 if (chunk.IsEmpty)
                 {
@@ -104,7 +105,6 @@ public class VoxelWorld : IDisposable
                         _chunkMeshes.Remove(chunk.ChunkCoord);
                     }
                     _updatedMeshes.Enqueue((chunk.ChunkCoord, default));
-                    chunk.IsDirty = false;
                 }
                 else
                 {
@@ -114,7 +114,6 @@ public class VoxelWorld : IDisposable
                         _chunkMeshes[chunk.ChunkCoord] = mesh;
                     }
                     _updatedMeshes.Enqueue((chunk.ChunkCoord, mesh));
-                    chunk.IsDirty = false;
                 }
                 didWork = true;
             }

@@ -40,7 +40,7 @@ public enum PlateAxis : byte
 public static class MeshBuilder
 {
     private const int AtlasCols = 3;
-    private const int AtlasRows = 3;
+    private const int AtlasRows = 4;
 
     private static readonly Vector3[] _normals =
     [

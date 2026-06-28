@@ -532,6 +532,63 @@ public sealed class RootHitbox : BlockHitbox
 
 // ────────────────────────────────────────────────────────────────
 
+public sealed class DoorHitbox : BlockHitbox
+{
+    public static readonly DoorHitbox Instance = new();
+
+    private const float T = 0.25f;
+    private const float H = 0f;
+
+    private static readonly AABB ClosedXAABB = new(new Vector3(0, 0, H), new Vector3(1, 1, H + T));
+    private static readonly AABB ClosedZAABB = new(new Vector3(H, 0, 0), new Vector3(H + T, 1, 1));
+    private static readonly AABB OpenXAABB = ClosedZAABB;
+    private static readonly AABB OpenZAABB = ClosedXAABB;
+
+    private static readonly Vector3[] WireframeClosedX = BuildDoorWireframe(0, 1, H, H + T);
+    private static readonly Vector3[] WireframeClosedZ = BuildDoorWireframe(H, H + T, 0, 1);
+    private static readonly Vector3[] WireframeOpenX = WireframeClosedZ;
+    private static readonly Vector3[] WireframeOpenZ = WireframeClosedX;
+
+    public override IReadOnlyList<AABB> GetLocalAABBs(ushort variant = 0)
+    {
+        bool xAxis = (variant & 1) == 0;
+        bool open = (variant & 2) != 0;
+        bool effectiveXAxis = xAxis != open;
+        return effectiveXAxis ? [ClosedXAABB] : [ClosedZAABB];
+    }
+
+    public override ReadOnlySpan<Vector3> GetWireframeVertices(ushort variant = 0)
+    {
+        bool xAxis = (variant & 1) == 0;
+        bool open = (variant & 2) != 0;
+        bool effectiveXAxis = xAxis != open;
+        return effectiveXAxis ? WireframeClosedX : WireframeClosedZ;
+    }
+
+    private static Vector3[] BuildDoorWireframe(float xMin, float xMax, float zMin, float zMax)
+    {
+        return
+        [
+            new(xMin, 0, zMin), new(xMax, 0, zMin),
+            new(xMax, 0, zMin), new(xMax, 1, zMin),
+            new(xMax, 1, zMin), new(xMin, 1, zMin),
+            new(xMin, 1, zMin), new(xMin, 0, zMin),
+
+            new(xMin, 0, zMax), new(xMax, 0, zMax),
+            new(xMax, 0, zMax), new(xMax, 1, zMax),
+            new(xMax, 1, zMax), new(xMin, 1, zMax),
+            new(xMin, 1, zMax), new(xMin, 0, zMax),
+
+            new(xMin, 0, zMin), new(xMin, 0, zMax),
+            new(xMax, 0, zMin), new(xMax, 0, zMax),
+            new(xMax, 1, zMin), new(xMax, 1, zMax),
+            new(xMin, 1, zMin), new(xMin, 1, zMax),
+        ];
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+
 public static class BlockHitboxRegistry
 {
     private static readonly Dictionary<BlockId, BlockHitbox> _hitboxes = new();
@@ -578,6 +635,9 @@ public static class BlockHitboxRegistry
         Register(BlockId.Root8, RootHitbox.Instance);
         Register(BlockId.Root6, RootHitbox.Instance);
         Register(BlockId.Root4, RootHitbox.Instance);
+
+        Register(BlockId.DoorDown, DoorHitbox.Instance);
+        Register(BlockId.DoorUp, DoorHitbox.Instance);
     }
 
     private static void Register(BlockId id, BlockHitbox hitbox)

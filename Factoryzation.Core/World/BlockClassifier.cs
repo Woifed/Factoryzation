@@ -44,4 +44,8 @@ public static class BlockClassifier
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsTreeWood(BlockId id)
         => IsBranchOrRoot(id) || IsTrunk(id);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsDoor(BlockId id)
+        => id == BlockId.DoorDown || id == BlockId.DoorUp;
 }

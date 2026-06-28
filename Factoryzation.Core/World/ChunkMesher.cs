@@ -8,7 +8,7 @@ namespace Factoryzation.Core.World;
 public static class ChunkMesher
 {
     private const int AtlasColumns = 3;
-    private const int AtlasRows = 3;
+    private const int AtlasRows = 4;
 
     [ThreadStatic] private static List<Vertex>? _vertBuf;
     [ThreadStatic] private static List<uint>? _idxBuf;
@@ -118,6 +118,7 @@ public static class ChunkMesher
         if (neighbor == BlockId.VerticalPlate) return face is 0 or 1;
         if (neighbor == BlockId.Wire) return false;
         if (BlockClassifier.IsBranchOrRoot(neighbor)) return false;
+        if (BlockClassifier.IsDoor(neighbor)) return false;
         if (BlockRegistry.GetSize(neighbor) >= 1.0f) return true;
         if (BlockRegistry.GetScaleWidthOnly(neighbor)) return face is 2 or 3;
         return false;
@@ -317,7 +318,8 @@ public static class ChunkMesher
             if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
                 block == BlockId.VerticalPlate ||
                 block == BlockId.Wire ||
-                BlockClassifier.IsBranchOrRoot(block))
+                BlockClassifier.IsBranchOrRoot(block) ||
+                BlockClassifier.IsDoor(block))
             {
                 var strategy = BlockMeshStrategyRegistry.Get(block);
                 if (strategy != null)

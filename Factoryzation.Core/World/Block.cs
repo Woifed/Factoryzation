@@ -40,7 +40,9 @@ public enum BlockId : ushort
     Root = 31,
     Root8 = 32,
     Root6 = 33,
-    Root4 = 34
+    Root4 = 34,
+    DoorDown = 35,
+    DoorUp = 36
 }
 
 public struct BlockData
@@ -91,7 +93,7 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Wood,           "Wood",           true,  false, 2.0f,  Vector3.One,                         2, 2, 2));
         Register(new BlockData(BlockId.Leaves,         "Leaves",         true,  true,  0.3f,  Vector3.One,                         5, 5, 5));
         Register(new BlockData(BlockId.Sand,           "Sand",           true,  false, 0.5f,  Vector3.One,                         7, 7, 7));
-        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),       8, 8, 8, false, 0.9f));
+        Register(new BlockData(BlockId.Water,          "Water",          false, true,  0f,    new Vector3(0.2f, 0.4f, 0.9f),      11, 11, 11, false, 0.9f));
         Register(new BlockData(BlockId.IronOre,        "Iron Ore",       true,  false, 4.0f,  new Vector3(0.6f, 0.5f, 0.4f),       0, 0, 0));
         Register(new BlockData(BlockId.CoalOre,        "Coal Ore",       true,  false, 3.5f,  new Vector3(0.2f, 0.2f, 0.2f),       0, 0, 0));
         Register(new BlockData(BlockId.CopperOre,      "Copper Ore",     true,  false, 3.8f,  new Vector3(0.75f, 0.45f, 0.2f),     0, 0, 0));
@@ -119,6 +121,8 @@ public static class BlockRegistry
         Register(new BlockData(BlockId.Root8,          "Root 8px",      true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.4f, true));
         Register(new BlockData(BlockId.Root6,          "Root 6px",      true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.3f, true));
         Register(new BlockData(BlockId.Root4,          "Root 4px",      true,  false, 2.0f,  Vector3.One,                         2, 2, 2, true, 0.2f, true));
+        Register(new BlockData(BlockId.DoorDown,       "Door Down",     true,  true,  1.5f,  Vector3.One,                         8,  8,  8));
+        Register(new BlockData(BlockId.DoorUp,         "Door Up",       true,  true,  1.5f,  Vector3.One,                         9,  9,  9));
 
         _blockArray = new BlockData[_blocks.Count + 1];
         foreach (var kvp in _blocks)

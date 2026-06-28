@@ -119,7 +119,10 @@ public sealed class GLRenderer : IDisposable
             "Textures/grassblockside.png",
             "Textures/leaves.png",
             "Textures/logtop.png",
-            "Textures/sand.png"
+            "Textures/sand.png",
+            "Textures/doordown.png",
+            "Textures/doorup.png",
+            "Textures/planks.png"
         ], 3, [
             (waterData, 16)
         ]);
@@ -413,7 +416,7 @@ public sealed class GLRenderer : IDisposable
         _atlas?.Bind(TextureUnit.Texture0);
 
         int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
+        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(11.0 / atlasCols) : 4;
 
         uint stride = 48;
         _gl.BindVertexArray(_fallingVao);
@@ -916,7 +919,7 @@ public sealed class GLRenderer : IDisposable
         _atlas?.Bind(TextureUnit.Texture0);
 
         int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
+        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(11.0 / atlasCols) : 4;
 
         int topTex = data.TopTex;
         int sideTex = data.SideTex;
@@ -1296,6 +1299,30 @@ public sealed class GLRenderer : IDisposable
                         break;
                     }
                 }
+
+                if (tooltipName == null)
+                {
+                    float playerGridY = -0.448f;
+                    for (int row = 0; row < Inventory.GridRows; row++)
+                    {
+                        for (int col = 0; col < Inventory.GridCols; col++)
+                        {
+                            int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                            float x = gridX + col * (slotW + gap);
+                            float y = playerGridY - row * (slotH + gap);
+                            if (cursorNX >= x && cursorNX <= x + slotW && cursorNY >= y && cursorNY <= y + slotH)
+                            {
+                                if (slot < gridBlocks.Length)
+                                {
+                                    if (gridBlocks[slot] != BlockId.Air)
+                                        tooltipName = BlockRegistry.Get(gridBlocks[slot]).Name;
+                                }
+                                break;
+                            }
+                        }
+                        if (tooltipName != null) break;
+                    }
+                }
             }
             else
             {
@@ -1505,7 +1532,7 @@ public sealed class GLRenderer : IDisposable
         _atlas?.Bind(TextureUnit.Texture0);
 
         int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(8.0 / atlasCols) : 3;
+        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(11.0 / atlasCols) : 4;
 
         int topTex = data.TopTex;
         int sideTex = data.SideTex;
