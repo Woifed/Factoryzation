@@ -23,7 +23,7 @@ public record struct CPhysics
         IsFlying = false,
         WasCrouchHeld = false,
         IsForceCrouching = false,
-        Gravity = -25f,
+        Gravity = -30f,
         TerminalVelocity = -50f
     };
 }
@@ -55,6 +55,7 @@ public record struct CParkour
     public float WallRunTilt;
     public Vector3 WallJumpKickVelocity;
     public float WallJumpBoostTimer;
+    public float WallRunFovBufferTimer;
 
     public static CParkour Default => new()
     {
@@ -69,7 +70,8 @@ public record struct CParkour
         IsSprinting = false,
         WallRunTilt = 0,
         WallJumpKickVelocity = Vector3.Zero,
-        WallJumpBoostTimer = 0
+        WallJumpBoostTimer = 0,
+        WallRunFovBufferTimer = 0
     };
 }
 
@@ -94,6 +96,7 @@ public record struct CCameraMatrices
 {
     public Matrix4x4 View;
     public Matrix4x4 Projection;
+    public float CurrentFov;
 }
 
 public record struct CPlayerScale

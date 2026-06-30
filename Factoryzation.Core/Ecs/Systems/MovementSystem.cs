@@ -197,6 +197,11 @@ public static class MovementSystem
             parkour.IsSprinting = true;
         }
 
+        if (parkour.IsSprinting && (input.CrouchHeld || phys.IsForceCrouching))
+        {
+            parkour.IsSprinting = false;
+        }
+
         if (parkour.IsSprinting && !wantSprint && phys.IsGrounded)
         {
             float hSpeed = new Vector2(vel.Value.X, vel.Value.Z).Length();

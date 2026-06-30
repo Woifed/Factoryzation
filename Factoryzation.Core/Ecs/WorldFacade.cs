@@ -23,7 +23,7 @@ public sealed class WorldFacade : IDisposable
             new CCamera(),
             new CPosition(spawnPosition),
             new CVelocity(Vector3.Zero),
-            new CCameraMatrices(),
+            new CCameraMatrices { CurrentFov = CameraSyncSystem.BaseFov },
             new CEyePosition { Value = spawnPosition + Vector3.UnitY * CameraSyncSystem.EyeHeight },
             CPhysics.Default,
             new CMoveInput(),

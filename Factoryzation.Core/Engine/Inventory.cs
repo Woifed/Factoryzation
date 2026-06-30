@@ -355,7 +355,7 @@ public sealed class Inventory
         var entries = new List<CreativeEntry>();
         foreach (var id in BlockRegistry.GetAllBlockIds())
         {
-            if (id != BlockId.Air)
+            if (id != BlockId.Air && id != BlockId.DoorUp)
                 entries.Add(new CreativeEntry { Block = id, Item = ItemId.None });
         }
         foreach (var id in ItemRegistry.GetAllItemIds())

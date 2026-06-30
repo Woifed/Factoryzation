@@ -9,11 +9,15 @@ public static class CameraSyncSystem
 {
     public const float EyeHeight = 1.62f;
     public const float CrouchEyeOffset = 0.4f;
-    public const float FOV = 70f;
+    public const float BaseFov = 70f;
     public const float NearPlane = 0.1f;
     public const float FarPlane = 500f;
     public const float DefaultAspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
+    private const float SprintFovBoost = 10f;
+    private const float WallRunFovBoost = 20f;
+    private const float FovLerpSpeed = 14f;
+    private const float WallRunFovBufferDuration = 1f;
     private const float WallRunTiltDegrees = 12f;
     private const float TiltSmoothIn = 8f;
     private const float TiltSmoothOut = 5f;
@@ -58,9 +62,23 @@ public static class CameraSyncSystem
                 up = Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(forward, tiltRad));
             }
 
+            if (parkour.IsWallRunning)
+                parkour.WallRunFovBufferTimer = WallRunFovBufferDuration;
+            else
+                parkour.WallRunFovBufferTimer = MathF.Max(parkour.WallRunFovBufferTimer - dt, 0f);
+
+            float targetFov;
+            if (parkour.WallRunFovBufferTimer > 0f)
+                targetFov = BaseFov + WallRunFovBoost;
+            else if (parkour.IsSprinting)
+                targetFov = BaseFov + SprintFovBoost;
+            else
+                targetFov = BaseFov;
+            matrices.CurrentFov = MathHelper.Lerp(matrices.CurrentFov, targetFov, FovLerpSpeed * dt);
+
             matrices.View = Matrix4x4.CreateLookAt(eye.Value, eye.Value + forward, up);
             matrices.Projection = Matrix4x4.CreatePerspectiveFieldOfView(
-                FOV * MathHelper.Deg2Rad, aspectRatio, NearPlane, FarPlane);
+                matrices.CurrentFov * MathHelper.Deg2Rad, aspectRatio, NearPlane, FarPlane);
         });
     }
 
