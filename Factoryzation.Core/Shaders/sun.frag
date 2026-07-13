@@ -31,10 +31,10 @@ void main()
     skyColor = mix(skyColor, uZenithColor, max(gradientFactor * 2.0 - 1.0, 0.0));
 
     float sunVisibility = smoothstep(-0.1, 0.15, uSunDir.y);
-    float sunDisk = smoothstep(0.9990, 0.9995, cosAngle) * sunVisibility;
-    float innerGlow = pow(max(0.0, cosAngle), 512.0) * 1.5 * sunVisibility;
+    float sunDisk = smoothstep(0.9996, 0.9998, cosAngle) * sunVisibility;
+    float innerGlow = pow(max(0.0, cosAngle), 1024.0) * 1.5 * sunVisibility;
     float outerAngle = max(0.0, cosAngle);
-    float outerGlow = exp(-pow(1.0 - outerAngle, 2.0) * 24.0) * 0.12 * sunVisibility;
+    float outerGlow = exp(-pow(1.0 - outerAngle, 2.0) * 48.0) * 0.10 * sunVisibility;
     float dawnFade = smoothstep(-0.05, 0.12, uSunDir.y);
     outerGlow *= dawnFade;
 

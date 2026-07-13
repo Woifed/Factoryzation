@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
+using Factoryzation.Core.Engine;
+
 namespace Factoryzation.Core.World;
 
 public static class ChunkMesher
 {
-    private const int AtlasColumns = 3;
-    private const int AtlasRows = 4;
 
     [ThreadStatic] private static List<Vertex>? _vertBuf;
     [ThreadStatic] private static List<uint>? _idxBuf;
@@ -318,6 +318,7 @@ public static class ChunkMesher
             if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
                 block == BlockId.VerticalPlate ||
                 block == BlockId.Wire ||
+                block == BlockId.Frame ||
                 BlockClassifier.IsBranchOrRoot(block) ||
                 BlockClassifier.IsDoor(block))
             {
@@ -326,11 +327,20 @@ public static class ChunkMesher
                 {
                     Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
                     float blockAO = 1.0f;
-                    int texIdx = BlockRegistry.GetTextureIndex(block, 0);
-                    Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
+                    BlockId texSource = block;
+                    if (BlockClassifier.IsCoverTarget(block))
+                    {
+                        BlockId mat = chunk.GetMaterial(x, y, z);
+                        if (mat != BlockId.Air) texSource = mat;
+                    }
+
+                    Vector4[] faceUVs = new Vector4[6];
+                    for (int f = 0; f < 6; f++)
+                        faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
+
                     strategy.GenerateMesh(verts, inds, worldPos, block,
                         getWorldBlock, originX + x, originY + y, originZ + z,
-                        color, blockAO, uvRect, variant);
+                        color, blockAO, faceUVs, variant);
                 }
                 continue;
             }
@@ -371,12 +381,12 @@ public static class ChunkMesher
                 int texIdx = BlockRegistry.GetTextureIndex(block, face);
                 if (face == 2 && exposedLogTops.Contains((originX + x, originY + y, originZ + z)))
                     texIdx = LogTopTexIndex;
-                int texCol = texIdx % AtlasColumns;
-                int texRow = texIdx / AtlasColumns;
-                float uMin = (float)texCol / AtlasColumns;
-                float uMax = (float)(texCol + 1) / AtlasColumns;
-                float vMin = (float)texRow / AtlasRows;
-                float vMax = (float)(texRow + 1) / AtlasRows;
+                int texCol = texIdx % AtlasConfig.Columns;
+                int texRow = texIdx / AtlasConfig.Columns;
+                float uMin = (float)texCol / AtlasConfig.Columns;
+                float uMax = (float)(texCol + 1) / AtlasConfig.Columns;
+                float vMin = (float)texRow / AtlasConfig.Rows;
+                float vMax = (float)(texRow + 1) / AtlasConfig.Rows;
                 (float u, float v)[] faceUV = FaceUVs[face];
 
                 for (int v = 0; v < 4; v++)
@@ -436,7 +446,7 @@ public static class ChunkMesher
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float ComputeVertexAO(
+    internal static float ComputeVertexAO(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz, int face, int vertex)
     {

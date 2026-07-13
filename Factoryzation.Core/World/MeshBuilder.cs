@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Factoryzation.Core.Engine;
 
 namespace Factoryzation.Core.World;
 
@@ -27,7 +28,11 @@ public enum StairDirection : byte
     NorthEast = 4,
     NorthWest = 5,
     SouthEast = 6,
-    SouthWest = 7
+    SouthWest = 7,
+    InnerNorthEast = 8,
+    InnerNorthWest = 9,
+    InnerSouthEast = 10,
+    InnerSouthWest = 11
 }
 
 public enum PlateAxis : byte
@@ -39,9 +44,6 @@ public enum PlateAxis : byte
 
 public static class MeshBuilder
 {
-    private const int AtlasCols = 3;
-    private const int AtlasRows = 4;
-
     private static readonly Vector3[] _normals =
     [
         new(1, 0, 0), new(-1, 0, 0),
@@ -59,7 +61,7 @@ public static class MeshBuilder
         [new(0, 0, 0), new(0, 1, 0), new(1, 1, 0), new(1, 0, 0)]
     ];
 
-    private static readonly (float u, float v)[] _quadUVs =
+    internal static readonly (float u, float v)[] QuadUVs =
     [
         (0, 1), (0, 0), (1, 0), (1, 1)
     ];
@@ -67,13 +69,13 @@ public static class MeshBuilder
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector4 GetUVRect(int texIdx)
     {
-        int col = texIdx % AtlasCols;
-        int row = texIdx / AtlasCols;
+        int col = texIdx % AtlasConfig.Columns;
+        int row = texIdx / AtlasConfig.Columns;
         return new Vector4(
-            (float)col / AtlasCols,
-            (float)row / AtlasRows,
-            (float)(col + 1) / AtlasCols,
-            (float)(row + 1) / AtlasRows);
+            (float)col / AtlasConfig.Columns,
+            (float)row / AtlasConfig.Rows,
+            (float)(col + 1) / AtlasConfig.Columns,
+            (float)(row + 1) / AtlasConfig.Rows);
     }
 
     public static (Vertex[] vertices, uint[] indices) Triangle(
@@ -128,8 +130,8 @@ public static class MeshBuilder
             for (int v = 0; v < 4; v++)
             {
                 Vector3 pos = origin + fv[v] * size;
-                float u = uMin + _quadUVs[v].u * (uMax - uMin);
-                float v_ = vMin + _quadUVs[v].v * (vMax - vMin);
+                float u = uMin + QuadUVs[v].u * (uMax - uMin);
+                float v_ = vMin + QuadUVs[v].v * (vMax - vMin);
                 verts.Add(new Vertex(pos, n, color, ao, new Vector2(u, v_)));
             }
 
@@ -162,21 +164,30 @@ public static class MeshBuilder
         AddBoxTiled(verts, inds, origin + new Vector3(0, slabY, 0),
             new Vector3(1, 0.5f, 1), origin, color, ao, uvRect);
 
-        (Vector3 min, Vector3 max) riser = direction switch
+        List<(Vector3 min, Vector3 max)> risers = direction switch
         {
-            StairDirection.North     => (new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
-            StairDirection.South     => (new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
-            StairDirection.East      => (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1)),
-            StairDirection.West      => (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1)),
-            StairDirection.NorthEast => (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 0.5f)),
-            StairDirection.NorthWest => (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
-            StairDirection.SouthEast => (new(0, riserY, 0.5f), new(0.5f, riserY + 0.5f, 1)),
-            StairDirection.SouthWest => (new(0.5f, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
-            _ => (new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))
+            StairDirection.North         => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))],
+            StairDirection.South         => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f))],
+            StairDirection.East          => [(new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.West          => [(new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            StairDirection.NorthEast     => [(new(0.5f, riserY, 0), new(1, riserY + 0.5f, 0.5f))],
+            StairDirection.NorthWest     => [(new(0, riserY, 0), new(0.5f, riserY + 0.5f, 0.5f))],
+            StairDirection.SouthEast     => [(new(0.5f, riserY, 0.5f), new(1, riserY + 0.5f, 1))],
+            StairDirection.SouthWest     => [(new(0, riserY, 0.5f), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerNorthEast => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
+                                              (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerNorthWest => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
+                                              (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            StairDirection.InnerSouthEast => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
+                                              (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerSouthWest => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
+                                              (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            _ => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))]
         };
 
-        AddBoxTiled(verts, inds, origin + riser.min,
-            riser.max - riser.min, origin, color, ao, uvRect);
+        foreach (var riser in risers)
+            AddBoxTiled(verts, inds, origin + riser.min,
+                riser.max - riser.min, origin, color, ao, uvRect);
     }
 
     public static void Plate(
@@ -369,8 +380,8 @@ public static class MeshBuilder
             for (int v = 0; v < 4; v++)
             {
                 Vector3 pos = origin + fv[v] * size;
-                float u = uMin + _quadUVs[v].u * (uMax - uMin);
-                float v_ = vMin + _quadUVs[v].v * (vMax - vMin);
+                float u = uMin + QuadUVs[v].u * (uMax - uMin);
+                float v_ = vMin + QuadUVs[v].v * (vMax - vMin);
                 verts.Add(new Vertex(pos, n, color, ao, new Vector2(u, v_)));
             }
 
@@ -436,16 +447,18 @@ public static class MeshBuilder
     public static void AddBoxCulled(
         List<Vertex> verts, List<uint> inds,
         Vector3 segOrigin, Vector3 segSize,
-        Vector3 blockOrigin, Vector3 color, float ao, Vector4 uvRect,
+        Vector3 blockOrigin, Vector3 color, float ao, Vector4[] uvRects,
         Faces faces)
     {
-        float uMin = uvRect.X, vMin = uvRect.Y;
-        float uMax = uvRect.Z, vMax = uvRect.W;
         uint baseIdx = (uint)verts.Count;
 
         for (int f = 0; f < 6; f++)
         {
             if (!faces.HasFlag((Faces)(1 << f))) continue;
+
+            Vector4 uvRect = uvRects[f];
+            float uMin = uvRect.X, vMin = uvRect.Y;
+            float uMax = uvRect.Z, vMax = uvRect.W;
 
             Vector3 n = _normals[f];
             Vector3[] fv = _faceVerts[f];
@@ -459,19 +472,76 @@ public static class MeshBuilder
                 if (f == 2 || f == 3)
                 {
                     u = uMin + rel.X * (uMax - uMin);
-                    v_ = vMin + rel.Z * (vMax - vMin);
+                    v_ = vMin + (1.0f - rel.Z) * (vMax - vMin);
                 }
                 else if (f == 0 || f == 1)
                 {
                     u = uMin + rel.Z * (uMax - uMin);
-                    v_ = vMin + rel.Y * (vMax - vMin);
+                    v_ = vMin + (1.0f - rel.Y) * (vMax - vMin);
                 }
                 else
                 {
                     u = uMin + rel.X * (uMax - uMin);
-                    v_ = vMin + rel.Y * (vMax - vMin);
+                    v_ = vMin + (1.0f - rel.Y) * (vMax - vMin);
                 }
 
+                verts.Add(new Vertex(pos, n, color, ao, new Vector2(u, v_)));
+            }
+
+            inds.Add(baseIdx);
+            inds.Add(baseIdx + 1);
+            inds.Add(baseIdx + 3);
+            inds.Add(baseIdx + 1);
+            inds.Add(baseIdx + 2);
+            inds.Add(baseIdx + 3);
+            baseIdx += 4;
+        }
+    }
+
+    public static void AddBoxCulled(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 segOrigin, Vector3 segSize,
+        Vector3 blockOrigin, Vector3 color, Vector4[] uvRects,
+        Faces faces,
+        Func<int, int, int, BlockId> getWorldBlock,
+        int cellX, int cellY, int cellZ)
+    {
+        uint baseIdx = (uint)verts.Count;
+
+        for (int f = 0; f < 6; f++)
+        {
+            if (!faces.HasFlag((Faces)(1 << f))) continue;
+
+            Vector4 uvRect = uvRects[f];
+            float uMin = uvRect.X, vMin = uvRect.Y;
+            float uMax = uvRect.Z, vMax = uvRect.W;
+
+            Vector3 n = _normals[f];
+            Vector3[] fv = _faceVerts[f];
+
+            for (int v = 0; v < 4; v++)
+            {
+                Vector3 pos = segOrigin + fv[v] * segSize;
+                Vector3 rel = pos - blockOrigin;
+
+                float u, v_;
+                if (f == 2 || f == 3)
+                {
+                    u = uMin + rel.X * (uMax - uMin);
+                    v_ = vMin + (1.0f - rel.Z) * (vMax - vMin);
+                }
+                else if (f == 0 || f == 1)
+                {
+                    u = uMin + rel.Z * (uMax - uMin);
+                    v_ = vMin + (1.0f - rel.Y) * (vMax - vMin);
+                }
+                else
+                {
+                    u = uMin + rel.X * (uMax - uMin);
+                    v_ = vMin + (1.0f - rel.Y) * (vMax - vMin);
+                }
+
+                float ao = ChunkMesher.ComputeVertexAO(getWorldBlock, cellX, cellY, cellZ, f, v);
                 verts.Add(new Vertex(pos, n, color, ao, new Vector2(u, v_)));
             }
 

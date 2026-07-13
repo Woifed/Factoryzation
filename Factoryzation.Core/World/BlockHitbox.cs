@@ -155,43 +155,101 @@ public sealed class StairHitbox : BlockHitbox
 {
     public static readonly StairHitbox Instance = new();
 
-    private static readonly AABB Slab = new(Vector3.Zero, new Vector3(1, 0.5f, 1));
-    private static readonly AABB Riser = new(new Vector3(0, 0.5f, 0.5f), Vector3.One);
-    private static readonly AABB[] Aabbs = [Slab, Riser];
+    private static List<(Vector3 min, Vector3 max)> GetRisers(ushort variant)
+    {
+        var direction = (StairDirection)(variant & 0x0F);
+        bool upsideDown = (variant & 0x10) != 0;
+        float riserY = upsideDown ? 0f : 0.5f;
 
-    private static readonly Vector3[] Wireframe =
-    [
-        new(0, 0, 0), new(1, 0, 0),
-        new(1, 0, 0), new(1, 0.5f, 0),
-        new(1, 0.5f, 0), new(0, 0.5f, 0),
-        new(0, 0.5f, 0), new(0, 0, 0),
+        return direction switch
+        {
+            StairDirection.North         => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))],
+            StairDirection.South         => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f))],
+            StairDirection.East          => [(new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.West          => [(new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            StairDirection.NorthEast     => [(new(0.5f, riserY, 0), new(1, riserY + 0.5f, 0.5f))],
+            StairDirection.NorthWest     => [(new(0, riserY, 0), new(0.5f, riserY + 0.5f, 0.5f))],
+            StairDirection.SouthEast     => [(new(0.5f, riserY, 0.5f), new(1, riserY + 0.5f, 1))],
+            StairDirection.SouthWest     => [(new(0, riserY, 0.5f), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerNorthEast => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
+                                              (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerNorthWest => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
+                                              (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            StairDirection.InnerSouthEast => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
+                                              (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerSouthWest => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
+                                              (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            _ => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))]
+        };
+    }
 
-        new(0, 0, 1), new(1, 0, 1),
-        new(1, 0, 1), new(1, 0.5f, 1),
-        new(1, 0.5f, 1), new(0, 0.5f, 1),
-        new(0, 0.5f, 1), new(0, 0, 1),
+    public override IReadOnlyList<AABB> GetLocalAABBs(ushort variant = 0)
+    {
+        bool upsideDown = (variant & 0x10) != 0;
+        float slabY = upsideDown ? 0.5f : 0f;
+        var slab = new AABB(new Vector3(0, slabY, 0), new Vector3(1, slabY + 0.5f, 1));
+        var risers = GetRisers(variant);
+        var result = new List<AABB> { slab };
+        foreach (var r in risers)
+            result.Add(new AABB(r.min, r.max));
+        return result;
+    }
 
-        new(0, 0, 0), new(0, 0, 1),
-        new(1, 0, 0), new(1, 0, 1),
-        new(1, 0.5f, 0), new(1, 0.5f, 1),
-        new(0, 0.5f, 0), new(0, 0.5f, 1),
+    public override ReadOnlySpan<Vector3> GetWireframeVertices(ushort variant = 0)
+    {
+        bool upsideDown = (variant & 0x10) != 0;
+        float slabY = upsideDown ? 0.5f : 0f;
+        var risers = GetRisers(variant);
 
-        new(0, 0.5f, 0.5f), new(1, 0.5f, 0.5f),
-        new(1, 0.5f, 0.5f), new(1, 1, 0.5f),
-        new(1, 1, 0.5f), new(0, 1, 0.5f),
-        new(0, 1, 0.5f), new(0, 0.5f, 0.5f),
+        var vertsList = new List<Vector3>
+        {
+            new(0, slabY, 0), new(1, slabY, 0),
+            new(1, slabY, 0), new(1, slabY + 0.5f, 0),
+            new(1, slabY + 0.5f, 0), new(0, slabY + 0.5f, 0),
+            new(0, slabY + 0.5f, 0), new(0, slabY, 0),
 
-        new(0, 0.5f, 0.5f), new(0, 0.5f, 1),
-        new(1, 0.5f, 0.5f), new(1, 0.5f, 1),
-        new(1, 1, 0.5f), new(1, 1, 1),
-        new(0, 1, 0.5f), new(0, 1, 1),
+            new(0, slabY, 1), new(1, slabY, 1),
+            new(1, slabY, 1), new(1, slabY + 0.5f, 1),
+            new(1, slabY + 0.5f, 1), new(0, slabY + 0.5f, 1),
+            new(0, slabY + 0.5f, 1), new(0, slabY, 1),
 
-        new(0, 0.5f, 1), new(0, 1, 1),
-        new(1, 0.5f, 1), new(1, 1, 1),
-    ];
+            new(0, slabY, 0), new(0, slabY, 1),
+            new(1, slabY, 0), new(1, slabY, 1),
+            new(1, slabY + 0.5f, 0), new(1, slabY + 0.5f, 1),
+            new(0, slabY + 0.5f, 0), new(0, slabY + 0.5f, 1),
+        };
 
-    public override IReadOnlyList<AABB> GetLocalAABBs(ushort variant = 0) => Aabbs;
-    public override ReadOnlySpan<Vector3> GetWireframeVertices(ushort variant = 0) => Wireframe;
+        foreach (var riser in risers)
+        {
+            float riserY = riser.min.Y;
+            float riserMaxY = riser.max.Y;
+
+            vertsList.Add(new(riser.min.X, riserY, riser.min.Z));
+            vertsList.Add(new(riser.max.X, riserY, riser.min.Z));
+            vertsList.Add(new(riser.max.X, riserY, riser.min.Z));
+            vertsList.Add(new(riser.max.X, riserMaxY, riser.min.Z));
+            vertsList.Add(new(riser.max.X, riserMaxY, riser.min.Z));
+            vertsList.Add(new(riser.min.X, riserMaxY, riser.min.Z));
+            vertsList.Add(new(riser.min.X, riserMaxY, riser.min.Z));
+            vertsList.Add(new(riser.min.X, riserY, riser.min.Z));
+
+            vertsList.Add(new(riser.min.X, riserY, riser.min.Z));
+            vertsList.Add(new(riser.min.X, riserY, riser.max.Z));
+            vertsList.Add(new(riser.max.X, riserY, riser.min.Z));
+            vertsList.Add(new(riser.max.X, riserY, riser.max.Z));
+            vertsList.Add(new(riser.max.X, riserMaxY, riser.min.Z));
+            vertsList.Add(new(riser.max.X, riserMaxY, riser.max.Z));
+            vertsList.Add(new(riser.min.X, riserMaxY, riser.min.Z));
+            vertsList.Add(new(riser.min.X, riserMaxY, riser.max.Z));
+
+            vertsList.Add(new(riser.min.X, riserY, riser.max.Z));
+            vertsList.Add(new(riser.min.X, riserMaxY, riser.max.Z));
+            vertsList.Add(new(riser.max.X, riserY, riser.max.Z));
+            vertsList.Add(new(riser.max.X, riserMaxY, riser.max.Z));
+        }
+
+        return vertsList.ToArray();
+    }
 }
 
 // ────────────────────────────────────────────────────────────────

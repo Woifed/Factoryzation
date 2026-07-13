@@ -15,6 +15,7 @@ public sealed class TextureAtlas : IDisposable
     public uint Handle => _texture;
     public int TileSize => _tileSize;
     public int Columns => _columns;
+    public int Rows { get; private set; }
 
     public unsafe void Load(GL gl, string[] texturePaths, int columns, (byte[] data, int size)[]? generatedTextures = null)
     {
@@ -43,6 +44,7 @@ public sealed class TextureAtlas : IDisposable
 
         _tileSize = maxSize;
         int rows = (totalCount + columns - 1) / columns;
+        Rows = rows;
         int atlasWidth = columns * _tileSize;
         int atlasHeight = rows * _tileSize;
 

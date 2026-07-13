@@ -50,6 +50,7 @@ public class Game : IDisposable
     private readonly List<(Vector3Int Coord, World.ChunkMeshData Mesh)> _meshUpdateBuffer = new();
 
     private bool _showFps;
+    private bool _wireframeMode;
     private int _frameCount;
     private double _fpsTimer;
     private int _currentFps;
@@ -262,6 +263,11 @@ public class Game : IDisposable
         if (key == Key.F3)
         {
             _showFps = !_showFps;
+        }
+        if (key == Key.V && _keyboard.IsKeyPressed(Key.F3))
+        {
+            _wireframeMode = !_wireframeMode;
+            _renderer?.SetWireframeMode(_wireframeMode);
         }
 
         int slot = key switch
@@ -783,9 +789,14 @@ public class Game : IDisposable
                     if (_miningProgress >= miningTime)
                     {
                         BlockId minedBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                        BlockId coverMat = _world.GetMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z);
                         BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
                         if (_fallingTree == null || _fallingTree.ActiveCount == 0)
+                        {
                             _inventory?.AddBlock(minedBlock, 1);
+                            if (BlockClassifier.IsCoverTarget(minedBlock) && coverMat != BlockId.Air)
+                                _inventory?.AddBlock(coverMat, 1);
+                        }
                         _miningTarget = null;
                         _miningProgress = 0f;
                     }
@@ -825,6 +836,42 @@ public class Game : IDisposable
                         _world.SetBlockWithVariant(hitBlock.X, otherY, hitBlock.Z, otherHalf, newOtherVariant);
                     }
                     return;
+                }
+
+                // Cover mechanic: right-clicking a stair / half-block / vertical half-block
+                // while holding a normal block overrides its texture with the held block's
+                // texture. In survival this spends 1 block from the stack.
+                // A stair/half-block held in hand places normally (like shift); an
+                // inappropriate block does nothing.
+                if (BlockClassifier.IsCoverTarget(targetedBlock))
+                {
+                    bool shiftHeld = _keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false;
+                    if (!shiftHeld)
+                    {
+                        if (!_inventory.HasBlock(_selectedSlot))
+                            return;
+
+                        BlockId held = _inventory.GetBlock(_selectedSlot);
+                        if (BlockClassifier.IsCoverTarget(held))
+                        {
+                            // placing a stair/half-block/vertical half-block onto one of these
+                            // falls through to normal block placement below.
+                        }
+                        else if (BlockClassifier.IsCoverMaterial(held))
+                        {
+                            BlockId existing = _world.GetMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z);
+                            if (existing == BlockId.Air)
+                            {
+                                _world.SetBlockMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z, held);
+                                _inventory.ConsumeBlock(_selectedSlot);
+                            }
+                            return;
+                        }
+                        else
+                        {
+                            return;
+                        }
+                    }
                 }
 
                 int px = hitBlock.X + hitNormal.X;
@@ -883,6 +930,12 @@ public class Game : IDisposable
                             else
                                 placeVariant = offsetZ < 0 ? (ushort)2 : (ushort)3;
                         }
+                    }
+                    else if (blockToPlace == BlockId.Stair)
+                    {
+                        bool upsideDown = DetermineStairUpsideDown(hitNormal, hitPoint, hitBlock);
+                        ushort stairDir = DetermineStairDirection(_world, px, py, pz, moveInput.Yaw, upsideDown);
+                        placeVariant = (ushort)(stairDir | (upsideDown ? 0x10 : 0));
                     }
 
                     var placeAABBs = placeHitbox.GetLocalAABBs(placeVariant);
@@ -972,6 +1025,13 @@ public class Game : IDisposable
                         }
                         _world.SetBlockWithVariant(px, py, pz, blockToPlace, variant);
                     }
+                    else if (blockToPlace == BlockId.Stair)
+                    {
+                        bool upsideDown = DetermineStairUpsideDown(hitNormal, hitPoint, hitBlock);
+                        ushort stairDir = DetermineStairDirection(_world, px, py, pz, moveInput.Yaw, upsideDown);
+                        ushort variant = (ushort)(stairDir | (upsideDown ? 0x10 : 0));
+                        _world.SetBlockWithVariant(px, py, pz, blockToPlace, variant);
+                    }
                     else
                     {
                         _world.SetBlock(px, py, pz, blockToPlace);
@@ -981,6 +1041,185 @@ public class Game : IDisposable
                 }
             }
         }
+    }
+
+    private static bool DetermineStairUpsideDown(Vector3Int hitNormal, Vector3 hitPoint, Vector3Int hitBlock)
+    {
+        if (hitNormal.Y > 0.5f)
+            return false;
+        if (hitNormal.Y < -0.5f)
+            return true;
+
+        float localY = hitPoint.Y - hitBlock.Y;
+        return localY > 0.5f;
+    }
+
+    private static ushort DetermineStairDirection(VoxelWorld world, int px, int py, int pz, float yaw, bool upsideDown)
+    {
+        float yawRad = yaw * MathHelper.Deg2Rad;
+        float dirX = MathF.Cos(yawRad);
+        float dirZ = MathF.Sin(yawRad);
+
+        ushort baseDir;
+        if (MathF.Abs(dirX) >= MathF.Abs(dirZ))
+            baseDir = dirX > 0 ? (ushort)StairDirection.West : (ushort)StairDirection.East;
+        else
+            baseDir = dirZ > 0 ? (ushort)StairDirection.North : (ushort)StairDirection.South;
+
+        // asc = direction we ascend toward (the high side). facing = opposite (the low side).
+        (int dx, int dz) asc = AscendVector(baseDir);
+
+        // --- Step 1: two perpendicular straight stairs on ADJACENT sides. ---
+        // A square frame (or any 90° turn) meets the placed block on its side faces, not on
+        // its low/high axis. The raised quadrant points to (armA + armB). Outer vs inner is
+        // decided geometrically: if both runs continue toward the frame interior (same
+        // diagonal as the corner) it is an OUTER corner, otherwise an INNER one.
+        (int, int, int)[] sides =
+        [
+            (0, -1, 0), // North
+            (1, 0, 1),  // East
+            (0, 1, 2),  // South
+            (-1, 0, 3), // West
+        ];
+        int[] nDirAt = new int[4];
+        for (int i = 0; i < 4; i++)
+        {
+            int nx = px + sides[i].Item1, nz = pz + sides[i].Item2;
+            nDirAt[i] = -1;
+            if (world.GetBlock(nx, py, nz) != BlockId.Stair)
+                continue;
+            ushort nv = world.GetVariant(nx, py, nz);
+            if (((nv & 0x10) != 0) != upsideDown)
+                continue;
+            ushort d = (ushort)(nv & 0x0F);
+            if (d > 3)
+                continue; // neighbor must itself be a straight stair
+            nDirAt[i] = d;
+        }
+
+        // adjacent side pairs: (N,E), (E,S), (S,W), (W,N)
+        (int, int)[] adjPairs = [(0, 1), (1, 2), (2, 3), (3, 0)];
+        foreach (var p in adjPairs)
+        {
+            int da = nDirAt[p.Item1], db = nDirAt[p.Item2];
+            if (da < 0 || db < 0)
+                continue;
+            if ((da <= 1) == (db <= 1))
+                continue; // the two runs must be perpendicular
+
+            int cx = sides[p.Item1].Item1 + sides[p.Item2].Item1;
+            int cz = sides[p.Item1].Item2 + sides[p.Item2].Item2;
+
+            // Direction each run continues away from the corner (its ascend vector).
+            var va = AscendVector((ushort)da);
+            var vb = AscendVector((ushort)db);
+            bool isOuter = (va.Item1 + vb.Item1) * cx + (va.Item2 + vb.Item2) * cz < 0;
+
+            StairDirection baseCorner;
+            if (cx < 0 && cz < 0) baseCorner = StairDirection.NorthWest;
+            else if (cx > 0 && cz < 0) baseCorner = StairDirection.NorthEast;
+            else if (cx < 0 && cz > 0) baseCorner = StairDirection.SouthWest;
+            else baseCorner = StairDirection.SouthEast;
+
+            if (isOuter)
+                return (ushort)baseCorner;
+
+            // Inner corner: the paired inner variant of the same corner (raised L
+            // shape), offset by 4 from the outer variant.
+            return (ushort)((ushort)baseCorner + 4);
+        }
+
+        // --- Step 2: single straight stair on low/high side (original behaviour). ---
+        // side 0 = low side  -> OUTER corner
+        // side 1 = high side -> INNER corner
+        for (int side = 0; side < 2; side++)
+        {
+            int sx = side == 0 ? -asc.dx : asc.dx;
+            int sz = side == 0 ? -asc.dz : asc.dz;
+            int nx = px + sx, nz = pz + sz;
+            if (world.GetBlock(nx, py, nz) != BlockId.Stair)
+                continue;
+            ushort nv = world.GetVariant(nx, py, nz);
+            if (((nv & 0x10) != 0) != upsideDown)
+                continue;
+            ushort nDir = (ushort)(nv & 0x0F);
+            if (nDir > 3)
+                continue; // neighbor must itself be a straight stair
+            if (!IsPerpendicular(baseDir, nDir))
+                continue; // the two stairs must turn 90°
+            if (!IsCornerConnectionValid(world, px, py, pz, baseDir, upsideDown, nDir))
+                continue; // second neighbor forbids a corner here
+
+            // For an OUTER corner (side 0) the convex tip sits on the opposite
+            // corner from the inner one, so invert the directions first.
+            ushort ca = side == 0 ? OppositeDir(baseDir) : baseDir;
+            ushort cb = side == 0 ? OppositeDir(nDir) : nDir;
+            StairDirection corner = CombineCorner(ca, cb);
+            ushort result = (ushort)corner;
+            if (side == 1)
+                result += 4; // inner corner variants are offset by 4
+            return result;
+        }
+
+        return baseDir;
+    }
+
+    private static (int dx, int dz) AscendVector(ushort dir) => dir switch
+    {
+        0 => (0, -1), // North ascends toward -z
+        1 => (0, 1),  // South ascends toward +z
+        2 => (1, 0),  // East ascends toward +x
+        3 => (-1, 0), // West ascends toward -x
+        _ => (0, 0)
+    };
+
+    private static bool IsPerpendicular(ushort a, ushort b)
+    {
+        // North/South lie on the z-axis (<=1), East/West on the x-axis (>1).
+        bool aOnZ = a <= 1;
+        bool bOnZ = b <= 1;
+        return aOnZ != bOnZ;
+    }
+
+    private static ushort OppositeDir(ushort dir) => dir switch
+    {
+        0 => 1, // North <-> South
+        1 => 0,
+        2 => 3, // East  <-> West
+        3 => 2,
+        _ => dir
+    };
+
+    private static StairDirection CombineCorner(ushort a, ushort b)
+    {
+        bool north = a == 0 || b == 0;
+        bool south = a == 1 || b == 1;
+        bool east = a == 2 || b == 2;
+        bool west = a == 3 || b == 3;
+        if (north && east) return StairDirection.NorthEast;
+        if (north && west) return StairDirection.NorthWest;
+        if (south && east) return StairDirection.SouthEast;
+        if (south && west) return StairDirection.SouthWest;
+        return (StairDirection)a;
+    }
+
+    private static bool IsCornerConnectionValid(VoxelWorld world, int px, int py, int pz,
+        ushort baseDir, bool upsideDown, ushort neighborDir)
+    {
+        // The corner is only valid when the block on the neighbor's facing side is
+        // NOT a straight stair continuing our own run. This is the second neighbor
+        // that must be present in the correct configuration for a genuine corner.
+        (int dx, int dz) nAsc = AscendVector(neighborDir);
+        int bx = px - nAsc.dx;
+        int bz = pz - nAsc.dz;
+        if (world.GetBlock(bx, py, bz) != BlockId.Stair)
+            return true;
+        ushort v = world.GetVariant(bx, py, bz);
+        if (((v & 0x10) != 0) != upsideDown)
+            return true;
+        ushort bDir = (ushort)(v & 0x0F);
+        // Same ascent as us -> the neighbor is part of a straight continuation -> no corner.
+        return bDir != baseDir;
     }
 
     private void BreakBlockWithTreeFall(int x, int y, int z)

@@ -10,15 +10,18 @@ public sealed class Chunk
     public const int Size = 32;
     public const int Volume = Size * Size * Size;
 
-    public const ushort BlockIdMask = 0x00FF;
+    public const uint BlockIdMask = 0x000000FF;
     public const int VariantBit = 8;
+    public const uint VariantMask = 0x0000FF00;
+    public const int MaterialBit = 16;
+    public const uint MaterialMask = 0x00FF0000;
 
     public Vector3Int ChunkCoord { get; }
     public Vector3 WorldOrigin { get; }
     public bool IsDirty { get; set; } = true;
     public bool IsEmpty => _nonAirCount == 0;
 
-    private readonly ushort[] _voxels = new ushort[Volume];
+    private readonly uint[] _voxels = new uint[Volume];
     private int _nonAirCount;
 
     public Chunk(Vector3Int coord)
@@ -45,7 +48,14 @@ public sealed class Chunk
     public ushort GetVariant(int x, int y, int z)
     {
         if (!InBounds(x, y, z)) return 0;
-        return (ushort)(_voxels[Index(x, y, z)] >> VariantBit);
+        return (ushort)((_voxels[Index(x, y, z)] & VariantMask) >> VariantBit);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public BlockId GetMaterial(int x, int y, int z)
+    {
+        if (!InBounds(x, y, z)) return BlockId.Air;
+        return (BlockId)((_voxels[Index(x, y, z)] & MaterialMask) >> MaterialBit);
     }
 
     public void SetVoxelWithVariant(int x, int y, int z, BlockId block, ushort variant)
@@ -53,7 +63,7 @@ public sealed class Chunk
         if (!InBounds(x, y, z)) return;
         int idx = Index(x, y, z);
         BlockId old = (BlockId)(_voxels[idx] & BlockIdMask);
-        _voxels[idx] = (ushort)((ushort)block | (variant << VariantBit));
+        _voxels[idx] = (uint)block | ((uint)variant << VariantBit);
         IsDirty = true;
 
         if (old == BlockId.Air && block != BlockId.Air)
@@ -66,8 +76,8 @@ public sealed class Chunk
     {
         if (!InBounds(x, y, z)) return;
         int idx = Index(x, y, z);
-        BlockId old = (BlockId)_voxels[idx];
-        _voxels[idx] = (ushort)block;
+        BlockId old = (BlockId)(_voxels[idx] & BlockIdMask);
+        _voxels[idx] = (uint)block;
         IsDirty = true;
 
         if (old == BlockId.Air && block != BlockId.Air)
@@ -76,21 +86,32 @@ public sealed class Chunk
             _nonAirCount--;
     }
 
-    public ushort GetVoxelRaw(int x, int y, int z)
+    public void SetMaterial(int x, int y, int z, BlockId material)
+    {
+        if (!InBounds(x, y, z)) return;
+        int idx = Index(x, y, z);
+        uint current = _voxels[idx];
+        current &= ~MaterialMask;
+        current |= ((uint)material << MaterialBit) & MaterialMask;
+        _voxels[idx] = current;
+        IsDirty = true;
+    }
+
+    public uint GetVoxelRaw(int x, int y, int z)
     {
         if (!InBounds(x, y, z)) return 0;
         return _voxels[Index(x, y, z)];
     }
 
-    public void SetVoxelBatch(ushort[] data)
+    public void SetVoxelBatch(uint[] data)
     {
         if (data.Length != Volume) return;
-        Buffer.BlockCopy(data, 0, _voxels, 0, Volume * sizeof(ushort));
+        Buffer.BlockCopy(data, 0, _voxels, 0, Volume * sizeof(uint));
         IsDirty = true;
         RecalculateNonAirCount();
     }
 
-    public ushort[] GetVoxelData() => _voxels;
+    public uint[] GetVoxelData() => _voxels;
 
     public void RecalculateEmpty()
     {

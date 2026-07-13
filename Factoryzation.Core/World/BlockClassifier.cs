@@ -48,4 +48,20 @@ public static class BlockClassifier
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsDoor(BlockId id)
         => id == BlockId.DoorDown || id == BlockId.DoorUp;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsCoverTarget(BlockId id)
+        => id == BlockId.Stair || id == BlockId.HorizontalPlate ||
+           id == BlockId.VerticalPlate;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsCoverMaterial(BlockId id)
+    {
+        if (id == BlockId.Air || id == BlockId.Water || id == BlockId.Sapling ||
+            id == BlockId.Wire || id == BlockId.Frame) return false;
+        if (IsDoor(id) || IsBranchOrRoot(id) || IsTrunk(id)) return false;
+        if (id == BlockId.ConveyorBelt || id == BlockId.Assembler || id == BlockId.Bed) return false;
+        if (IsCoverTarget(id)) return false;
+        return BlockRegistry.IsSolid(id);
+    }
 }

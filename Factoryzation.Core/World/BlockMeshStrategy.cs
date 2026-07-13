@@ -69,7 +69,7 @@ public abstract class BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0);
 }
 
@@ -82,11 +82,11 @@ public class StairMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0)
     {
-        StairDirection direction = StairDirection.North;
-        bool upsideDown = false;
+        StairDirection direction = (StairDirection)(variant & 0x0F);
+        bool upsideDown = (variant & 0x10) != 0;
 
         float slabY = upsideDown ? 0.5f : 0f;
         float riserY = upsideDown ? 0f : 0.5f;
@@ -96,27 +96,38 @@ public class StairMeshStrategy : BlockMeshStrategy
         Faces slabFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, slabOrigin, slabSize);
         if (slabFaces != Faces.None)
             MeshBuilder.AddBoxCulled(verts, inds, worldPos + slabOrigin, slabSize,
-                worldPos, color, ao, uvRect, slabFaces);
+                worldPos, color, uvRects, slabFaces, getWorldBlock, wx, wy, wz);
 
-        (Vector3 min, Vector3 max) riser = direction switch
+        List<(Vector3 min, Vector3 max)> risers = direction switch
         {
-            StairDirection.North     => (new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
-            StairDirection.South     => (new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
-            StairDirection.East      => (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1)),
-            StairDirection.West      => (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1)),
-            StairDirection.NorthEast => (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 0.5f)),
-            StairDirection.NorthWest => (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
-            StairDirection.SouthEast => (new(0, riserY, 0.5f), new(0.5f, riserY + 0.5f, 1)),
-            StairDirection.SouthWest => (new(0.5f, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
-            _ => (new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))
+            StairDirection.North         => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))],
+            StairDirection.South         => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f))],
+            StairDirection.East          => [(new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.West          => [(new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            StairDirection.NorthEast     => [(new(0.5f, riserY, 0), new(1, riserY + 0.5f, 0.5f))],
+            StairDirection.NorthWest     => [(new(0, riserY, 0), new(0.5f, riserY + 0.5f, 0.5f))],
+            StairDirection.SouthEast     => [(new(0.5f, riserY, 0.5f), new(1, riserY + 0.5f, 1))],
+            StairDirection.SouthWest     => [(new(0, riserY, 0.5f), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerNorthEast => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
+                                              (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerNorthWest => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1)),
+                                              (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            StairDirection.InnerSouthEast => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
+                                              (new(0, riserY, 0), new(0.5f, riserY + 0.5f, 1))],
+            StairDirection.InnerSouthWest => [(new(0, riserY, 0), new(1, riserY + 0.5f, 0.5f)),
+                                              (new(0.5f, riserY, 0), new(1, riserY + 0.5f, 1))],
+            _ => [(new(0, riserY, 0.5f), new(1, riserY + 0.5f, 1))]
         };
 
-        Vector3 riserOrigin = riser.min;
-        Vector3 riserSize = riser.max - riser.min;
-        Faces riserFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, riserOrigin, riserSize);
-        if (riserFaces != Faces.None)
-            MeshBuilder.AddBoxCulled(verts, inds, worldPos + riserOrigin, riserSize,
-                worldPos, color, ao, uvRect, riserFaces);
+        foreach (var riser in risers)
+        {
+            Vector3 riserOrigin = riser.min;
+            Vector3 riserSize = riser.max - riser.min;
+            Faces riserFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, riserOrigin, riserSize);
+            if (riserFaces != Faces.None)
+                MeshBuilder.AddBoxCulled(verts, inds, worldPos + riserOrigin, riserSize,
+                    worldPos, color, uvRects, riserFaces, getWorldBlock, wx, wy, wz);
+        }
     }
 }
 
@@ -145,7 +156,7 @@ public class PlateMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0)
     {
         Vector3 origin;
@@ -187,7 +198,7 @@ public class PlateMeshStrategy : BlockMeshStrategy
         Faces faces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, origin, size);
         if (faces != Faces.None)
             MeshBuilder.AddBoxCulled(verts, inds, worldPos + origin, size,
-                worldPos, color, ao, uvRect, faces);
+                worldPos, color, uvRects, faces, getWorldBlock, wx, wy, wz);
     }
 }
 
@@ -200,9 +211,10 @@ public class WireMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0)
     {
+        Vector4 uvRect = uvRects[0];
         const float w = 0.25f;
         const float h = 0.125f;
         float hw = w * 0.5f;
@@ -214,7 +226,7 @@ public class WireMeshStrategy : BlockMeshStrategy
         Faces centerFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, centerOrigin, centerSize);
         if (centerFaces != Faces.None)
             MeshBuilder.AddBoxCulled(verts, inds, worldPos + centerOrigin, centerSize,
-                worldPos, color, ao, uvRect, centerFaces);
+                worldPos, color, ao, uvRects, centerFaces);
 
         (Vector3 origin, Vector3 size, bool active)[] bridges =
         [
@@ -232,7 +244,7 @@ public class WireMeshStrategy : BlockMeshStrategy
             Faces faces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, origin, size);
             if (faces != Faces.None)
                 MeshBuilder.AddBoxCulled(verts, inds, worldPos + origin, size,
-                    worldPos, color, ao, uvRect, faces);
+                    worldPos, color, ao, uvRects, faces);
         }
     }
 }
@@ -249,9 +261,10 @@ public class BranchMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0)
     {
+        Vector4 uvRect = uvRects[0];
         float blockSize = BlockRegistry.GetSize(blockId);
         bool[] conn = MeshBuilder.GetBranchConnections(getWorldBlock, wx, wy, wz);
         ChunkMesher.GetBranchOffset(wx, wy, wz, blockSize, out float offsetX, out float offsetZ);
@@ -265,7 +278,7 @@ public class BranchMeshStrategy : BlockMeshStrategy
         Faces centerFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, centerOrigin, centerSize);
         if (centerFaces != Faces.None)
             MeshBuilder.AddBoxCulled(verts, inds, worldPos + centerOrigin, centerSize,
-                worldPos, color, ao, uvRect, centerFaces);
+                worldPos, color, ao, uvRects, centerFaces);
 
         (Vector3 origin, Vector3 size, bool active)[] bridges =
         [
@@ -283,7 +296,7 @@ public class BranchMeshStrategy : BlockMeshStrategy
             Faces faces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, origin, size);
             if (faces != Faces.None)
                 MeshBuilder.AddBoxCulled(verts, inds, worldPos + origin, size,
-                    worldPos, color, ao, uvRect, faces);
+                    worldPos, color, ao, uvRects, faces);
         }
     }
 }
@@ -300,9 +313,10 @@ public class RootMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0)
     {
+        Vector4 uvRect = uvRects[0];
         float blockSize = BlockRegistry.GetSize(blockId);
         bool[] conn = MeshBuilder.GetBranchConnections(getWorldBlock, wx, wy, wz);
 
@@ -355,7 +369,7 @@ public class RootMeshStrategy : BlockMeshStrategy
         Faces centerFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, centerOrigin, centerSize);
         if (centerFaces != Faces.None)
             MeshBuilder.AddBoxCulled(verts, inds, worldPos + centerOrigin, centerSize,
-                worldPos, color, ao, uvRect, centerFaces);
+                worldPos, color, ao, uvRects, centerFaces);
 
         (Vector3 origin, Vector3 size, bool active)[] bridges =
         [
@@ -373,7 +387,7 @@ public class RootMeshStrategy : BlockMeshStrategy
             Faces faces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, origin, size);
             if (faces != Faces.None)
                 MeshBuilder.AddBoxCulled(verts, inds, worldPos + origin, size,
-                    worldPos, color, ao, uvRect, faces);
+                    worldPos, color, ao, uvRects, faces);
         }
     }
 }
@@ -389,9 +403,10 @@ public class DoorMeshStrategy : BlockMeshStrategy
         Vector3 worldPos, BlockId blockId,
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
-        Vector3 color, float ao, Vector4 uvRect,
+        Vector3 color, float ao, Vector4[] uvRects,
         ushort variant = 0)
     {
+        Vector4 uvRect = uvRects[0];
         bool xAxis = (variant & 1) == 0;
         bool open = (variant & 2) != 0;
         bool effectiveXAxis = xAxis != open;
@@ -516,6 +531,89 @@ public class DoorMeshStrategy : BlockMeshStrategy
 
 // ────────────────────────────────────────────────────────────────
 
+public class FrameMeshStrategy : BlockMeshStrategy
+{
+    private static readonly Vector3[] Normals =
+    [
+        new(1, 0, 0), new(-1, 0, 0),
+        new(0, 1, 0), new(0, -1, 0),
+        new(0, 0, 1), new(0, 0, -1)
+    ];
+
+    private static readonly Vector3[][] FaceVerts =
+    [
+        [new(1,0,0), new(1,1,0), new(1,1,1), new(1,0,1)],
+        [new(0,0,1), new(0,1,1), new(0,1,0), new(0,0,0)],
+        [new(0,1,0), new(0,1,1), new(1,1,1), new(1,1,0)],
+        [new(0,0,1), new(0,0,0), new(1,0,0), new(1,0,1)],
+        [new(1,0,1), new(1,1,1), new(0,1,1), new(0,0,1)],
+        [new(0,0,0), new(0,1,0), new(1,1,0), new(1,0,0)]
+    ];
+
+    public override void GenerateMesh(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 worldPos, BlockId blockId,
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz,
+        Vector3 color, float ao, Vector4[] uvRects,
+        ushort variant = 0)
+    {
+        Vector4 uvRect = uvRects[0];
+        float uMin = uvRect.X, vMin = uvRect.Y;
+        float uMax = uvRect.Z, vMax = uvRect.W;
+
+        for (int f = 0; f < 6; f++)
+        {
+            float facePos = f switch
+            {
+                0 => 1.0f,
+                1 => 0.0f,
+                2 => 1.0f,
+                3 => 0.0f,
+                4 => 1.0f,
+                5 => 0.0f,
+                _ => 0.0f
+            };
+
+            bool cullFront = ShouldCullFace(getWorldBlock, wx, wy, wz, f, facePos);
+
+            Vector3 n = Normals[f];
+            Vector3[] fv = FaceVerts[f];
+
+            if (!cullFront)
+            {
+                uint b = (uint)verts.Count;
+
+                for (int v = 0; v < 4; v++)
+                {
+                    Vector3 pos = worldPos + fv[v];
+                    float u = uMin + MeshBuilder.QuadUVs[v].u * (uMax - uMin);
+                    float vCoord = vMin + MeshBuilder.QuadUVs[v].v * (vMax - vMin);
+                    verts.Add(new Vertex(pos, n, color, ao, new Vector2(u, vCoord)));
+                }
+
+                inds.Add(b); inds.Add(b + 1); inds.Add(b + 3);
+                inds.Add(b + 1); inds.Add(b + 2); inds.Add(b + 3);
+            }
+
+            {
+                Vector3 nBack = -n;
+                uint bBack = (uint)verts.Count;
+
+                verts.Add(new Vertex(worldPos + fv[0], nBack, color, ao, new Vector2(uMin, vMax)));
+                verts.Add(new Vertex(worldPos + fv[3], nBack, color, ao, new Vector2(uMax, vMax)));
+                verts.Add(new Vertex(worldPos + fv[2], nBack, color, ao, new Vector2(uMax, vMin)));
+                verts.Add(new Vertex(worldPos + fv[1], nBack, color, ao, new Vector2(uMin, vMin)));
+
+                inds.Add(bBack); inds.Add(bBack + 1); inds.Add(bBack + 3);
+                inds.Add(bBack + 1); inds.Add(bBack + 2); inds.Add(bBack + 3);
+            }
+        }
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+
 public static class BlockMeshStrategyRegistry
 {
     private static readonly Dictionary<BlockId, BlockMeshStrategy> _strategies = new();
@@ -536,6 +634,7 @@ public static class BlockMeshStrategyRegistry
         Register(BlockId.Root4, new RootMeshStrategy());
         Register(BlockId.DoorDown, new DoorMeshStrategy());
         Register(BlockId.DoorUp, new DoorMeshStrategy());
+        Register(BlockId.Frame, new FrameMeshStrategy());
     }
 
     private static void Register(BlockId id, BlockMeshStrategy strategy)

@@ -75,6 +75,7 @@ public sealed class GLRenderer : IDisposable
 
     private TextureAtlas? _atlas;
     private TextRenderer? _text;
+    private Frustum _frustum;
 
     public TextureAtlas? Atlas => _atlas;
 
@@ -122,15 +123,22 @@ public sealed class GLRenderer : IDisposable
             "Textures/sand.png",
             "Textures/doordown.png",
             "Textures/doorup.png",
-            "Textures/planks.png"
+            "Textures/planks.png",
+            "Textures/frame.png"
         ], 3, [
             (waterData, 16)
         ]);
+        AtlasConfig.Init(_atlas!);
     }
 
     public void SetClearColor(float r, float g, float b)
     {
         _gl.ClearColor(r, g, b, 1.0f);
+    }
+
+    public void SetWireframeMode(bool enabled)
+    {
+        _gl.PolygonMode(GLEnum.FrontAndBack, enabled ? GLEnum.Line : GLEnum.Fill);
     }
 
     private void CompileShaders()
@@ -359,6 +367,9 @@ public sealed class GLRenderer : IDisposable
 
         _atlas?.Bind(TextureUnit.Texture0);
 
+        var viewProj = view * projection;
+        _frustum.Update(viewProj);
+
         _gl.BindVertexArray(_vao);
 
         // Pass 1: opaque — alpha=1.0, depth write ON
@@ -381,11 +392,17 @@ public sealed class GLRenderer : IDisposable
         _gl.Disable(EnableCap.Blend);
     }
 
+    private const int ChunkSize = 32;
+
     private unsafe void DrawAllChunks()
     {
         foreach (var (coord, buf) in _chunkBuffers)
         {
             if (buf.IndexCount == 0) continue;
+
+            Vector3 min = new Vector3(coord.X * ChunkSize, coord.Y * ChunkSize, coord.Z * ChunkSize);
+            Vector3 max = min + new Vector3(ChunkSize, ChunkSize, ChunkSize);
+            if (!_frustum.IntersectsAABB(min, max)) continue;
 
             _gl.BindVertexArray(buf.Vao);
             _gl.DrawElements(PrimitiveType.Triangles, (uint)buf.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
@@ -415,8 +432,8 @@ public sealed class GLRenderer : IDisposable
 
         _atlas?.Bind(TextureUnit.Texture0);
 
-        int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(11.0 / atlasCols) : 4;
+        int atlasCols = _atlas!.Columns;
+        int atlasRows = _atlas!.Rows;
 
         uint stride = 48;
         _gl.BindVertexArray(_fallingVao);
@@ -918,8 +935,8 @@ public sealed class GLRenderer : IDisposable
 
         _atlas?.Bind(TextureUnit.Texture0);
 
-        int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(11.0 / atlasCols) : 4;
+        int atlasCols = _atlas!.Columns;
+        int atlasRows = _atlas!.Rows;
 
         int topTex = data.TopTex;
         int sideTex = data.SideTex;
@@ -1531,8 +1548,8 @@ public sealed class GLRenderer : IDisposable
 
         _atlas?.Bind(TextureUnit.Texture0);
 
-        int atlasCols = _atlas?.Columns ?? 3;
-        int atlasRows = (_atlas != null) ? (int)System.Math.Ceiling(11.0 / atlasCols) : 4;
+        int atlasCols = _atlas!.Columns;
+        int atlasRows = _atlas!.Rows;
 
         int topTex = data.TopTex;
         int sideTex = data.SideTex;

@@ -271,6 +271,46 @@ public class VoxelWorld : IDisposable
         return chunk.GetVariant(lx, ly, lz);
     }
 
+    public BlockId GetMaterial(int wx, int wy, int wz)
+    {
+        int cx = (int)MathF.Floor((float)wx / ChunkSize);
+        int cy = (int)MathF.Floor((float)wy / ChunkSize);
+        int cz = (int)MathF.Floor((float)wz / ChunkSize);
+
+        var chunk = GetChunk(new Vector3Int(cx, cy, cz));
+        if (chunk == null) return BlockId.Air;
+
+        int lx = wx - cx * ChunkSize;
+        int ly = wy - cy * ChunkSize;
+        int lz = wz - cz * ChunkSize;
+
+        return chunk.GetMaterial(lx, ly, lz);
+    }
+
+    public void SetBlockMaterial(int wx, int wy, int wz, BlockId material)
+    {
+        int cx = (int)MathF.Floor((float)wx / ChunkSize);
+        int cy = (int)MathF.Floor((float)wy / ChunkSize);
+        int cz = (int)MathF.Floor((float)wz / ChunkSize);
+
+        var coord = new Vector3Int(cx, cy, cz);
+        var chunk = GetOrCreateChunk(coord);
+
+        int lx = wx - cx * ChunkSize;
+        int ly = wy - cy * ChunkSize;
+        int lz = wz - cz * ChunkSize;
+
+        chunk.SetMaterial(lx, ly, lz, material);
+        EnqueueMesh(chunk);
+
+        if (lx == 0) MarkDirty(new Vector3Int(cx - 1, cy, cz));
+        if (lx == ChunkSize - 1) MarkDirty(new Vector3Int(cx + 1, cy, cz));
+        if (ly == 0) MarkDirty(new Vector3Int(cx, cy - 1, cz));
+        if (ly == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy + 1, cz));
+        if (lz == 0) MarkDirty(new Vector3Int(cx, cy, cz - 1));
+        if (lz == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy, cz + 1));
+    }
+
     private void UpdateExposedLogTops(int wx, int wy, int wz, BlockId newBlock)
     {
         BlockId below = GetBlock(wx, wy - 1, wz);
