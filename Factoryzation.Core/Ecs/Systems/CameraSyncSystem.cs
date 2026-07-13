@@ -10,12 +10,14 @@ public static class CameraSyncSystem
     public const float EyeHeight = 1.62f;
     public const float CrouchEyeOffset = 0.4f;
     public const float BaseFov = 70f;
+    public static bool AimActive;
     public const float NearPlane = 0.1f;
     public const float FarPlane = 500f;
     public const float DefaultAspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
     private const float SprintFovBoost = 10f;
     private const float WallRunFovBoost = 20f;
+    private const float AimFovReduction = 15f;
     private const float FovLerpSpeed = 14f;
     private const float WallRunFovBufferDuration = 1f;
     private const float WallRunTiltDegrees = 12f;

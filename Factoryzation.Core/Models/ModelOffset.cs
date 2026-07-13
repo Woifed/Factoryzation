@@ -27,4 +27,15 @@ public struct ModelOffset
 
         return scale * rotationX * rotationY * rotationZ * translation;
     }
+
+    public static ModelOffset Lerp(ModelOffset a, ModelOffset b, float t)
+    {
+        t = System.Math.Clamp(t, 0f, 1f);
+        return new ModelOffset
+        {
+            Position = Vector3.Lerp(a.Position, b.Position, t),
+            Rotation = Vector3.Lerp(a.Rotation, b.Rotation, t),
+            Scale = Vector3.Lerp(a.Scale, b.Scale, t)
+        };
+    }
 }

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Factoryzation.Core.Math;
 
@@ -13,8 +14,6 @@ public class VoxelWorld : IDisposable
     public const int ChunkSize = Chunk.Size;
 
     private readonly ConcurrentDictionary<Vector3Int, Chunk> _chunks = new();
-    private readonly ConcurrentQueue<Vector3Int> _chunksToGenerate = new();
-    private readonly ConcurrentQueue<Chunk> _chunksToMesh = new();
     private readonly HashSet<Vector3Int> _meshQueueSet = new();
     private readonly HashSet<Vector3Int> _genQueueSet = new();
     private readonly HashSet<(int X, int Y, int Z)> _exposedLogTops = new();
@@ -26,10 +25,10 @@ public class VoxelWorld : IDisposable
     private readonly Dictionary<Vector3Int, ChunkMeshData> _chunkMeshes = new();
 
     private readonly Thread[] _meshThreads;
-    private readonly ManualResetEventSlim _meshSignal = new(true);
+    private readonly Channel<Chunk> _meshChannel = Channel.CreateUnbounded<Chunk>();
     private readonly Thread[] _genThreads;
-    private readonly ManualResetEventSlim _genSignal = new(true);
-    private volatile bool _running = true;
+    private readonly Channel<Vector3Int> _genChannel = Channel.CreateUnbounded<Vector3Int>();
+    private readonly CancellationTokenSource _cts = new();
     private volatile bool _meshesUpdated;
     private readonly ConcurrentQueue<(Vector3Int Coord, ChunkMeshData Mesh)> _updatedMeshes = new();
 
@@ -59,10 +58,11 @@ public class VoxelWorld : IDisposable
         _meshThreads = new Thread[meshThreadCount];
         for (int i = 0; i < meshThreadCount; i++)
         {
-            _meshThreads[i] = new Thread(MeshWorkerLoop)
+            int idx = i;
+            _meshThreads[i] = new Thread(() => MeshWorkerLoop().GetAwaiter().GetResult())
             {
                 IsBackground = true,
-                Name = $"ChunkMeshWorker{i}"
+                Name = $"ChunkMeshWorker{idx}"
             };
             _meshThreads[i].Start();
         }
@@ -71,95 +71,99 @@ public class VoxelWorld : IDisposable
         _genThreads = new Thread[genThreadCount];
         for (int i = 0; i < genThreadCount; i++)
         {
-            _genThreads[i] = new Thread(GenWorkerLoop)
+            int idx = i;
+            _genThreads[i] = new Thread(() => GenWorkerLoop().GetAwaiter().GetResult())
             {
                 IsBackground = true,
-                Name = $"ChunkGenWorker{i}"
+                Name = $"ChunkGenWorker{idx}"
             };
             _genThreads[i].Start();
         }
     }
 
-    private void MeshWorkerLoop()
+    private async Task MeshWorkerLoop()
     {
-        while (_running)
+        var reader = _meshChannel.Reader;
+        try
         {
-            _meshSignal.Wait();
-            if (!_running) break;
-
-            bool didWork = false;
-            while (_chunksToMesh.TryDequeue(out var chunk))
+            while (await reader.WaitToReadAsync(_cts.Token))
             {
-                lock (_meshQueueSet)
+                bool didWork = false;
+                while (reader.TryRead(out var chunk))
                 {
-                    _meshQueueSet.Remove(chunk.ChunkCoord);
-                }
-
-                if (!chunk.IsDirty) continue;
-                chunk.IsDirty = false;
-
-                if (chunk.IsEmpty)
-                {
-                    lock (_meshLock)
+                    lock (_meshQueueSet)
                     {
-                        _chunkMeshes.Remove(chunk.ChunkCoord);
+                        _meshQueueSet.Remove(chunk.ChunkCoord);
                     }
-                    _updatedMeshes.Enqueue((chunk.ChunkCoord, default));
-                }
-                else
-                {
-                    var mesh = GenerateChunkMesh(chunk);
-                    lock (_meshLock)
+
+                    if (!chunk.IsDirty) continue;
+                    chunk.IsDirty = false;
+
+                    if (chunk.IsEmpty)
                     {
-                        _chunkMeshes[chunk.ChunkCoord] = mesh;
+                        lock (_meshLock)
+                        {
+                            _chunkMeshes.Remove(chunk.ChunkCoord);
+                        }
+                        _updatedMeshes.Enqueue((chunk.ChunkCoord, default));
                     }
-                    _updatedMeshes.Enqueue((chunk.ChunkCoord, mesh));
+                    else
+                    {
+                        var mesh = GenerateChunkMesh(chunk);
+                        lock (_meshLock)
+                        {
+                            _chunkMeshes[chunk.ChunkCoord] = mesh;
+                        }
+                        _updatedMeshes.Enqueue((chunk.ChunkCoord, mesh));
+                    }
+                    didWork = true;
                 }
-                didWork = true;
-            }
 
-            if (didWork)
-            {
-                _meshesUpdated = true;
+                if (didWork)
+                {
+                    _meshesUpdated = true;
+                }
             }
-
-            if (!didWork)
-            {
-                _meshSignal.Reset();
-            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
-    private void GenWorkerLoop()
+    private async Task GenWorkerLoop()
     {
-        while (_running)
+        var reader = _genChannel.Reader;
+        try
         {
-            _genSignal.Wait();
-            if (!_running) break;
-
-            bool didWork = false;
-            while (_chunksToGenerate.TryDequeue(out var coord))
+            while (await reader.WaitToReadAsync(_cts.Token))
             {
-                lock (_genQueueSet)
+                bool didWork = false;
+                while (reader.TryRead(out var coord))
                 {
-                    _genQueueSet.Remove(coord);
+                    lock (_genQueueSet)
+                    {
+                        _genQueueSet.Remove(coord);
+                    }
+
+                    if (!_chunks.ContainsKey(coord))
+                    {
+                        var chunk = _generator.GenerateChunk(coord);
+                        _chunks[coord] = chunk;
+                        GrowWorldTrees(chunk, coord);
+                        EnqueueMesh(chunk);
+                        RemeshNeighbors(coord);
+                        didWork = true;
+                    }
                 }
 
-                if (!_chunks.ContainsKey(coord))
+                if (didWork)
                 {
-                    var chunk = _generator.GenerateChunk(coord);
-                    _chunks[coord] = chunk;
-                    GrowWorldTrees(chunk, coord);
-                    EnqueueMesh(chunk);
-                    RemeshNeighbors(coord);
-                    didWork = true;
+                    _meshesUpdated = true;
                 }
             }
-
-            if (!didWork)
-            {
-                _genSignal.Reset();
-            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
@@ -355,12 +359,13 @@ public class VoxelWorld : IDisposable
 
     private void EnqueueMesh(Chunk chunk)
     {
+        bool added;
         lock (_meshQueueSet)
         {
-            if (_meshQueueSet.Add(chunk.ChunkCoord))
-                _chunksToMesh.Enqueue(chunk);
+            added = _meshQueueSet.Add(chunk.ChunkCoord);
         }
-        _meshSignal.Set();
+        if (added)
+            _meshChannel.Writer.TryWrite(chunk);
     }
 
     public void UpdateChunksAroundPlayer(Vector3 playerPos)
@@ -385,12 +390,13 @@ public class VoxelWorld : IDisposable
 
     private void EnqueueGeneration(Vector3Int coord)
     {
+        bool added;
         lock (_genQueueSet)
         {
-            if (_genQueueSet.Add(coord))
-                _chunksToGenerate.Enqueue(coord);
+            added = _genQueueSet.Add(coord);
         }
-        _genSignal.Set();
+        if (added)
+            _genChannel.Writer.TryWrite(coord);
     }
 
     private static readonly Vector3Int[] NeighborOffsets =
@@ -481,15 +487,14 @@ public class VoxelWorld : IDisposable
 
     public void Dispose()
     {
-        _running = false;
-        _meshSignal.Set();
-        _genSignal.Set();
+        _cts.Cancel();
+        _meshChannel.Writer.Complete();
+        _genChannel.Writer.Complete();
         for (int i = 0; i < _meshThreads.Length; i++)
             _meshThreads[i].Join(TimeSpan.FromSeconds(2));
         for (int i = 0; i < _genThreads.Length; i++)
             _genThreads[i].Join(TimeSpan.FromSeconds(2));
-        _meshSignal.Dispose();
-        _genSignal.Dispose();
+        _cts.Dispose();
     }
 
     private void ScanChunkForSaplings(Chunk chunk, Vector3Int coord)

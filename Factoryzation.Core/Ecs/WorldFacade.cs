@@ -98,12 +98,12 @@ public sealed class WorldFacade : IDisposable
         return CollisionSystem.GetBoundingBox(pos.Value, width, height);
     }
 
-    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio)
+    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio, Vector2 wind, float moveSpeedScale)
     {
         PlayerInputSystem.Update(ArchWorld, dt);
         JumpSystem.Update(ArchWorld, dt);
         GravitySystem.Update(ArchWorld, dt);
-        MovementSystem.Update(ArchWorld, dt, voxelWorld);
+        MovementSystem.Update(ArchWorld, dt, voxelWorld, wind, moveSpeedScale);
         CollisionSystem.Update(ArchWorld, dt, voxelWorld);
         CameraSyncSystem.Update(ArchWorld, dt, aspectRatio);
     }

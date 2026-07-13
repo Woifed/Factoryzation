@@ -1,4 +1,4 @@
-using System.Numerics;
+using System.Collections.Generic;
 using Silk.NET.OpenGL;
 
 namespace Factoryzation.Core.Engine;
@@ -10,79 +10,11 @@ public sealed class TextRenderer
     private readonly uint _vao;
     private readonly uint _vbo;
 
-    private static readonly bool[][] DigitBitmaps =
-    [
-        [true,true,true, true,false,true, true,false,true, true,false,true, true,true,true],
-        [false,true,false, false,true,false, false,true,false, false,true,false, false,true,false],
-        [true,true,true, false,false,true, true,true,true, true,false,false, true,true,true],
-        [true,true,true, false,false,true, true,true,true, false,false,true, true,true,true],
-        [true,false,true, true,false,true, true,true,true, false,false,true, false,false,true],
-        [true,true,true, true,false,false, true,true,true, false,false,true, true,true,true],
-        [true,true,true, true,false,false, true,true,true, true,false,true, true,true,true],
-        [true,true,true, false,false,true, false,false,true, false,false,true, false,false,true],
-        [true,true,true, true,false,true, true,true,true, true,false,true, true,true,true],
-        [true,true,true, true,false,true, true,true,true, false,false,true, true,true,true],
-    ];
-
-    private static readonly bool[]?[] UpperBitmaps = new bool[]?[26];
-    private static readonly bool[]?[] LowerBitmaps = new bool[]?[26];
-
-    static TextRenderer()
-    {
-        UpperBitmaps['A' - 'A'] = [false,true,false, true,false,true, true,true,true, true,false,true, true,false,true];
-        UpperBitmaps['B' - 'A'] = [true,true,false, true,false,true, true,true,false, true,false,true, true,true,false];
-        UpperBitmaps['C' - 'A'] = [false,true,true, true,false,false, true,false,false, true,false,false, false,true,true];
-        UpperBitmaps['D' - 'A'] = [true,true,false, true,false,true, true,false,true, true,false,true, true,true,false];
-        UpperBitmaps['E' - 'A'] = [true,true,true, true,false,false, true,true,false, true,false,false, true,true,true];
-        UpperBitmaps['F' - 'A'] = [true,true,true, true,false,false, true,true,false, true,false,false, true,false,false];
-        UpperBitmaps['G' - 'A'] = [false,true,true, true,false,false, true,false,true, true,false,true, false,true,true];
-        UpperBitmaps['H' - 'A'] = [true,false,true, true,false,true, true,true,true, true,false,true, true,false,true];
-        UpperBitmaps['I' - 'A'] = [true,true,true, false,true,false, false,true,false, false,true,false, true,true,true];
-        UpperBitmaps['J' - 'A'] = [false,false,true, false,false,true, false,false,true, true,false,true, false,true,false];
-        UpperBitmaps['K' - 'A'] = [true,false,true, true,false,true, true,true,false, true,false,true, true,false,true];
-        UpperBitmaps['L' - 'A'] = [true,false,false, true,false,false, true,false,false, true,false,false, true,true,true];
-        UpperBitmaps['M' - 'A'] = [true,false,true, true,true,true, true,true,true, true,false,true, true,false,true];
-        UpperBitmaps['N' - 'A'] = [true,false,true, true,true,true, true,true,true, true,false,true, true,false,true];
-        UpperBitmaps['O' - 'A'] = [false,true,false, true,false,true, true,false,true, true,false,true, false,true,false];
-        UpperBitmaps['P' - 'A'] = [true,true,false, true,false,true, true,true,false, true,false,false, true,false,false];
-        UpperBitmaps['Q' - 'A'] = [false,true,false, true,false,true, true,false,true, true,true,true, false,true,true];
-        UpperBitmaps['R' - 'A'] = [true,true,false, true,false,true, true,true,false, true,false,true, true,false,true];
-        UpperBitmaps['S' - 'A'] = [false,true,true, true,false,false, false,true,false, false,false,true, true,true,false];
-        UpperBitmaps['T' - 'A'] = [true,true,true, false,true,false, false,true,false, false,true,false, false,true,false];
-        UpperBitmaps['U' - 'A'] = [true,false,true, true,false,true, true,false,true, true,false,true, false,true,false];
-        UpperBitmaps['V' - 'A'] = [true,false,true, true,false,true, true,false,true, false,true,false, false,true,false];
-        UpperBitmaps['W' - 'A'] = [true,false,true, true,false,true, true,true,true, true,true,true, true,false,true];
-        UpperBitmaps['X' - 'A'] = [true,false,true, true,false,true, false,true,false, true,false,true, true,false,true];
-        UpperBitmaps['Y' - 'A'] = [true,false,true, true,false,true, false,true,false, false,true,false, false,true,false];
-        UpperBitmaps['Z' - 'A'] = [true,true,true, false,false,true, false,true,false, true,false,false, true,true,true];
-
-        LowerBitmaps['a' - 'a'] = [false,false,false, false,true,true, true,false,true, true,false,true, false,true,true];
-        LowerBitmaps['b' - 'a'] = [true,false,false, true,true,false, true,false,true, true,false,true, true,true,false];
-        LowerBitmaps['c' - 'a'] = [false,true,true, true,false,false, true,false,false, true,false,false, false,true,true];
-        LowerBitmaps['d' - 'a'] = [false,false,true, false,true,true, true,false,true, true,false,true, false,true,true];
-        LowerBitmaps['e' - 'a'] = [false,true,false, true,false,true, true,true,true, true,false,false, false,true,true];
-        LowerBitmaps['f' - 'a'] = [false,true,true, true,false,false, true,true,false, true,false,false, true,false,false];
-        LowerBitmaps['g' - 'a'] = [false,true,true, true,false,true, false,true,true, false,false,true, true,true,false];
-        LowerBitmaps['h' - 'a'] = [true,false,false, true,true,false, true,false,true, true,false,true, true,false,true];
-        LowerBitmaps['i' - 'a'] = [false,true,false, false,false,false, false,true,false, false,true,false, false,true,false];
-        LowerBitmaps['j' - 'a'] = [false,true,false, false,false,false, false,true,false, false,true,false, true,false,false];
-        LowerBitmaps['k' - 'a'] = [true,false,false, true,false,true, true,true,false, true,false,true, true,false,true];
-        LowerBitmaps['l' - 'a'] = [true,true,false, false,true,false, false,true,false, false,true,false, false,true,false];
-        LowerBitmaps['m' - 'a'] = [false,false,false, true,true,false, true,false,true, true,false,true, true,false,true];
-        LowerBitmaps['n' - 'a'] = [false,false,false, true,true,false, true,false,true, true,false,true, true,false,true];
-        LowerBitmaps['o' - 'a'] = [false,false,false, false,true,false, true,false,true, true,false,true, false,true,false];
-        LowerBitmaps['p' - 'a'] = [false,false,false, true,true,false, true,false,true, true,true,false, true,false,false];
-        LowerBitmaps['q' - 'a'] = [false,true,false, true,false,true, false,true,true, false,false,true, false,false,true];
-        LowerBitmaps['r' - 'a'] = [false,false,false, true,true,false, true,false,false, true,false,false, true,false,false];
-        LowerBitmaps['s' - 'a'] = [false,true,true, true,false,false, false,true,false, false,false,true, true,true,false];
-        LowerBitmaps['t' - 'a'] = [true,false,false, true,true,false, true,false,false, true,false,false, false,true,true];
-        LowerBitmaps['u' - 'a'] = [false,false,false, true,false,true, true,false,true, true,false,true, false,true,true];
-        LowerBitmaps['v' - 'a'] = [false,false,false, true,false,true, true,false,true, false,true,false, false,true,false];
-        LowerBitmaps['w' - 'a'] = [false,false,false, true,false,true, true,false,true, true,true,true, true,false,true];
-        LowerBitmaps['x' - 'a'] = [false,false,false, true,false,true, false,true,false, true,false,true, false,false,false];
-        LowerBitmaps['y' - 'a'] = [false,false,false, true,false,true, false,true,true, false,false,true, true,true,false];
-        LowerBitmaps['z' - 'a'] = [false,false,false, true,true,false, false,true,false, true,false,false, true,true,false];
-    }
+    private readonly uint _textProgram;
+    private readonly uint _textVao;
+    private readonly uint _textVbo;
+    private readonly int _uFontLoc;
+    private readonly Font _font;
 
     public TextRenderer(GL gl, uint program, uint vao, uint vbo)
     {
@@ -90,6 +22,14 @@ public sealed class TextRenderer
         _program = program;
         _vao = vao;
         _vbo = vbo;
+
+        _font = Font.Current ?? new Font(gl, "Fonts/consola.ttf");
+
+        _textProgram = ShaderHelper.CompileProgram(gl, "Shaders/text.vert", "Shaders/text.frag");
+        _uFontLoc = gl.GetUniformLocation(_textProgram, "uFont");
+
+        _textVao = gl.GenVertexArray();
+        _textVbo = gl.GenBuffer();
     }
 
     public unsafe void DrawQuad(float x, float y, float w, float h, float r, float g, float b, float a)
@@ -116,83 +56,78 @@ public sealed class TextRenderer
         DrawQuad(x, y, size, size, r, g, b, 1f);
     }
 
-    public void DrawText(string text, float ox, float oy, float scale, float r, float g, float b)
+    public float LineHeight(float scale) => _font.LineHeightUnits(scale);
+
+    public unsafe void DrawText(string text, float ox, float oy, float scale, float r, float g, float b, float a = 1f)
     {
-        float x = ox;
+        if (string.IsNullOrEmpty(text)) return;
+
+        float rs = _font.RenderScale(scale);
+        float baseline = oy - _font.AscentUnits(scale);
+        float penX = ox;
+
+        var verts = new List<float>(text.Length * 48);
         for (int i = 0; i < text.Length; i++)
         {
             char ch = text[i];
-            if (ch >= '0' && ch <= '9')
+            if (_font.TryGetGlyph(ch, out var glyph))
             {
-                DrawDigit(ch - '0', x, oy, scale, r, g, b);
-                x += scale * 4;
-            }
-            else if (ch >= 'A' && ch <= 'Z')
-            {
-                DrawUpperChar(ch, x, oy, scale, r, g, b);
-                x += scale * 4;
-            }
-            else if (ch >= 'a' && ch <= 'z')
-            {
-                DrawLowerChar(ch, x, oy, scale, r, g, b);
-                x += scale * 4;
-            }
-            else if (ch == ' ')
-            {
-                x += scale * 2;
-            }
-            else if (ch == '.')
-            {
-                DrawPixel(x, oy, scale, r, g, b);
-                x += scale * 4;
-            }
-            else if (ch == ':')
-            {
-                DrawPixel(x, oy - scale, scale, r, g, b);
-                DrawPixel(x, oy - 3 * scale, scale, r, g, b);
-                x += scale * 4;
-            }
-            else if (ch == '-')
-            {
-                DrawPixel(x, oy - 2 * scale, scale, r, g, b);
-                DrawPixel(x + scale, oy - 2 * scale, scale, r, g, b);
-                x += scale * 4;
+                if (glyph.Width > 0 && glyph.Height > 0)
+                {
+                    float xl = penX + glyph.XOff * rs;
+                    float yt = baseline - glyph.YOff * rs;
+                    float xr = xl + glyph.Width * rs;
+                    float yb = yt - glyph.Height * rs;
+
+                    AddVertex(verts, xl, yb, glyph.U0, glyph.V1, r, g, b, a);
+                    AddVertex(verts, xr, yb, glyph.U1, glyph.V1, r, g, b, a);
+                    AddVertex(verts, xr, yt, glyph.U1, glyph.V0, r, g, b, a);
+                    AddVertex(verts, xl, yb, glyph.U0, glyph.V1, r, g, b, a);
+                    AddVertex(verts, xr, yt, glyph.U1, glyph.V0, r, g, b, a);
+                    AddVertex(verts, xl, yt, glyph.U0, glyph.V0, r, g, b, a);
+                }
+                penX += glyph.Advance * rs;
             }
             else
             {
-                x += scale * 2;
+                penX += _font.FallbackAdvance * rs;
             }
         }
+
+        if (verts.Count == 0) return;
+
+        _gl.UseProgram(_textProgram);
+        _gl.BindVertexArray(_textVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _textVbo);
+
+        float[] arr = verts.ToArray();
+        fixed (float* p = arr)
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(arr.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
+
+        _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 32, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, 32, (void*)8);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 4, VertexAttribPointerType.Float, false, 32, (void*)16);
+        _gl.EnableVertexAttribArray(2);
+
+        _gl.ActiveTexture(TextureUnit.Texture0);
+        _gl.BindTexture(TextureTarget.Texture2D, _font.Texture);
+        _gl.Uniform1(_uFontLoc, 0);
+
+        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(arr.Length / 8));
+
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+
+        _gl.UseProgram(_program);
+        _gl.BindVertexArray(_vao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
     }
 
-    public void DrawDigit(int d, float ox, float oy, float px, float r, float g, float b)
+    private static void AddVertex(List<float> v, float x, float y, float u, float w, float r, float g, float b, float a)
     {
-        bool[] m = DigitBitmaps[d];
-        for (int py = 0; py < 5; py++)
-            for (int pxx = 0; pxx < 3; pxx++)
-                if (m[py * 3 + pxx])
-                    DrawPixel(ox + pxx * px, oy - py * px, px, r, g, b);
-    }
-
-    public void DrawUpperChar(char ch, float ox, float oy, float px, float r, float g, float b)
-    {
-        if (ch < 'A' || ch > 'Z') return;
-        bool[]? m = UpperBitmaps[ch - 'A'];
-        if (m != null)
-            for (int py = 0; py < 5; py++)
-                for (int pxx = 0; pxx < 3; pxx++)
-                    if (m[py * 3 + pxx])
-                        DrawPixel(ox + pxx * px, oy - py * px, px, r, g, b);
-    }
-
-    public void DrawLowerChar(char ch, float ox, float oy, float px, float r, float g, float b)
-    {
-        if (ch < 'a' || ch > 'z') return;
-        bool[]? m = LowerBitmaps[ch - 'a'];
-        if (m != null)
-            for (int py = 0; py < 5; py++)
-                for (int pxx = 0; pxx < 3; pxx++)
-                    if (m[py * 3 + pxx])
-                        DrawPixel(ox + pxx * px, oy - py * px, px, r, g, b);
+        v.Add(x); v.Add(y);
+        v.Add(u); v.Add(w);
+        v.Add(r); v.Add(g); v.Add(b); v.Add(a);
     }
 }

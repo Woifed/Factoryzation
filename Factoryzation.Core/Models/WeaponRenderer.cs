@@ -5,6 +5,7 @@ using System.Numerics;
 using Silk.NET.OpenGL;
 using Factoryzation.Core.Items;
 using Factoryzation.Core.Engine;
+using Factoryzation.Core.Ecs;
 using StbImageSharp;
 
 namespace Factoryzation.Core.Models;
@@ -30,11 +31,34 @@ public sealed class WeaponRenderer : IDisposable
     private readonly Dictionary<ItemId, ModelOffset> _offsets = new();
 
     private ItemId _currentItemId;
+    private ItemId _targetItemId;
     private bool _isShooting;
     private float _shootTimer;
     private bool _isReloading;
     private float _reloadTimer;
-    private bool _idleEnabled = false;
+    private bool _isTaking;
+    private float _takeTimer;
+    private bool _isHiding;
+    private float _hideTimer;
+    private bool _idleEnabled = true;
+
+    private bool _isInspecting;
+    private float _inspectTimer;
+    private bool _isAiming;
+
+    private float _camYaw;
+    private float _camPitch;
+    private float _prevYaw;
+    private float _prevPitch;
+    private bool _hasPrevCam;
+    private Vector3 _swayPos;
+    private Vector3 _swayRot;
+
+    private const float SwayPosGain = 0.00008f;
+    private const float SwayRotGain = 0.010f;
+    private const float SwayMaxPos = 0.05f;
+    private const float SwayMaxRot = 6f;
+    private const float SwaySmoothing = 10f;
 
     private const float ShootAnimDuration = 0.1f;
     private const float ReloadAnimDuration = 2.5f;
@@ -55,7 +79,7 @@ public sealed class WeaponRenderer : IDisposable
         _textureLoc = _gl.GetUniformLocation(_shaderProgram, "uTexture");
     }
 
-    public void LoadWeapon(ItemId itemId, string modelPath, int rootGroupIndex = 0)
+    public void LoadWeapon(ItemId itemId, string modelPath, int rootGroupIndex = -1)
     {
         if (_models.ContainsKey(itemId)) return;
 
@@ -84,6 +108,43 @@ public sealed class WeaponRenderer : IDisposable
         _offsets[itemId] = offset;
     }
 
+    public void SetCameraRotation(float yaw, float pitch)
+    {
+        _camYaw = yaw;
+        _camPitch = pitch;
+    }
+
+    private void UpdateSway(float dt)
+    {
+        if (dt <= 0f) return;
+
+        if (!_hasPrevCam)
+        {
+            _prevYaw = _camYaw;
+            _prevPitch = _camPitch;
+            _hasPrevCam = true;
+        }
+
+        float velYaw = (_camYaw - _prevYaw) / dt;
+        float velPitch = (_camPitch - _prevPitch) / dt;
+        _prevYaw = _camYaw;
+        _prevPitch = _camPitch;
+
+        Vector3 targetPos = new Vector3(
+            System.Math.Clamp(-velYaw * SwayPosGain, -SwayMaxPos, SwayMaxPos),
+            System.Math.Clamp(velPitch * SwayPosGain, -SwayMaxPos, SwayMaxPos),
+            0f);
+
+        Vector3 targetRot = new Vector3(
+            System.Math.Clamp(velPitch * SwayRotGain, -SwayMaxRot, SwayMaxRot),
+            System.Math.Clamp(-velYaw * SwayRotGain, -SwayMaxRot, SwayMaxRot),
+            System.Math.Clamp(-velYaw * SwayRotGain * 0.5f, -SwayMaxRot, SwayMaxRot));
+
+        float t = 1f - MathF.Exp(-dt * SwaySmoothing);
+        _swayPos = Vector3.Lerp(_swayPos, targetPos, t);
+        _swayRot = Vector3.Lerp(_swayRot, targetRot, t);
+    }
+
     public ModelOffset GetWeaponOffset(ItemId itemId)
     {
         return _offsets.TryGetValue(itemId, out var offset) ? offset : ModelOffset.Identity;
@@ -91,21 +152,79 @@ public sealed class WeaponRenderer : IDisposable
 
     public void SetCurrentWeapon(ItemId itemId)
     {
-        if (_currentItemId == itemId) return;
+        if (_targetItemId == itemId) return;
+        _targetItemId = itemId;
+
+        if (_isHiding) return;
+
+        if (_currentItemId != ItemId.None && _currentItemId != itemId)
+        {
+            BeginHide();
+        }
+        else
+        {
+            EquipWeapon(itemId);
+        }
+    }
+
+    private void BeginHide()
+    {
+        if (_animPlayers.TryGetValue(_currentItemId, out var player)
+            && _models.TryGetValue(_currentItemId, out var model))
+        {
+            string? hide = FindAnimation(model, "hide");
+            if (hide != null)
+            {
+                player.Play(hide);
+                _isHiding = true;
+                _isTaking = false;
+                _hideTimer = player.GetAnimationLength(hide);
+                if (_hideTimer <= 0f) _hideTimer = 0.01f;
+                return;
+            }
+        }
+
+        CompleteHide();
+    }
+
+    private void CompleteHide()
+    {
+        _isHiding = false;
 
         if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var oldPlayer))
             oldPlayer.Stop();
 
-        _currentItemId = itemId;
+        if (_targetItemId != ItemId.None)
+            EquipWeapon(_targetItemId);
+        else
+            _currentItemId = ItemId.None;
+    }
 
-        if (itemId != ItemId.None && _animPlayers.TryGetValue(itemId, out var player))
+    private void EquipWeapon(ItemId itemId)
+    {
+        _currentItemId = itemId;
+        _isHiding = false;
+        _isTaking = false;
+        _isInspecting = false;
+        _isAiming = false;
+
+        if (itemId == ItemId.None) return;
+        if (!_animPlayers.TryGetValue(itemId, out var player)) return;
+        if (!_models.TryGetValue(itemId, out var model) || model.Animations.Count == 0) return;
+
+        string? take = FindAnimation(model, "take");
+        if (take != null)
         {
-            if (_idleEnabled && _models.TryGetValue(itemId, out var model) && model.Animations.Count > 0)
-            {
-                string? idle = FindIdleAnimation(model);
-                if (idle != null)
-                    player.Play(idle);
-            }
+            player.Play(take);
+            _isTaking = true;
+            _takeTimer = player.GetAnimationLength(take);
+            if (_takeTimer <= 0f) _takeTimer = 0.01f;
+        }
+        else if (_idleEnabled)
+        {
+            string? idle = FindIdleAnimation(model);
+            if (idle != null)
+                player.Play(idle);
         }
     }
 
@@ -117,7 +236,10 @@ public sealed class WeaponRenderer : IDisposable
         if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var player)
             && _models.TryGetValue(_currentItemId, out var model))
         {
-            string? shoot = FindAnimation(model, "shoot");
+            bool aiming = CameraSyncSystem.AimActive;
+            string? shoot = aiming ? FindAnimation(model, "aim_shoot") : FindAnimation(model, "shoot");
+            if (shoot == null && aiming)
+                shoot = FindAnimation(model, "shoot");
             if (shoot != null)
                 player.Play(shoot);
         }
@@ -161,8 +283,67 @@ public sealed class WeaponRenderer : IDisposable
         }
     }
 
+    public bool IsAiming => _isAiming;
+
+    public void TriggerAim(bool aiming)
+    {
+        bool aim = CameraSyncSystem.AimActive;
+        if (_isAiming == aim) return;
+        _isAiming = aim;
+
+        if (_currentItemId == ItemId.None) return;
+        if (!_animPlayers.TryGetValue(_currentItemId, out var player)) return;
+        if (!_models.TryGetValue(_currentItemId, out var model)) return;
+
+        if (aim)
+        {
+            string? a = FindAnimation(model, "aim");
+            if (a != null)
+                player.Play(a);
+        }
+        else if (!_isShooting && !_isReloading && !_isInspecting && !_isTaking && !_isHiding)
+        {
+            PlayRest(model, player);
+        }
+    }
+
+    public void TriggerInspect()
+    {
+        if (_isInspecting || _isReloading || _isTaking || _isHiding) return;
+
+        if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var player)
+            && _models.TryGetValue(_currentItemId, out var model))
+        {
+            string? inspect = FindAnimation(model, "inspect");
+            if (inspect == null) return;
+
+            player.Play(inspect);
+            _isInspecting = true;
+            _inspectTimer = player.GetAnimationLength(inspect);
+            if (_inspectTimer <= 0f) _inspectTimer = 2f;
+        }
+    }
+
     public void Update(float deltaTime)
     {
+        UpdateSway(deltaTime);
+
+        if (_isHiding)
+        {
+            _hideTimer -= deltaTime;
+            if (_hideTimer <= 0)
+                CompleteHide();
+        }
+        else if (_isTaking)
+        {
+            _takeTimer -= deltaTime;
+            if (_takeTimer <= 0)
+            {
+                _isTaking = false;
+                ReturnToIdle();
+            }
+        }
+
         if (_isShooting)
         {
             _shootTimer -= deltaTime;
@@ -179,6 +360,16 @@ public sealed class WeaponRenderer : IDisposable
             if (_reloadTimer <= 0)
             {
                 _isReloading = false;
+                ReturnToIdle();
+            }
+        }
+
+        if (_isInspecting)
+        {
+            _inspectTimer -= deltaTime;
+            if (_inspectTimer <= 0)
+            {
+                _isInspecting = false;
                 ReturnToIdle();
             }
         }
@@ -213,12 +404,27 @@ public sealed class WeaponRenderer : IDisposable
         if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var player)
             && _models.TryGetValue(_currentItemId, out var model))
         {
-            if (model.Animations.Count > 0)
+            PlayRest(model, player);
+        }
+    }
+
+    private void PlayRest(BbModelData model, BbAnimationPlayer player)
+    {
+        if (_isAiming && !_isShooting && !_isReloading && !_isInspecting)
+        {
+            string? aim = FindAnimation(model, "aim");
+            if (aim != null)
             {
-                string? idle = FindIdleAnimation(model);
-                if (idle != null)
-                    player.Play(idle);
+                player.Play(aim);
+                return;
             }
+        }
+
+        if (model.Animations.Count > 0)
+        {
+            string? idle = FindIdleAnimation(model);
+            if (idle != null)
+                player.Play(idle);
         }
     }
 
@@ -228,23 +434,22 @@ public sealed class WeaponRenderer : IDisposable
         if (!_gpuBuffers.TryGetValue(_currentItemId, out var buffers)) return;
         if (!_textures.TryGetValue(_currentItemId, out var tex)) return;
 
-        ModelOffset weaponOffset = GetWeaponOffset(_currentItemId);
+        ModelOffset holdOffset = GetWeaponOffset(_currentItemId);
+        ModelOffset weaponOffset = holdOffset;
+
+        Vector3 sway = _swayPos;
+        Vector3 swayRot = _swayRot;
+        weaponOffset.Position += sway;
+        weaponOffset.Rotation += swayRot;
         Matrix4x4 model = weaponOffset.ToMatrix();
 
-        Matrix4x4 viewNoTranslation = view;
-        viewNoTranslation.M14 = 0;
-        viewNoTranslation.M24 = 0;
-        viewNoTranslation.M34 = 0;
-        viewNoTranslation.M41 = 0;
-        viewNoTranslation.M42 = 0;
-        viewNoTranslation.M43 = 0;
-        viewNoTranslation.M44 = 1;
+        Matrix4x4 weaponView = Matrix4x4.Identity;
 
         _gl.Disable(EnableCap.CullFace);
         _gl.Enable(EnableCap.DepthTest);
 
         _gl.UseProgram(_shaderProgram);
-        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&viewNoTranslation);
+        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&weaponView);
         _gl.UniformMatrix4(_projLoc, 1, false, (float*)&projection);
         _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
 
@@ -351,12 +556,23 @@ public sealed class WeaponRenderer : IDisposable
 
     private static string? FindAnimation(BbModelData model, string keyword)
     {
+        string? containsMatch = null;
         foreach (var name in model.Animations.Keys)
         {
-            if (name.Contains(keyword))
+            string norm = NormalizeAnimationName(name);
+            if (norm == keyword)
                 return name;
+            if (containsMatch == null && norm.Contains(keyword))
+                containsMatch = name;
         }
-        return null;
+        return containsMatch;
+    }
+
+    private static string NormalizeAnimationName(string name)
+    {
+        int idx = name.LastIndexOf('.');
+        string trimmed = (idx >= 0 ? name[(idx + 1)..] : name).Trim();
+        return trimmed;
     }
 
     private string LoadShaderSource(string path)

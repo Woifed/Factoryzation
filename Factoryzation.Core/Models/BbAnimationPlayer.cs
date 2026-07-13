@@ -16,7 +16,7 @@ public sealed class BbAnimationPlayer : IAnimationPlayer
     private float _currentTime;
     private int _frameCount;
 
-    public bool Debug { get; set; } = true;
+    public bool Debug { get; set; } = false;
     public string CurrentAnimation => _currentAnimName;
     public float Time => _currentTime;
     public bool IsPlaying => _currentAnim != null;
@@ -128,6 +128,11 @@ public sealed class BbAnimationPlayer : IAnimationPlayer
                 Console.WriteLine();
             }
         }
+    }
+
+    public float GetAnimationLength(string animationName)
+    {
+        return _animations.TryGetValue(animationName, out var anim) ? anim.Length : 0f;
     }
 
     public void Play(string animationName)
@@ -265,13 +270,12 @@ public sealed class BbAnimationPlayer : IAnimationPlayer
             Vector3 positionOffset = delta.PositionDelta.HasValue
                 ? delta.PositionDelta.Value * (1f / 16f)
                 : Vector3.Zero;
-            Vector3 animatedOriginLocal = boneOriginLocal + positionOffset;
-
             Vector3 animatedRotation = bone.Rotation + (delta.RotationDelta ?? Vector3.Zero);
 
-            var animOriginMat = Matrix4x4.CreateTranslation(animatedOriginLocal);
             var scaleMatrix = Matrix4x4.CreateScale(delta.Scale);
             var rotMatrix = BbMathHelper.CreateFromEulerDegrees(animatedRotation);
+
+            var animOriginMat = Matrix4x4.CreateTranslation(boneOriginLocal + positionOffset);
 
             Matrix4x4 worldTransform = scaleMatrix * rotMatrix * animOriginMat;
 
@@ -287,8 +291,8 @@ public sealed class BbAnimationPlayer : IAnimationPlayer
                 Console.WriteLine($"[BbAnim] Bone '{bone.Name}' uuid={bone.Uuid}");
                 Console.WriteLine($"  restRot={bone.Rotation} restOrigin={bone.Origin}({boneOriginLocal})");
                 Console.WriteLine($"  deltaRot={delta.RotationDelta} deltaPos={delta.PositionDelta} scale={delta.Scale}");
-                Console.WriteLine($"  animRot={animatedRotation} animOriginLocal={animatedOriginLocal}");
-                Console.WriteLine($"  local=S*R*T({animatedOriginLocal})");
+                Console.WriteLine($"  animRot={animatedRotation} animOrigin={(boneOriginLocal + positionOffset)}");
+                Console.WriteLine($"  local=S*R*T({boneOriginLocal + positionOffset})");
                 Console.WriteLine($"  worldTransform M44=[{worldTransform.M41:F4},{worldTransform.M42:F4},{worldTransform.M43:F4},{worldTransform.M44:F4}]");
                 if (bone.ParentUuid != null)
                     Console.WriteLine($"  parent={bone.ParentUuid}");

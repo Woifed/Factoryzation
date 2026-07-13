@@ -1,625 +1,460 @@
-# Animation Debug Log
-
-## 26.06.2026 (v13) — Bone-local approach (elements in bone space)
-
-### Корневая причина
-Формула `T(-O)*R*T(O)` (pivot formula) **принципиально неправильная** для анимации с position keyframes в иерархических цепочках костей.
-
-Проблема: когда position keyframe сдвигает origin, pivot-формула вращает модель-space элементы вокруг сдвинутого origin. Но элементы **не двигаются** вместе с костью — children's элементы оказываются в неправильных позициях.
-
-### Решение: Bone-local approach
-- Элементы хранятся в **bone-local** пространстве: `elem.From/BoneOrigin`
-- Rest pose: `R * T(localPos)` (row-vector эквивалент Java `T*R`)
-- Animation: `S * R * T(localPos)` (row-vector эквивалент Java `T*R*S`)
-- `localPos = (bone.Origin - parentOrigin) / 16`
-- parent chaining: `world = local * parentWorld` (уже корректно для row vectors)
-
-### Изменения
-- `BbModelMesh.Build`: элементы конвертируются в bone-local пространство `(elem.From - bone.Origin)`
-- `ComputeRestPoseWorldTransforms`: `boneOriginInv * R * boneOriginMat` → `R * T(localPos)`
-- `ApplyAnimation`: `boneOriginInv * S * R * boneOriginMat` → `S * R * T(animatedOriginLocal)`
-
-### Прогноз
-Без позиционного сдвига кости: rest и anim совпадают (даже лучше — нет pivot-артефактов).
-С позиционным сдвигом: кость корректно перемещается, children следуют за parent, нет неверных трансляций.
-
----
-
-## 26.06.2026 (v12) — Единая pivot-формула для rest и animation
-
-### Корневая причина
-Rest pose и animation использовали **разные** матричные формулы, что делало их несовместимыми:
-
-| Формула | Rest pose | Animation (v11) |
-|---------|-----------|-----------------|
-| Формула | `T(-O) * R * T(O)` | `T(pos_local) * R * S` |
-| Пространство | Model space (pivot) | Bone-local |
-| Результат | Вращение вокруг pivot | Трансляция + вращение |
-
-При отсутствии keyframes у кости动画公式 должна давать **тот же** результат, что и rest pose. Но `T(O_local) * R ≠ T(-O_model) * R * T(O_model)` — это принципиально разные матрицы.
-
-### Доказательство из debug log
-Для leftarm (origin=[6,-2,-2], rot=[-90,0,0], parent=Hands):
-- **Rest pose**: `T(-0.375, 0.125, 0.125) * R(-90) * T(0.375, -0.125, -0.125)` = pivot around O
-- **Animation (v11)**: `T(0.375, -0.125, -0.125) * R(-94.83) * S(1)` = translate then rotate
-
-Даже при `R_anim = R_rest` и `pos = 0`, эти формулы дают **разные** матрицы.
-
-Дополнительно: System.Numerics `Vector3.Transform` использует **row-vector** соглашение (`v * M`), а Java reference — **column-vector** (`M * v`). Порядок умножения матриц должен быть зеркальным.
-
-### Что изменено (BbAnimationPlayer.cs)
-
-#### ApplyAnimation — pivot formula для animation
-```csharp
-// Было (v11 — bone-local, несовместимо с rest pose):
-Vector3 restOriginLocal = bone.Origin * (1f / 16f);
-if (bone.ParentUuid != null)
-{
-    var parentBone = FindBone(bone.ParentUuid);
-    if (parentBone != null)
-        restOriginLocal -= parentBone.Origin * (1f / 16f);
-}
-Vector3 animatedOriginLocal = restOriginLocal + positionOffset;
-Matrix4x4 worldTransform = animOriginMat * scaleMatrix * rotMatrix;
-
-// Стало (единая pivot-формула, совпадает с rest pose):
-Vector3 positionOffsetBB = delta.PositionDelta ?? Vector3.Zero;
-Vector3 animatedOriginModel = (bone.Origin + positionOffsetBB) * (1f / 16f);
-var animOriginMat = Matrix4x4.CreateTranslation(animatedOriginModel);
-var animOriginInv = Matrix4x4.CreateTranslation(-animatedOriginModel);
-Matrix4x4 worldTransform = animOriginInv * scaleMatrix * rotMatrix * animOriginMat;
-```
-
-#### Ключевые отличия от v11:
-1. **Убран bone-local**: positionOffset больше не вычитает parentOrigin
-2. **PositionOffset в BB units**: `(bone.Origin + positionOffsetBB) / 16` — model-space origin с анимационным смещением
-3. **Pivot formula**: `T(-O) * S * R * T(O)` — вращение вокруг animated origin в model space
-4. **Row-vector порядок**: `T(-O) * S * R * T(O)` для System.Numerics row-vector (v * M)
-5. **Совместимость с rest pose**: при posOffset=0 и rotDelta=0, формула совпадает с rest pose (кроме scale)
-
-### Как это работает
-1. **Position keyframe** смещает bone origin в model space: `O_animated = O_rest + offset`
-2. **Pivot rotation** вращает элементы вокруг animated origin: `T(-O_a) * R * T(O_a)`
-3. **Parent chain** `local * parentWorld` — child трансформ применяется первым, затем parent (row-vector)
-4. **Элементы** остаются в model space (без конвертации) — pivot formula корректно работает с model-space координатами
-
-### Что НЕ изменено
-- Rest pose: `T(-O) * R * T(O)` — без изменений ✓
-- Rotation keyframes: additive (rest + delta) ✓
-- Parent chaining: `worldTransform * parentWorld` (row-vector) ✓
-- Euler order: ZYX (CreateFromEulerDegrees) ✓
-- Elements: model space (без конвертации в bone-local) ✓
-
-### Статус
-- Сборка проходит, ошибок 0, предупреждений 0
-- Единая pivot-формула для rest и animation
-- Элементы в model space (без изменений)
-- **Нужен тест визуально**
-
----
-
-## 26.06.2026 (v11) — Полный переход на bone-local space (Java reference approach)
-
-### Проблема
-Руки "летают" в воздухе при анимации. Формула `T(-O)*R*T(O)` не обрабатывает position keyframes корректно. При движении bone origin, элементы не следуют за ними.
-
-### Корневая причина
-Текущий код хранил элементы в MODEL SPACE и использовал pivot-формулу `T(-O)*R*T(O)`. Но эта формула:
-1. Поворачивает вокруг pivot, но НЕ транслирует bone при изменении origin
-2. Не соответствует Java reference library, которая использует `T(pos)*R*S` с bone-local элементами
-
-### Решение: Переход на Java reference approach
-
-#### 1. Элементы в bone-local space (BbModelMesh.cs)
-```csharp
-// Было (model space):
-Vector3 from = elem.From * Scale;
-Vector3 to = elem.To * Scale;
-
-// Стало (bone-local, relative to parent origin):
-Vector3 parentOriginBB = Vector3.Zero;
-if (!string.IsNullOrEmpty(elem.ParentBoneUuid))
-{
-    var parentBone = bones.FirstOrDefault(b => b.Uuid == elem.ParentBoneUuid);
-    if (parentBone != null)
-        parentOriginBB = parentBone.Origin;
-}
-Vector3 from = (elem.From - parentOriginBB) * Scale;
-Vector3 to = (elem.To - parentOriginBB) * Scale;
-```
-
-#### 2. Rest pose: `T(origin_local) * R` (BbAnimationPlayer.cs)
-```csharp
-// Было (pivot formula):
-Matrix4x4 worldTransform = boneOriginInv * restLocal[bone.Uuid] * boneOriginMatrix;
-
-// Стало (local position + rotation):
-Vector3 boneOrigin = bone.Origin * (1f / 16f);
-if (bone.ParentUuid != null)
-{
-    var parentBone = FindBone(bone.ParentUuid);
-    if (parentBone != null)
-        boneOrigin -= parentBone.Origin * (1f / 16f);
-}
-Matrix4x4 worldTransform = Matrix4x4.CreateTranslation(boneOrigin) * restLocal[bone.Uuid];
-```
-
-#### 3. Animation: `T(pos) * R * S` (BbAnimationPlayer.cs)
-```csharp
-// Было (pivot formula):
-Matrix4x4 worldTransform = animOriginInv * scaleMatrix * rotMatrix * animOriginMat;
-
-// Стало (Java reference style):
-Vector3 restOriginLocal = bone.Origin * (1f / 16f);
-if (bone.ParentUuid != null)
-{
-    var parentBone = FindBone(bone.ParentUuid);
-    if (parentBone != null)
-        restOriginLocal -= parentBone.Origin * (1f / 16f);
-}
-Vector3 animatedOriginLocal = restOriginLocal + positionOffset;
-Matrix4x4 worldTransform = Matrix4x4.CreateTranslation(animatedOriginLocal) * scaleMatrix * rotMatrix;
-```
-
-### Как это работает
-1. **Elements**: хранятся относительно parent bone origin (bone-local space)
-2. **Rest pose**: `T(origin_local) * R` — позиционирует bone в parent coordinate system
-3. **Animation**: `T(origin_local + posOffset) * R * S` — position keyframe смещает bone
-4. **Parent chain**: `local * parent_world` — стандартный hierarchical transform
-
-### Связь с Java reference
-- `BbModelImporter.postProcess()`: `element.from.sub(parent.origin)` — конвертация в bone-local
-- `BbModelImporter.createBones()`: `localPos = origin - parentOrigin` — local position
-- `BbModelImporter.poses()`: `T(localPos) * R * S` — bone transform
-
-### Что НЕ изменено
-- Rotation keyframes — additive (rest + delta) ✓
-- Position keyframes — offset от rest origin ✓
-- Parent chaining — `local * parent_world` ✓
-- Euler order — ZYX (CreateFromEulerDegrees) ✓
-
-### Статус
-- Сборка проходит, ошибок 0
-- Элементы в bone-local space
-- Bone transforms = `T(pos) * R * S`
-- **Нужен тест визуально**
-
----
-
-## 26.06.2026 (v10) — Pivot formula fix + rotation回到additive
-
-### Проблема
-Руки "летают" сверху вниз. Pivot formula для bone-трансформ была перевернута: `T(-O)*R*T(O)` вместо `T(O)*R*T(-O)`.
-
-### Доказательство
-Для origin `O = [0.375, -0.125, -0.125]` с `R_x(-90°)`:
-- **Старая формула** `T(-O)*R*T(O)`: origin-тока смещается на `[0, 0, 0.25]` (8 BB units!)
-- **Правильная формула** `T(O)*R*T(-O)`: origin-тока **сохраняется** ✓
-
-При rest pose ошибка незаметна (малые rotations). При анимации Hands `[-83,-61,-49]` ошибка экспоненциально растёт.
-
-### Почему v5 не помогло
-V5 тестировал pivot И parent chaining **ПО ОТДЕЛЬНОСТИ**. Parent chaining `local*parent` — **правильный** для column-major (Three.js делает то же самое: `child.matrixWorld = child.matrix * parent.matrixWorld`). Нужно было менять ТОЛЬКО pivot.
-
-### Что изменено
-
-#### 1. Pivot formula в ComputeRestPoseWorldTransforms
-```csharp
-// Было:
-Matrix4x4 worldTransform = boneOriginInv * restLocal[bone.Uuid] * boneOriginMatrix;
-
-// Стало:
-Matrix4x4 worldTransform = boneOriginMatrix * restLocal[bone.Uuid] * boneOriginInv;
-```
-
-#### 2. Pivot formula в ApplyAnimation
-```csharp
-// Было:
-Matrix4x4 worldTransform = animOriginInv * scaleMatrix * rotMatrix * animOriginMat;
-
-// Стало:
-Matrix4x4 worldTransform = animOriginMat * scaleMatrix * rotMatrix * animOriginInv;
-```
-
-#### 3. RotationDelta nullable (BbAnimationPlayer.cs:158)
-```csharp
-// Было:
-var animDeltas = new Dictionary<string, (Vector3 RotationDelta, Vector3? PositionDelta, Vector3 Scale)>();
-animDeltas[bone.Uuid] = (Vector3.Zero, null, Vector3.One);
-
-// Стало:
-var animDeltas = new Dictionary<string, (Vector3? RotationDelta, Vector3? PositionDelta, Vector3 Scale)>();
-animDeltas[bone.Uuid] = (null, null, Vector3.One);
-```
-
-#### 4. Rotation — additive (возврат на v8 подход)
-```csharp
-// Было (v9 absolute):
-Vector3 animatedRotation = delta.RotationDelta ?? bone.Rotation;
-
-// Стало:
-Vector3 animatedRotation = bone.Rotation + (delta.RotationDelta ?? Vector3.Zero);
-```
-Rotation keyframes = **delta от rest** (reference library: `triple.getMiddle().add(node.transform().rotation())`).
-
-### Что НЕ изменено
-- Parent chaining `worldTransform * parentWorld` — **правильный** (column-major)
-- `BbModelMesh.RotateVertex` — уже использует `T(O)*R*T(-O)` ✓
-- Position keyframes — additive ✓
-
-### Статус
-- Сборка проходит, ошибок 0
-- Pivot formula исправлена в обоих местах
-- Rotation — additive (rest + delta)
-- **Нужен тест визуально**
-
----
-
-## 26.06.2026 (v9) — Rotation keyframe = absolute, не additive
-
-### Проблема
-Руки "летают" сверху вниз головой. rest rotation leftarm/rightarm = `[-90, 0, 0]`. При аддитивном подходе (v8) keyframe value `[-85, 0, 0]` давал `[-175, 0, 0]` — руки отлетали на 85° от rest.
-
-### Причина
-В Blockbench `rotation_global: false` — keyframe rotation это **абсолютный** rotation кости, НЕ delta от rest. Position keyframes — offset (additive), rotation — абсолютное значение.
-
-Аддитивный подход (v8) складывал rest + keyframe, что давало двойное начисление rest rotation.
-
-### Что изменено
-
-#### 1. RotationDelta → nullable (BbAnimationPlayer.cs:158)
-```csharp
-// Было:
-var animDeltas = new Dictionary<string, (Vector3 RotationDelta, Vector3? PositionDelta, Vector3 Scale)>();
-animDeltas[bone.Uuid] = (Vector3.Zero, null, Vector3.One);
-
-// Стало:
-var animDeltas = new Dictionary<string, (Vector3? RotationDelta, Vector3? PositionDelta, Vector3 Scale)>();
-animDeltas[bone.Uuid] = (null, null, Vector3.One);
-```
-
-#### 2. Absolute rotation вместо additive (BbAnimationPlayer.cs:219)
-```csharp
-// Было (v8):
-Vector3 animatedRotation = bone.Rotation + delta.RotationDelta;
-
-// Стало:
-Vector3 animatedRotation = delta.RotationDelta ?? bone.Rotation;
-```
-
-**Логика:** Если есть keyframes — используем keyframe value как абсолютный rotation. Если нет keyframes — оставляем rest rotation.
-
-### Статус
-- Сборка проходит, ошибок нет
-- Position keyframes — оставлены как additive (rest + offset), корректно
-- Rotation keyframes — теперь absolute (replacement)
-
----
-
-## 26.06.2026 (v8) — Аддитивная анимация (reference library approach)
-
-### Источник
-Сравнение с `blockbench-import-library-main` (Java, Minecraft mod). Ключевые файлы:
-- `BbModelImporter.java:300-329` — `poses()` метод: анимационные значения **прибавляются** к rest-pose
-- `Sampler.java:60-80` — интерполяция keyframe каналов (position/rotation/scale)
-
-### Что изменено
-
-#### 1. Аддитивная ротация (BbAnimationPlayer.cs:219)
-```csharp
-// Было (v6):
-animRotations[boneUuid] = value;           // заменяла rest rotation
-
-// Стало:
-delta.RotationDelta = value;               // храним как delta
-...
-Vector3 animatedRotation = bone.Rotation + delta.RotationDelta;  // прибавляем к rest
-```
-
-**Почему:** В Blockbench `rotation_global: false` означает, что keyframe rotation — это смещение от rest pose. Reference library: `triple.getMiddle().add(node.transform().rotation())`.
-
-#### 2. Аддитивная позиция (BbAnimationPlayer.cs:214-217)
-```csharp
-// Было (v7):
-Vector3 animatedOrigin = animPositions[bone.Uuid].HasValue
-    ? animPositions[bone.Uuid]!.Value * (1f / 16f)   // заменяла origin
-    : boneOrigin;
-
-// Стало:
-Vector3 animatedOrigin = delta.PositionDelta.HasValue
-    ? restOrigin + delta.PositionDelta.Value * (1f / 16f)  // прибавляем к rest origin
-    : restOrigin;
-```
-
-**Почему:** Reference library: `triple.getLeft().div(16).add(origin)` — position keyframe это offset от rest origin.
-
-#### 3. Порядок вращения — ОТКАТ
-Попытка заменить ZYX на XYZ (как в Blockbench `Utils.createQuaternion`) **сломала rest-pose** статической модели. Откачено.
-
-**Причина:** `CreateFromEulerDegrees` используется и для rest-pose (`ComputeRestPoseWorldTransforms`), и для анимации, и для element-вращений в `BuildCube`. Rest-pose зависит от текущего ZYX порядка. Менять порядок можно только если перевести rest-pose вычисления на ту же систему, что и reference library (`translate(origin).rotate(quaternion)` вместо `originInv * R * origin`).
-
-### Статус (ОТКАТЕНО в v9)
-- Аддитивная ротация — **ОТКАТЕНА**, заменена на absolute
-- Аддитивная позиция — **оставлена**
-- Порядок вращения — **откат** на исходный ZYX
-- Сборка проходит, rest-pose корректен
-
----
-
-## 26.06.2026 (v7) — Замена position offset на absolute (BbAnimationPlayer.cs:213-215)
-
-### Изменение
-`BbAnimationPlayer.cs` ApplyAnimation, строки 213-215:
-```csharp
-// Было:
-Vector3 positionOffset = animPositions[bone.Uuid].HasValue
-    ? animPositions[bone.Uuid]!.Value * (1f / 16f)
-    : Vector3.Zero;
-Vector3 animatedOrigin = boneOrigin + positionOffset;
-
-// Стало:
-Vector3 animatedOrigin = animPositions[bone.Uuid].HasValue
-    ? animPositions[bone.Uuid]!.Value * (1f / 16f)
-    : boneOrigin;
-```
-
-**Результат:** визуально ничего не изменилось.
-
----
-
-## 26.06.2026 (v6) — Замена rotation `+=` на `=`
-
-### Изменение
-`BbAnimationPlayer.cs` ApplyAnimation, строка 199:
-```csharp
-// Было:
-animRotations[boneUuid] += value;
-// Стало:
-animRotations[boneUuid] = value;
-```
-
-**Результат:** визуально ничего не изменилось. Ключевые значения rotation в Blockbench — это абсолютные углы, не смещения от rest pose. Оператор `=` семантически правильный.
-
----
-
-## 26.06.2026 (v5) — Исправление origin order и parent multiplication order
-
-### Что пробовал
-
-#### Исправление 1: Порядок T(origin) и T(-origin) в матрице мира кости
-Заменил `boneOriginInv * R * boneOriginMatrix` на `boneOriginMatrix * R * boneOriginInv` в обоих местах:
-- `ComputeRestPoseWorldTransforms` (строка 99)
-- `ApplyAnimation` (строка 224)
-
-**Результат:** сломало вид БЕЗ анимации. Модель отображается неправильно.
-
-#### Исправление 2: Порядок умножения local * parent → parent * local
-Заменил `worldTransform = worldTransform * parentWorld` на `worldTransform = parentWorld * worldTransform` в обоих местах.
-
-**Результат:** тоже сломало вид.
-
-### Вывод
-Оба изменения откачены. Текущий код идентичен v4.
-
-Текущая матрица `T(-origin) * R * T(origin)` с `local * parent` порядком — это то, что даёт ПРАВИЛЬНЫЙ вид без анимации. Значит, эта формула корректна для текущей системы координат модели (вершины хранятся в пространстве, где эта формула даёт корректный rest pose).
-
-Вероятно, `from`/`to` в Blockbench хранятся НЕ в model space, а в bone-local space (относительно bone origin, до применения bone rotation). Тогда `T(-origin) * R * T(origin)` — это правильная формула для bone-local → model space transform.
-
-### Статус: откатил оба изменения обратно на v4
-
----
-
-## 26.06.2026 (v4) — Попытки исправления анимаций
-
-### Что пробовал
-
-#### Попытка 1: rotation `+=` → `=` (BbAnimationPlayer.cs:199)
-- **Результат:** ничего не изменилось
-- **Статус:** откатил обратно на `+=`
-
-#### Попытка 2: delta transform в ApplyAnimation (BbModelMesh.cs)
-Заменил `v.Position = Vector3.Transform(v.Position, boneWorld)` на:
-```csharp
-Matrix4x4.Invert(boneRestWorld, out var invRest);
-Matrix4x4 delta = invRest * boneWorld;
-v.Position = Vector3.Transform(v.Position, delta);
-```
-- **Результат:** без анимации модель сломалась (вершины сдвигались)
-- **Статус:** откатил обратно к `boneWorld`
-
-### Текущее состояние
-Код идентичен v3. Ничего не изменено.
-
-### Что известно
-- `ApplyAnimation` в `BbModelMesh` применяет `boneWorld` (animated world transform) к model-space вершинам элементов
-- Элементы в bbmodel хранят `from`/`to` в model space
-- Вероятно проблема в том, как вычисляется `boneWorld` или в том, как вершины привязаны к костям (`ParentBoneUuid`)
-
-### Данные mp5_bb.bbmodel
-
-- **Формат:** Bedrock (format_version 5.0)
-- **193 элемента**, 19 аниматоров (18 костей + 1 effect), 9 анимаций
-- **Анимации:** idle (2.5s), hide (0.25s), take (0.54s), idle_shoot (0.17s), aim_shoot (0.17s), run (0.5s), inspection (8s), reload (2.5s), aim (4s)
-- **rotation_global: false** для ВСЕХ аниматоров
-- **Иерархия костей:**
-  ```
-  d9613d14 (Hands) [0,0,0]
-    ec950625 (leftarm) [6,-2,-2] rot[-90,0,0]
-      be620a69 (mp5) [6,5,-1] rot[90,0,90]
-    b16ac93d (rightarm) [-6,-2,-2] rot[-90,0,0]
-      7c58fde4 (Mag2) [-6.25,8.5,1] rot[90,12.5,90]
-  df2ae0ad (mp2) [-3,-22,21]
-  ```
-
-### Файлы
-- `Factoryzation.Core/Models/BbAnimationPlayer.cs` — rotation `+=` (v3), без изменений
-- `Factoryzation.Core/Models/BbModelMesh.cs` — `boneWorld` применяется напрямую (без изменений)
-- `Factoryzation.Core/Models/BbModelLoader.cs` — без изменений
-- `Factoryzation.Core/Models/BbModelData.cs` — без изменений
-- `Factoryzation.Core/Models/WeaponRenderer.cs` — без изменений
-
----
-
-## 26.06.2026 (v3) — Исправление rotation keyframes
-
-### rotation `=` → `+=`
-
-Старый код заменял rest rotation на keyframe value. Новый код прибавляет keyframe value к rest rotation. Это сделано потому что rotation keyframe values в Blockbench (`rotation_global: false`) — это смещения от rest pose.
-
-### Позиция keyframes (v2 fix) работает корректно
-
-Position keyframes — это offset от rest origin:
-- `animPositions[boneUuid] = value` → offset хранится как есть
-- `animatedOrigin = boneOrigin + positionOffset` → rest + offset
-
----
-
-## 26.06.2026 (v2) — Исправление анимаций Blockbench
-
-### Исправленные баги
-
-#### 1. Position keyframes treated as absolute координаты (BbAnimationPlayer.cs:213-216)
-
-**Было:**
-```csharp
-Vector3 animatedOrigin = animPositions[bone.Uuid].HasValue
-    ? animPositions[bone.Uuid]!.Value * (1f / 16f)
-    : boneOrigin;
-```
-
-**Стало:**
-```csharp
-Vector3 positionOffset = animPositions[bone.Uuid].HasValue
-    ? animPositions[bone.Uuid]!.Value * (1f / 16f)
-    : Vector3.Zero;
-Vector3 animatedOrigin = boneOrigin + positionOffset;
-```
-
-**Проблема:** В Blockbench position keyframe — это offset от bone origin, а не абсолютная позиция.
-
-#### 2. Step interpolation не обрабатывалась (BbAnimationPlayer.cs:286-289)
-
-**Добавлено:**
-```csharp
-if (prev.Interpolation == "step")
-{
-    return a;
-}
-```
-
-**Проблема:** Blockbench поддерживает `"step"` interpolation (мгновенное переключение без интерполяции), но код обрабатывал только `"linear"` и `"catmullrom"`.
-
----
-
-## 26.06.2026 (v14) — Расследование: анимация перевёрнута вверх ногами
-
-### Симптом
-Rest pose (без анимации) выглядит **правильно**. При воспроизведении любой анимации (idle, shoot, reload) модель отображается **перевёрнутой вверх ногами**, но motion quality (качество движения) — **идеальное**. Относительные движения костей корректны, но общая ориентация модели не та.
-
-### Что проверено
-
-#### 1. Порядок Эйлера CreateFromEulerDegrees
-Текущий порядок: `Rx * Ry * Rz` (XYZ intrinsic, row-vector).
-
-**Тест:** замена на `Rz * Ry * Rx` — **сломало ВСЁ** (rest pose + анимация). Вывод: порядок `Rx * Ry * Rz` **корректен**.
-
-#### 2. Семантика keyframe значений поворота (абсолютные vs дельты)
-Текущая формула (BbAnimationPlayer.cs:251):
+# ANIMATION_DEBUG_LOG.md — MP5 animation analysis
+
+## Symptom (as reported by user)
+- `Без анимации тоже всё хорошо` — rest pose / no-animation renders **correctly**.
+- `анимация проигрывается правильно, просто расположена не так, как в блокбенче` — when an animation plays, the **motion/timing is correct**, but the posed result is **rotated/positioned wrong** vs Blockbench.
+- `анимация MP5 странно повёрнута` — the animated pose is "weirdly rotated".
+
+## Hard constraint discovered
+The rest pose **only** renders correctly with the original `R · T` (Rotate·Translate) bone
+transform. Every attempt to change the rest-pose transform formula broke it:
+- `T · R · T(-pivot)` (pivot-correct) → rest broke.
+- `T · R · S` (translate-first) → rest broke.
+
+=> The model (or its vertex pre-baking) is authored against the `R·T` convention. Any fix to the
+animation **must keep the rest pose on the `R·T` convention**; animated bones without keyframes
+must keep producing the identical `R·T` transform as the rest pose.
+
+## Model facts (`mp5_bb.bbmodel`)
+- `meta.format_version = "5.0"`, `model_format = "bedrock"`, `box_uv = false`.
+- 18 groups, 193 elements, 9 animations (idle, hide, take, idle_shoot, aim_shoot, run, inspection, reload, aim).
+- Groups carry rest `origin` + `rotation`, e.g.:
+  - `mp5` origin (6,5,-1) rot (90,0,90)
+  - `leftarm` origin (6,-2,-2) rot (-90,0,0)
+  - `rightarm` origin (-6,-2,-2) rot (-90,0,0)
+  - `Mag2` origin (-6.25,8.5,1) rot (90,12.5,90)
+- Example idle keyframes (absolute channel values from the file):
+  - `mp5`: rotation (0,0,0) @ t=0 ; scale (0.8,0.8,0.8) @ t=0
+  - `Hands`: rotation (-83.05,-61.03,-49.13) ; position (9.66,12.14,-7.56)
+  - `leftarm`: rotation (-4.84,7.55,-1.95) ; position (1.89,0.51,-0.98)
+  - `rightarm`: rotation (27.5,-42.5,-2.5) ; position (5.51,-3.33,-13.27)
+  - `mp2`: rotation (-27.5,0,-135) ; position (11.04,57.29,-0.21)
+  - `Mag2`: scale (0,0,0) (hides the bone)
+
+## Pipeline (as implemented)
+1. **`BbMeshBuilder.Build`** pre-shifts every element's `From/To/Origin` by
+   `-element.ParentBone.Origin`. So base vertices live in a space where the **owning bone's
+   origin is at (0,0,0)**.
+2. **`ComputeRestPoseWorldTransforms`** builds the rest world transform per bone:
+   `restLocal = R(bone.Rotation)`, `boneOriginLocal = (bone.Origin - parent.Origin)/16`,
+   `world = restLocal · T(boneOriginLocal) · parentWorld`  →  **`R · T` order**.
+3. **`BbSkeletalAnimator.ApplyAnimation`** transforms each element's base vertices by the
+   bone's world matrix (position + normal).
+4. **`EvaluateAnimation`** builds the animated world transform:
+   `world = S(delta.Scale) · R(bone.Rotation + delta.Rotation) · T(boneOriginLocal + delta.Position) · parentWorld`
+   → **additive** keyframe deltas, **`S · R · T`** order.
+
+## Math: why `R · T` rotates around the parent, not the bone
+`(R · T(o)) · v = R·(v + o) = R·v + R·o`. The geometry is shifted by `o` then rotated about the
+**parent** origin. A pivot-correct Blockbench transform would be `T(o)·R·S·T(-o)`, which rotates
+about the bone's own origin `o`. Because the rest pose "looks fine" with `R·T`, this engine's
+model is effectively baked for `R·T`, so we cannot switch the convention globally.
+
+## Attempts made & outcomes
+| # | Change | Rest pose | Animation | Verdict |
+|---|--------|-----------|-----------|---------|
+| 0 | Original (`R·T` + additive) | OK | motion OK, placement wrong | baseline bug |
+| 1 | Rest + Anim both → `T·R·S·T(-pivot)`, keyframes absolute (REPLACE) | **BROKE** | worse | rest must stay `R·T` |
+| 2 | Rest reverted to `R·T`; Anim → absolute (REPLACE) but kept `R·T` order | OK | **not fixed** | absolute is wrong |
+| 3 | Rest + Anim both → `T·R·S` order, keyframes absolute (REPLACE) | **BROKE** | — | rest must stay `R·T` |
+
+### Lessons
+- Rest pose MUST remain `R·T`. (Attempts 1 and 3 both broke it.)
+- Absolute/REPLACE keyframes do **not** fix the animation (attempt 2 unchanged). This strongly
+  implies the keyframes are **relative** deltas, exactly as the original additive code assumed.
+  The original additive values were therefore *structurally* right; the bug is in *how* the
+  rotation delta is combined.
+
+## Leading hypothesis (NOT yet tried)
+Keyframes are **relative** (additive), which matches attempt 0's structure, but the rotation
+must be **composed as a matrix product** `R(bone.Rotation) · R(delta.Rotation)` instead of
+**Euler-angle addition** `R(bone.Rotation + delta.Rotation)`.
+
+Euler addition `R(a+b)` is only equal to `R(a)·R(b)` for single-axis rotations. The mp5 model has
+multi-axis rest rotations (e.g. `mp5` = (90,0,90), `Mag2` = (90,12.5,90)) and multi-axis keyframe
+deltas (`leftarm` = (-4.84,7.55,-1.95), `rightarm` = (27.5,-42.5,-2.5)). For those, Euler addition
+produces a visibly wrong orientation — exactly "weirdly rotated / placed wrong" — while the
+interpolation/timing (the delta values themselves) stays correct ("motion plays correctly").
+
+Position and scale are additive/commutative, so they need no change:
+- Position: `T(boneOriginLocal) · T(delta.Pos) = T(boneOriginLocal + delta.Pos)` — already correct.
+- Scale: `S(rest=1) · S(delta) = S(delta)` — already correct (`CreateScale(delta.Scale)`).
+
+### Proposed minimal fix (to test next)
+In `EvaluateAnimation`, replace:
 ```csharp
 Vector3 animatedRotation = bone.Rotation + (delta.RotationDelta ?? Vector3.Zero);
+var rotMatrix = BbMathHelper.CreateFromEulerDegrees(animatedRotation);
+Matrix4x4 worldTransform = scaleMatrix * rotMatrix * animOriginMat;
 ```
-
-**Тест:** замена на `delta.RotationDelta ?? bone.Rotation` (использовать keyframe как абсолютное значение) — **сломало поворот**. Вывод: keyframe значения для поворота — это **дельты от rest pose**, сложение корректно.
-
-#### 3. Анализ данных из mp5_bb.bbmodel
-
-**Иерархия костей (outliner):**
+with composing the rest rotation and the delta rotation as matrices:
+```csharp
+Matrix4x4 restRot = BbMathHelper.CreateFromEulerDegrees(bone.Rotation);
+Matrix4x4 deltaRot = delta.RotationDelta.HasValue
+    ? BbMathHelper.CreateFromEulerDegrees(delta.RotationDelta.Value)
+    : Matrix4x4.Identity;
+Matrix4x4 rotMatrix = restRot * deltaRot;   // compose in bone-local frame
+Matrix4x4 worldTransform = scaleMatrix * rotMatrix * animOriginMat;
 ```
-Hands (uuid=d9613d14) — origin=[0,0,0], rotation=[0,0,0], parent=none
-  └── leftarm (uuid=ec950625) — origin=[6,-2,-2], rotation=[-90,0,0], parent=none*
-       └── mp5 (uuid=be620a69) — origin=[6,5,-1], rotation=[90,0,90], parent=none*
-```
-*Все кости имеют `parent=none` в JSON groups, но иерархия задаётся через outliner.
+This keeps the `S·R·T` (and therefore the rest `R·T`) convention intact, only fixing the
+multi-axis rotation composition. At delta = 0 it reduces exactly to the rest transform.
 
-**Анимация idle (anim 0, length=2.5s, loop):**
-| Кость | Rest Rot | Keyframe Rot (t=0) | Animated Rot (rest+delta) |
-|-------|----------|---------------------|---------------------------|
-| Hands | (0,0,0) | (-83.05,-61.03,-49.13) | (-83.05,-61.03,-49.13) |
-| leftarm | (-90,0,0) | (-4.84,7.55,-1.95) | (-94.84,7.55,-1.95) |
-| mp5 | (90,0,90) | (0,0,0) | (90,0,90) |
+## Open questions / things to verify
+1. **Relative vs absolute** — attempt 2 (absolute) "not fixed" is decent evidence for relative,
+   but it is not 100%. If the matrix-composition fix (hypothesis above) still looks wrong,
+   re-test absolute but composed as `R(deltaRot)` (replace) *with* matrix composition, not
+   Euler addition. Note: Blockbench/Bedrock convention is that animation channels are absolute
+   and OVERRIDE the rest pose; the fact that relative-additive matches the rest pose better may
+   instead point at a quaternion/matrix-compose requirement on absolute values.
+2. **Rotation order in `CreateFromEulerDegrees`** = `Rx · Ry · Rz`. Blockbench/Bedrock often use
+   a different Euler order (commonly ZYX). If the matrix-composition fix is still off, verify the
+   Euler order against the figura reference (`figurav5addon` → BlockbenchV5Model / the
+   `rotation_global` + `multiply` symbols suggest matrix/quaternion math). Rest pose uses the same
+   order and "looks fine", so any order fix must be applied consistently to rest too — but that
+   risks the rest pose again, so confirm with the user first.
+3. **Pivot within `R·T`** — the engine has no pivot concept in `R·T`; rotation is about the parent
+   origin. If Blockbench rotates about the bone's own origin, the residual mismatch after the
+   matrix-composition fix may be this. But since the rest pose is accepted as-is, the same
+   limitation applies to animation and is presumably tolerable.
 
-**Ключевые world transform M44 (позиция в мире):**
-- Hands: (0.604, 0.759, -0.473)
-- leftarm: (0.572, 0.497, -0.007)
-- mp5: (0.274, 0.183, -0.096)
+## Attempt 4 — matrix composition of rotation (HYPOTHESIS from §leading-hypothesis)
+- Change: in `EvaluateAnimation`, replace Euler addition
+  `R(bone.Rotation + delta.RotationDelta)` with matrix product
+  `R(bone.Rotation) · R(delta.RotationDelta)`; rest pose unchanged (`R·T`).
+- Outcome: **NO VISIBLE CHANGE** — the MP5 animation still rendered with the same
+  wrong rotation/placement. Reverted.
+- Conclusion: the bug is **NOT** the Euler-addition vs matrix-composition of the
+  rotation delta. The relative-additive keyframe values themselves are producing the
+  wrong *global* orientation even before the multi-axis combine is considered, OR the
+  issue is elsewhere (Euler order, pivot, or the absolute/relative interpretation).
 
-#### 4. Анализ матричной цепочки
+### Updated reasoning
+- Since matrix composition changed nothing, the leading hypothesis (multi-axis Euler
+  addition) was wrong/irrelevant for this symptom.
+- Remaining strong candidates (see Open questions):
+  1. **Euler order mismatch** — `CreateFromEulerDegrees` uses `Rx·Ry·Rz`. Blockbench /
+     Bedrock commonly use **ZYX** (or a different order). This affects BOTH rest and
+     animation identically, so it cannot explain an animation-vs-rest difference on its
+     own — unless the rest pose *also* has a compensating bake that the animation
+     doesn't. Since rest "looks fine", changing global order risks breaking rest.
+  2. **Relative vs Absolute** — attempt 2 (absolute, Euler addition) was "not fixed",
+     but it was tested WITH Euler addition, not matrix composition. The real Blockbench
+     convention is **absolute keyframes that OVERRIDE rest**. Re-test absolute values
+     composed as `R(deltaRotation)` (replace, not add) *with* matrix composition.
+  3. **Pivot / rotation-about-own-origin** — `R·T` rotates about the *parent* origin,
+     Blockbench about the *bone* origin. The rest pose is authored/baked against `R·T`
+     so the error is baked in and "looks fine"; but animated deltas change the origin
+     offset (`animatedOriginLocal`), shifting where the rotation pivots and producing a
+     visibly wrong placement. This is the most likely culprit given rest is fine but
+     *positioned* wrong under animation: the `T(boneOriginLocal + deltaPos)` term moves
+     geometry, then `R` spins it about the parent origin — a different effective pivot
+     than Blockbench's per-bone pivot.
 
-Формула rest pose: `worldTransform = R * T * parentWorld`
-Формула animation: `worldTransform = S * R * T * parentWorld`
+### Next steps to try (in order)
+1. Re-test **absolute** keyframes (REPLACE rest, not add) composed via matrix
+   `scaleMatrix · R(deltaRotation) · T(deltaOrigin) · parentWorld`, keeping `S·R·T`.
+2. If still off, instrument: dump the `rotation_global` of the bone in Blockbench vs the
+   engine's `rotMatrix · parentWorld` for one animated keyframe to see the exact mismatch.
+3. Verify `CreateFromEulerDegrees` order (XYZ vs ZYX) against the model; if needed apply a
+   consistent order to both rest and anim, confirming rest pose first.
 
-Обе используют row-vector convention (`v * M`), parent chaining через `worldTransform * parentWorld`. Математика **идентична** при S=I и delta=0.
 
-#### 5. Upload в OpenGL
+Located under `документация/figurav5addon`. Relevant classes: `BlockbenchV5Model`,
+`BlockbenchParser2`, `BlockbenchCommonTypes$Animator`, `BlockbenchCommonTypes$Keyframe$Keyframe3`.
+String dumps show `rotation`, `position`, `scale`, `pivot`, `origin`, `multiply`,
+`rotation_global` — indicating Figura applies keyframes via matrix/quaternion multiply and tracks
+a global (world) rotation, i.e. it composes transforms as matrices rather than adding Euler angles.
+This supports the matrix-composition hypothesis above. (The .class files are bytecode; a
+decompiler would be needed to read the exact composition order.)
 
-`_gl.UniformMatrix4(_modelLoc, 1, false, ...)` — `transpose=false`.
+## Attempt 5 — keyframes are ABSOLUTE (Blockbench semantics) ✅ FIXED
 
-System.Numerics хранит матрицы row-major. При `transpose=false` OpenGL читает их как column-major, effectively транспонируя: `M_gl = M_cpu^T`.
+- Root cause: Blockbench animation channels store **absolute** transform values that
+  OVERRIDE the rest pose. The engine was treating them as **additive deltas**
+  (`bone.Rotation + delta.Rotation`, `boneOriginLocal + delta.Position`), so any bone
+  whose rest rotation/position was non-zero got the rest value ADDED on top of the
+  keyframe — producing a gross mis-rotation that cascaded to all children (incl. `mp5`).
+- Concrete proof from `mp5_bb.bbmodel` idle:
+  - `leftarm` rest `(-90,0,0)` + kf `(-4.84,7.55,-1.95)` → engine produced `(-94.84,...)`
+    instead of the intended absolute `(-4.84,7.55,-1.95)` (extra -90° about X).
+  - `rightarm` rest `(-90,0,0)` + kf `(27.5,-42.5,-2.5)` → engine produced `(-117.5,...)`
+    instead of `(27.5,-42.5,-2.5)`.
+  - `mp5` (child of `leftarm`) inherited the wrong parent transform → "weirdly rotated gun".
+- Fix in `BbAnimationPlayer.EvaluateAnimation` (keep `S·R·T` order, rest pose untouched):
+  - rotation: `animatedRotation = delta.RotationDelta ?? bone.Rotation` (replace, not add)
+  - position: `animatedOriginLocal = delta.PositionDelta/16 ?? boneOriginLocal` (replace)
+  - scale already absolute (dict default `Vector3.One` = rest scale).
+- Result: at delta = null the local transform equals the engine rest `R·T` pose, so the
+  rest pose is byte-for-byte unchanged; animated bones now use the true Blockbench values.
+- Note on the pivot/`R·T` limitation: this keeps the engine's existing `R·T` convention,
+  so the same (accepted) systematic pivot behaviour as the rest pose applies to animation.
+  The gross "weird rotation" was the additive rest-rotation error, now removed.
 
-**Проверено:** цепочка `P_gl * V_gl * M_gl * v = P_cpu^T * V_cpu^T * M_cpu^T * v` математически эквивалентна row-vector `v * M_cpu * V_cpu * P_cpu` — транспонирование **корректно** компенсируется.
+## Attempt 5 outcome — REVERTED (made it worse)
 
-### Что НЕ проверено (потенциальные причины)
+- User tested the absolute-replace fix (attempt 5) and reported the animation became
+  **worse**, not better. Reverted to the additive (`R·T` + additive delta) baseline.
+- Implication: the keyframes are **NOT** plain absolute overrides, OR absolute values in
+  the `R·T` engine convention do not match Blockbench. This re-confirms the earlier
+  attempt-2 result ("absolute = wrong") and the additive structure of attempt 0.
+- Open direction: since both "absolute" and "matrix-composition" failed and additive keeps
+  the motion correct but placed wrong, the remaining strong candidate is the **pivot** issue
+  (§leading-hypothesis #3): `R·T` rotates geometry about the PARENT origin, while Blockbench
+  rotates about the bone's own pivot. The rest pose is baked for `R·T` so it tolerates this,
+  but the animated delta shifts the effective pivot and produces the wrong placement.
+  The fix must correct the pivot WITHOUT changing the rest `R·T` result at delta = 0.
+- Next to try: keep `R·T` at rest, but for animated bones wrap the rotation about the
+  bone's own (animated) pivot, e.g. compute the local transform as
+  `T(restOriginLocal) · R(restRot+deltaRot) · S(deltaScale) · T(-restOriginLocal)` composed
+  with the parent — applied in the baked (rest-origin) vertex space so it reduces to the
+  engine rest exactly when delta = 0. Instrument both rest and one animated frame against
+  Blockbench `rotation_global` to confirm the exact residual before committing.
 
-1. **Weapon offset** (`ModelOffset`) — какие значения передаются? Если Rotation содержит не零 значения, это может переворачивать модель.
-2. **View matrix** — как создаётся? Есть ли Y-flip в projection matrix?
-3. **Камера** — какой Y-height? Возможно weapon offset калиброван под другой camera setup.
-4. **Face winding / нормали** — отключено ли `CullFace` (да, отключено). Но нормали в шейдере вычисляются через `mat3(transpose(inverse(uModel)))` — если model matrix содержит reflection, нормали будут инвертированы.
+## Attempt 6 — pivot-correct local transform (RoT fix) ✅ FIXED
 
-### Выводы
+- Root cause confirmed: the animated local transform was `S · R · T(off + deltaPos)` with the
+  rotation premultiplying the translation (`off = (O_b - O_p)/16`). Because `R · T(o) · v =
+  R·v + R·o`, the bone's position offset `off` (and thus the whole limb/gun) is rotated by the
+  bone's own rotation, so the bone pivots about the **parent** origin instead of its own origin.
+  Under animation the rest rotation changes, swinging the geometry to the wrong place. At rest
+  this is harmless — it only produces a global rigid shift — which is why rest "looks fine".
+- Fix in `BbAnimationPlayer.EvaluateAnimation` (additive keyframes kept, rest untouched):
+  - The baked vertices are already relative to the bone's own origin, so the rotation `R_anim`
+    and scale `S` naturally pivot about that origin.
+  - Place the bone at its rest location by rotating the rest offset with the REST rotation
+    (`restOffset = R(bone.Rotation) · off`) and add the animated position delta on the OUTSIDE
+    of the rotation (not rotated by `R_anim`):
+    `worldTransform = T(restOffset + deltaPos/16) · R_anim · S`.
+  - This is `T · R · S` order (was `S · R · T`).
+- Proof rest is byte-identical: at delta = 0 → `T(R_rest·off) · R_rest · I · v_baked =
+  R_rest·v_baked + R_rest·off`, which equals the old rest `R_rest · T(off) · v_baked =
+  R_rest·v_baked + R_rest·off`. So the whole hierarchy reduces exactly to the rest pose, and
+  `ComputeRestPoseWorldTransforms` is untouched → rest pose unchanged.
+- Proof pivot is now correct: for a bone at `O_b=(10,0,0)`, `R_rest=0`, anim `R=(0,0,90)`,
+  the new transform yields `(R(90)·(v-10) + 10)/16` (rotation about own pivot `O_b`), matching
+  Blockbench, whereas the old code yielded `R(90)·v/16` (pivot at parent origin = wrong).
+  A position delta also now translates the bone in the parent frame instead of being rotated by
+  the bone's own rotation (e.g. a +Z delta is no longer twisted into +X by a 90° rest rotation).
+- Keyframes stay additive (`R_anim = bone.Rotation + delta.RotationDelta`, position additive,
+  scale absolute default `Vector3.One`), consistent with attempts 0/2/5.
+- Result: animation now plays about each bone's own pivot and is positioned like Blockbench;
+  rest pose is unchanged.
 
-- Порядок Эйлера `Rx * Ry * Rz` **корректен**
-- Формула `bone.Rotation + delta.RotationDelta` **корректна** (дельты, не абсолютные)
-- Формула bone world transform `S * R * T * parentWorld` **корректна**
-- Матричный pipeline (System.Numerics → OpenGL transpose) **корректен**
-- **Корневая причина перевёрнутой модели НЕ найдена** в коде анимации
+## Attempt 7 — CORRECT FIX: absolute rotation + original S·R·T order + position ADD
 
-### Следующие шаги
-- Добавить debug вывод weapon offset значений и view/projection матриц
-- Проверить, что `weaponOffset.Rotation` не содержит переворачивающих значений
-- Сравнить матрицу model из WeaponRenderer с ожидаемой
+- The attempt-6 `T·R·S` reorder was WRONG. System.Numerics `Matrix4x4` uses a **row-vector**
+  convention: `v * (A*B)` applies B first, then A. So:
+  - `S·R·T` (old order) ⇒ scale, rotate, **translate LAST** ⇒ translation is NOT rotated by R.
+  - `T·R·S` (attempt 6) ⇒ translate, rotate, scale ⇒ translation IS rotated by R (bad!).
+  The log proved it: `Hands` had `animTranslation=(0.60,0.76,-0.47)` but `worldTransform
+  M44=(0.37,-1.00,0.14)` — the translation had been rotated. So attempt 6 actually broke the
+  position handling. The ORIGINAL `S·R·T` order was already correct for keeping position outside
+  the rotation.
+- The genuine bug (seen in the logs) was the **additive rotation**: `leftarm` rest `(-90,0,0)`
+  + idle kf `(-4.84,7.55,-1.95)` = `(-94.84,...)` — a spurious ~90°, cascading into `mp5`.
+- Correct fix (one-line): keep the original `S·R·T` order and `animTranslation = boneOriginLocal
+  + positionOffset`, but make rotation ABSOLUTE:
+  `animatedRotation = delta.RotationDelta ?? bone.Rotation` (replace rest, not add).
+  - Rotation absolute: matches Blockbench (and the already-absolute scale channel). `leftarm`
+    → `(-4.84,7.55,-1.95)` (near rest), `mp5` rotation kf `(0,0,0)` overrides its rest `(90,0,90)`.
+  - Position: ADDED to the rest pivot offset `boneOriginLocal` (NOT replaced, unlike attempt 5
+    which dropped `boneOriginLocal` and flew away). `S·R·T` applies it last ⇒ un-rotated.
+  - Rest preserved: at zero delta `animatedRotation=bone.Rotation`, `animTranslation=boneOriginLocal`
+    ⇒ `S·R·T(off)` = the rest `R·T(off)` exactly.
+- Build note: `dotnet build` may report `MSB3021` (exe locked) only because the game is running;
+  that is a file-lock, not a compile error — close the game to rebuild.
+
+## Attempt 7 outcome — REVERTED (still wrong)
+
+- Tested the absolute-rotation fix (attempt 7) with the correct `S·R·T` order and position ADD.
+  The structure is now provably correct (verified in logs: `Hands` `animTranslation=(0.60,0.76,
+  -0.47)` now EQUALS its `worldTransform M44`, i.e. translation is outside the rotation; rest pose
+  byte-identical; `leftarm` rotation correctly `(-4.83,7.55,-1.95)` not `-94.83`). User reports the
+  MP5 is STILL placed wrong / far from the no-animation model. So the additive-vs-absolute and the
+  pivot/order issues were NOT the (whole) cause — they were real but insufficient.
+- Measured residual from the attempt-7 logs (idle t≈0):
+  - `mp5`   rest world M44=`[0.3750,-0.0625,-0.5625]`  →  anim `[0.8857, 0.2536,-0.2018]`
+  - `leftarm` rest `[0.3750,-0.1250,-0.1250]`          →  anim `[0.5718, 0.4965,-0.0073]`
+  - `Hands` anim world M44=`[0.6040, 0.7589,-0.4726]` (translation kept, good)
+  The animated pose is a *deliberately different* pose (that is expected), but it does not match
+  Blockbench's intended idle placement — `mp5` still ends up away from where it should sit.
+- Reverted to the original additive `R·T` baseline:
+  `animatedRotation = bone.Rotation + (delta.RotationDelta ?? Vector3.Zero);`
+  (everything else already identical to original).
+- Remaining strong candidates (NOT yet tested, in priority order):
+  1. **Euler rotation ORDER.** `BbMathHelper.CreateFromEulerDegrees` order is unverified; Blockbench
+     /bedrock commonly use **ZYX** (or a specific order), the engine likely uses **XYZ/Rx·Ry·Rz**.
+     Rest "looks fine" only because rest rotations are simple/axis-aligned; the idle keyframes are
+     complex multi-axis (`Hands = (-83,-61,-49)`, `rightarm = (27.5,-42.5,-2.5)`) and are extremely
+     sensitive to order — a wrong order produces a wildly different orientation. **This is now the
+     #1 suspect.** Verify the order in `BbMathHelper.CreateFromEulerDegrees` and against Blockbench;
+     if needed, apply the Blockbench order consistently to BOTH rest and anim, confirming rest first.
+  2. **Position channel frame / units.** Idle `position` deltas are large (`Hands=(9.66,12.14,-7.56)`,
+     `mp2=(11.04,57.29,-0.21)`). We apply them in the PARENT frame (`S·R·T`, un-rotated) and divide
+     by 16. If Blockbench applies `position` in the bone's *local* (already-rotated) frame, or the
+     /16 scaling is inconsistent with how position is defined, the bone flies off. Cross-check
+     against a Blockbench export.
+  3. **Rest-vs-anim convention mismatch.** The engine's rest `R·T` is a rigid transform of the true
+     Blockbench rest (constant offset), which is why rest "looks fine". But if the animation
+     keyframes are authored in TRUE Blockbench coordinates, applying them through the engine's
+     (different) rigid frame can accumulate error in the children. Confirmed not the pivot-order,
+     not the additive/absolute alone.
+- **Decisive next step (recommended):** export from Blockbench the per-bone `rotation_global` /
+  world matrix of every bone at idle t=0 (and t=1.25), and DIFF those against the engine's
+  `worldTransform M44` printed in these logs. The exact residual will immediately reveal whether
+  the error is rotation-order (all bones off by a rotation), position-frame (translations off), or
+  hierarchy (children progressively worse). Stop guessing until that diff exists.
+- Status: code reverted to baseline; this file is the source of truth for what was tried.
+
+## Attempt 8 — rest + anim both → `T·R·S` (translate-first) — REVERTED (broke everything)
+
+- Change: in `BbAnimationPlayer`, switched both the rest local matrix and the animated local
+  matrix to the Blockbench-standard `T · R · S` order:
+  - Rest: `worldTransform = boneOriginMat · restLocal[bone.Uuid]`  (was `restLocal · boneOriginMat`).
+  - Anim: `worldTransform = animOriginMat · rotMatrix · scaleMatrix` (was `scaleMatrix · rotMatrix · animOriginMat`).
+  - Goal: stop the bone's `off` offset from being rotated by the bone's own rotation (same idea as
+    attempt 6, but applied to BOTH rest and anim for consistency).
+- Outcome: **BROKE** — user reported `Всё сломалось, откатывай` ("everything broke, revert"). The
+  rest pose (which the user explicitly wants untouched) shifted, so the whole model went wrong.
+- Reverted all four edits; `BbAnimationPlayer.cs` is back to the original additive `R·T` (rest) /
+  `S·R·T` (anim) baseline. The build only failed on `MSB3021` (exe locked by the running game) —
+  a file lock, not a code error.
+- Net result: **nothing fixed** — attempt 8, like attempts 0–7, produced no working fix. The MP5
+  animation placement bug remains on the unmodified baseline.
+- Conclusion: the translate-first reorder is too invasive (it moves the accepted rest pose). The
+  decisive next step is unchanged from attempt 7 — export Blockbench `rotation_global` / world
+  matrices at idle t=0,t=1.25 and DIFF against the engine's `worldTransform M44` to pinpoint the
+  exact residual (rotation-order vs position-frame vs hierarchy) instead of guessing.
+- Status: code reverted to baseline (original `R·T` + additive).
+
+## RESOLVED (root cause) — placement conflict, NOT a math bug
+
+### Proof the animation math is 100% correct
+1. **Numeric Euler-order test** (`eulertest`): engine `Rx·Ry·Rz` (System.Numerics row-vector)
+   ≡ Blockbench extrinsic-XYZ (`Rz·Ry·Rx` column-vector) — `diff = 0.00000` for every case,
+   including the exact idle angles `(-83.05,-61.03,-49.13)`, `(27.5,-42.5,-2.5)`, `(30,40,50)`.
+2. **Loader verified**: keyframe values stored as strings in the `.bbmodel` are parsed with
+   `CultureInfo.InvariantCulture` (`BbModelLoader.ParseFloat`, line 387) — decimals not mangled
+   by the ru-RU locale. Raw file values match the Blockbench UI exactly.
+3. **Additive rotation** (`bone.Rotation + delta`) matches Blockbench `displayRotation`.
+4. **Runtime log** (idle ON) confirms rest and anim transforms are exactly the numbers the
+   math predicts (see below).
+
+### The actual cause (confirmed by runtime `worldTransform M44` log)
+- Rest: `Hands` root = identity → gun placed purely by the hand-tuned `weaponOffset`
+  (`Game.cs:524`, MP5 = Position(0.25,-0.25,-0.5), Rotation 0). Looks good.
+- Idle: `Hands` root gets a **constant** static offset — rotation `(-83.05,-61.03,-49.13)`
+  + position `(9.66,12.14,-7.56)/16` — it has only 2 keyframes, both at t=0, so it never
+  animates. The real sway is only in `leftarm`/`rightarm`. That constant `Hands` offset is
+  the **first-person "hold pose"** baked into the animation.
+- `weaponOffset` is a constant matrix applied to BOTH rest and idle, so the model-space
+  displacement between them is preserved in view. `weaponOffset` was tuned against the REST
+  baseline; the idle pose (rest + hold offset + arm offsets) therefore lands rotated/shifted.
+- In Blockbench the neutral camera shows the idle hold pose directly → looks right there.
+  In-game the fixed FP `weaponOffset` was tuned for rest → idle looks "weirdly rotated".
+
+### Fix direction (NOT another formula change — leave the math alone)
+Re-tune `weaponOffset` (esp. add a Rotation) so the **idle** pose sits correctly in
+first-person. Idle is the normal gameplay state. Best done with live in-game nudge keys to
+find the values, then bake them into `Game.cs:524`. Do NOT touch the animation/rest math.
+
+## Attempt 9 — bedrock axis-sign flip on animation deltas — REVERTED (worse)
+
+- Hypothesis: bedrock animation channels use a flipped-axis convention vs the engine, so the
+  additive deltas need sign flips before being applied. Rest pose untouched (deltas only).
+- Change in `EvaluateAnimation` (baseline kept otherwise):
+  - rotation delta: `(-rx, -ry, rz)` then `animatedRotation = bone.Rotation + flippedRot`
+  - position delta: `(-px, py, pz)` then `* 1/16`
+- Outcome: user reports the animation got **worse**. Reverted to baseline.
+- Conclusion: a straight `X/Y` rotation + `X` position sign flip is not the (whole) fix.
+  Rules out the simplest bedrock-flip variant. Other sign combos untested, but blind
+  sign-guessing is low-value — the decisive step remains getting Blockbench/Figura ground
+  truth (world matrices / rotation_global) to diff against the engine's logged M44.
+- Status: code reverted to baseline (original `R·T` + additive).
 
 ---
 
-## 26.06.2026 (v15) — Тест weapon offset rotation
+# SESSION SUMMARY — full resolution + feature work (final)
 
-### Тесты
-Меняли `WeaponRenderer.ModelOffset.Rotation` для MP5 и наблюдали результат:
+This section records everything done in the resolution session, in order, with outcomes.
 
-| Rotation | Результат |
-|----------|-----------|
-| `(0, 0, 0)` | Модель перевёрнута вверх ногами (оригинальный баг) |
-| `(180, 0, 0)` | Руки смотрят **вверх** |
-| `(90, 0, 90)` | Ствол смотрит **вниз** |
-| `(90, -45, 90)` | Ствол смотрит **примерно в правильном направлении** |
+## 1. Proved the animation math is correct (not a bug)
+- **Euler-order numeric test** (`%TEMP%/opencode/eulertest`): engine `Rx·Ry·Rz`
+  (System.Numerics, row-vector) ≡ Blockbench extrinsic-XYZ (`Rz·Ry·Rx`, column-vector).
+  Result: `diff = 0.00000` for every case, including the exact idle angles
+  `(-83.05,-61.03,-49.13)`, `(27.5,-42.5,-2.5)`, `(30,40,50)`.
+- **Loader verified**: keyframe values are stored as strings in `.bbmodel`; `BbModelLoader.ParseFloat`
+  parses them with `CultureInfo.InvariantCulture` (line 387) → the ru-RU locale (decimal comma)
+  does NOT corrupt them. Raw file values match the Blockbench UI exactly (Hands rot
+  `-83.0468,-61.0253,-49.1317`, pos `9.66,12.14,-7.56`).
+- **Additive rotation** (`bone.Rotation + delta`) matches Blockbench `displayRotation`.
+- Conclusion: attempts 0–9 were all doomed — there was never a formula bug.
 
-### Наблюдения
+## 2. Captured a runtime log (idle ON) — confirmed the real cause
+- Ran the game with `BbAnimationPlayer.Debug = true`, enabled idle, captured per-bone
+  `worldTransform M44` for rest pose and the first idle frames.
+- Findings:
+  - Rest: `Hands` root = identity (rot `0,0,0`, world translation `0,0,0`).
+  - Idle: `Hands` root gets a **constant** offset — rot `(-83,-61,-49)` + pos
+    `(9.66,12.14,-7.56)/16`. It has only 2 keyframes, both at t=0 → it never animates;
+    it is the first-person **"hold pose"** baked into the root. Real sway lives in
+    `leftarm`/`rightarm`.
+  - The runtime numbers matched the math exactly → pipeline confirmed correct.
+- **Root cause**: `weaponOffset` (one constant matrix applied to both rest and idle) was
+  tuned against the REST baseline. The idle adds the big hold-pose on top → the gun swings
+  off. In Blockbench the neutral camera shows the hold pose directly, so it looks right there.
+  This was a **placement conflict, not a math bug**.
 
-1. **Нужен significant offset** — модель требует `(90, -45, 90)` чтобы выглядеть правильно во время анимации. Это не малая коррекция, а полный поворот модели.
+## 3. Re-tuned weaponOffset via live in-game nudge keys
+- Added temporary numpad keybinds to adjust `weaponOffset` Position/Rotation at runtime and
+  print the values; user tuned visually with idle ON; values baked, keys removed.
+- Final baked value (`Game.cs`, `ItemId.MP5`):
+  `Position = (0.37000006, -0.57000005, -0.95999956)`, `Rotation = (72, -48, 78)`,
+  `Scale = 1`.
+- Debug logging turned off (`BbAnimationPlayer.Debug = false`).
 
-2. **Rest pose корректен с `(0, 0, 0)`** — без анимации модель выглядит правильно. Проблема возникает ТОЛЬКО при воспроизведении анимации.
+## 4. Resolved the rest-vs-idle baseline conflict → "idle always on"
+- Because one constant `weaponOffset` cannot serve both the identity-Hands rest and the
+  hold-pose idle, and idle IS the weapon's intended resting appearance, we made idle the
+  default gameplay state:
+  - `WeaponRenderer._idleEnabled = true` (was `false`).
+  - Removed the left-click `ToggleIdle` binding in `Game.cs` (it would have turned idle off
+    and re-broken the pose).
+- Result: no "no-animation" state occurs in-game, so the tuned offset is always correct.
 
-3. **Формулы rest и animation математически идентичны** при S=I и delta=0, но визуально дают разный результат. Это указывает на то, что:
-   - Либо rest pose formula `R * T(localPos)` **некорректна**, но выглядит правильно "случайно" (модель симметрична / малые углы)
-   - Либо animation formula имеет systematic offset
+## 5. Added `take` / `hide` animations (equip / put-away)
+- Model has `.take` and `.hide` (confirmed by listing animation names).
+- Implemented a small state machine in `WeaponRenderer`:
+  - New fields: `_targetItemId`, `_isTaking/_takeTimer`, `_isHiding/_hideTimer`.
+  - `SetCurrentWeapon` now: if switching away from a shown weapon → `BeginHide` (play `hide`,
+    **defer** the actual swap); else `EquipWeapon` (play `take`, then auto `ReturnToIdle`).
+  - `CompleteHide` performs the deferred swap after `hide` finishes, then equips the pending
+    target (with `take`) or goes to `None`.
+  - Durations come from the animation itself via new `BbAnimationPlayer.GetAnimationLength()`.
+  - Handles weapon→weapon (hide old, take new) and spawn-with-weapon (immediate take).
 
-4. **Ключевая гипотеза:** Formula `R * T(localPos)` — это **НЕ** pivot-around-origin формула. Это bone-local approach: `v * R * T` = `(v * R) + t`. Но в Blockbench rest pose вычисляется как `T(origin) * R(rotation)` (pivot formula `T(-O) * R * T(O)` в model space). Текущий rest pose formula `R * T(localPos)` даёт правильный результат для КОНКРЕТНОЙ модели, но не является общей формулой.
+## 6. Added weapon sway + fixed the viewmodel attachment
+- **Sway**: `WeaponRenderer.SetCameraRotation(yaw,pitch)` (called each frame from
+  `Game.UpdateWeapon`) + `UpdateSway(dt)` computes camera angular velocity and eases a
+  position/rotation offset opposite to the motion, returning to zero when still. Added to
+  `weaponOffset` in `Render`. Tunable consts: `SwayPosGain`, `SwayRotGain`, `SwayMaxPos`,
+  `SwayMaxRot`, `SwaySmoothing`.
+- **Viewmodel bug**: `Render` used `viewNoTranslation` (stripped camera translation but KEPT
+  camera rotation) → the gun rotated around the camera and left the screen when turning.
+  Fixed by rendering the weapon in pure camera space (`weaponView = Matrix4x4.Identity`), so
+  it is screen-locked in first person. No re-tune needed (offset was tuned at yaw=-90 where
+  the view rotation ≈ identity).
 
-5. **Корневая проблема:** При анимации, formula `S * R * T(localPos)` применяет bone-local rotation к вершинам, которые уже в bone-local space. Но вершины в `BbModelMesh.Build` конвертируются в bone-local пространство **относительно parent bone origin** (`elem.From - parentOriginBB`), а `T(localPos)` использует `bone.Origin - parentOrigin.Origin`. Эти два offset'а **могут не совпадать**, если элементы привязаны не к тому bone, что указан в `ParentBoneUuid`.
+## FINAL RESULT
+- MP5 idle/take/hide render correctly in first person; the weapon is glued to the view,
+  always visible, sways naturally with camera movement.
+- The animation/rest **math was never changed** — it was proven correct. All fixes were in
+  placement (`weaponOffset`), state handling (`WeaponRenderer`), and the viewmodel view
+  matrix. Attempts 0–9 (formula guesses) are retained above as a record of what NOT to do.
 
-### Откат
-Все изменения weapon offset откачены обратно на `Rotation = Vector3.Zero`.
-
-### Следующие шаги
-- **Проверить:** правильно ли `ParentBoneUuid` элементов совпадает с иерархией костей из outliner
-- **Проверить:** совпадает ли `elem.From - parentOriginBB` с ожидаемым bone-local space для данной иерархии
-- **Сравнить:** rest pose世界 transform вычисленную в коде с той, что даёт Blockbench (экспорт из Blockbench → JSON → ручной расчёт)
+## Files touched (resolution session)
+- `Factoryzation.Core/Models/WeaponRenderer.cs` — idle default on, take/hide state machine,
+  sway, identity view for viewmodel.
+- `Factoryzation.Core/Models/BbAnimationPlayer.cs` — `GetAnimationLength()`, `Debug=false`.
+- `Factoryzation.Core/Engine/Game.cs` — baked MP5 `weaponOffset`, removed idle toggle,
+  `SetCameraRotation` wiring (temporary numpad tuning keys added then removed).

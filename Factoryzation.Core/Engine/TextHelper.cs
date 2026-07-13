@@ -7,6 +7,10 @@ public static class TextHelper
 
     public static float MeasureWidth(string text, float scale)
     {
+        var font = Font.Current;
+        if (font != null)
+            return font.Measure(text, scale);
+
         float width = 0f;
         for (int i = 0; i < text.Length; i++)
         {

@@ -17,6 +17,7 @@ uniform int uIsOpaque;
 uniform float uTime;
 uniform float uAmbient;
 uniform float uDiffuse;
+uniform float uRainBlur;
 
 out vec4 outColor;
 
@@ -88,6 +89,18 @@ void main() {
     float dist = length(viewPos);
     float fogFactor = clamp(dist / uFogDistance, 0.0, 1.0);
     fogFactor = fogFactor * fogFactor;
+
+    // Super-rain haze: distant objects are progressively blurred by mixing
+    // them into the fog color, with depth-scaled animated mist that smears
+    // detail the farther away (and the heavier the rain) it is.
+    if (uRainBlur > 0.0) {
+        float depthN = clamp(dist / uFogDistance, 0.0, 1.0);
+        float blur = smoothstep(0.2, 1.0, depthN) * uRainBlur;
+        float mist = fbm(fragWorldPos.xz * 0.15 + uTime * 0.05)
+                   + fbm(fragWorldPos.xz * 0.6 - uTime * 0.10) * 0.6;
+        blur = clamp(blur + blur * mist * 0.25, 0.0, 1.0);
+        fogFactor = max(fogFactor, blur * 0.92);
+    }
 
     color = mix(color, uFogColor.rgb, fogFactor);
     color = pow(color, vec3(1.0 / 2.2));

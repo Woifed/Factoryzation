@@ -282,7 +282,7 @@ public sealed class MenuUI : IDisposable
         float textScale = 0.010f;
         float textWidth = TextHelper.MeasureWidth(text, textScale);
         float textX = x + (w - textWidth) / 2f;
-        float textY = y + h * 0.65f;
+        float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;
         _text.DrawText(text, textX, textY, textScale, 1f, 1f, 1f);
     }
 
@@ -346,7 +346,7 @@ public sealed class MenuUI : IDisposable
     {
         string header = "SELECT WORLD";
         float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.65f, headerScale, 0.9f, 0.9f, 0.9f);
+        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.65f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
 
         _text.DrawQuad(-0.38f, -0.5f, 0.76f, 1.1f, 0.15f, 0.15f, 0.2f, 0.8f);
 
@@ -361,7 +361,8 @@ public sealed class MenuUI : IDisposable
             }
             _text.DrawQuad(-0.35f, itemY - 0.04f, 0.7f, 0.09f, bgR, bgG, bgB, 0.9f);
             float nameScale = 0.014f;
-            _text.DrawText(_worldNames[i], -0.35f + (0.7f - TextHelper.MeasureWidth(_worldNames[i], nameScale)) / 2f, itemY, nameScale, 0.9f, 0.9f, 0.9f);
+            float nameY = itemY - 0.04f + 0.045f + _text.LineHeight(nameScale) / 2f;
+            _text.DrawText(_worldNames[i], -0.35f + (0.7f - TextHelper.MeasureWidth(_worldNames[i], nameScale)) / 2f, nameY, nameScale, 0.9f, 0.9f, 0.9f);
         }
 
         if (_worldNames.Count == 0)
@@ -387,7 +388,7 @@ public sealed class MenuUI : IDisposable
     {
         string header = "CREATE WORLD";
         float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.75f, headerScale, 0.9f, 0.9f, 0.9f);
+        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.75f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
 
         _text.DrawQuad(-0.38f, -0.75f, 0.76f, 1.35f, 0.15f, 0.15f, 0.2f, 0.8f);
 
@@ -532,7 +533,7 @@ public sealed class MenuUI : IDisposable
         float textScale = 0.012f;
         float textWidth = TextHelper.MeasureWidth(text, textScale);
         float textX = x + (w - textWidth) / 2f;
-        float textY = y + h * 0.7f;
+        float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;
         _text.DrawText(text, textX, textY, textScale, 1f, 1f, 1f);
     }
 

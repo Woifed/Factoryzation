@@ -30,13 +30,23 @@ public static class MovementSystem
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
         .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor, CPosition, CPlayerScale>();
 
-    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld)
+    // How strongly the weather wind pushes the player (rain wind is in world
+    // units/sec for the particle field, so it is scaled down for movement).
+    private const float WindMoveFactor = 0.08f;
+
+    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector2 wind, float moveSpeedScale)
     {
         world.Query(in PlayerQuery, (ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, ref CArmor armor, ref CPlayerScale scale) =>
         {
             HandleWallRun(ref pos, ref vel, ref phys, ref parkour, input, voxelWorld, scale.Value);
 
             Vector3 horizontalVelocity = CalculateMovement(ref input, ref phys, ref parkour, ref vel, dt, scale.Value);
+            horizontalVelocity *= moveSpeedScale;
+
+            // Weather wind pushes the player horizontally (super rain only).
+            Vector3 windPush = new Vector3(wind.X, 0, wind.Y) * WindMoveFactor;
+            if (!phys.IsFlying)
+                horizontalVelocity += windPush;
 
             vel.Value = new Vector3(horizontalVelocity.X, vel.Value.Y, horizontalVelocity.Z);
 

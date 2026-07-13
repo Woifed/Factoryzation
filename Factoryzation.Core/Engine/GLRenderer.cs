@@ -36,6 +36,7 @@ public sealed class GLRenderer : IDisposable
     private int _timeLoc;
     private int _ambientLoc;
     private int _diffuseLoc;
+    private int _rainBlurLoc;
 
     private uint _crosshairProgram;
     private uint _crosshairVao;
@@ -73,6 +74,23 @@ public sealed class GLRenderer : IDisposable
     private int _afterimageIntensityLoc;
     private int _afterimageAspectLoc;
 
+    private uint _sceneFbo;
+    private uint _sceneColor;
+    private uint _sceneDepth;
+    private int _fboWidth;
+    private int _fboHeight;
+
+    private uint _blurProgram;
+    private uint _blurVao;
+    private int _blurSceneLoc;
+    private int _blurDepthLoc;
+    private int _blurResLoc;
+    private int _blurBlurLoc;
+    private int _blurNearLoc;
+    private int _blurFarLoc;
+    private int _blurMaxRadiusLoc;
+    private int _blurTimeLoc;
+
     private TextureAtlas? _atlas;
     private TextRenderer? _text;
     private Frustum _frustum;
@@ -104,6 +122,8 @@ public sealed class GLRenderer : IDisposable
         SetupSunVAO();
         CompileAfterimageShader();
         SetupAfterimageVAO();
+        CompileBlurShader();
+        SetupBlurVAO();
 
         _fallingVao = _gl.GenVertexArray();
         _fallingVbo = _gl.GenBuffer();
@@ -156,6 +176,7 @@ public sealed class GLRenderer : IDisposable
         _timeLoc = _gl.GetUniformLocation(_shaderProgram, "uTime");
         _ambientLoc = _gl.GetUniformLocation(_shaderProgram, "uAmbient");
         _diffuseLoc = _gl.GetUniformLocation(_shaderProgram, "uDiffuse");
+        _rainBlurLoc = _gl.GetUniformLocation(_shaderProgram, "uRainBlur");
     }
 
     private void CompileCrosshairShader()
@@ -345,11 +366,14 @@ public sealed class GLRenderer : IDisposable
         }
     }
 
-    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor)
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f)
     {
+        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
+        _gl.Viewport(0, 0, (uint)_fboWidth, (uint)_fboHeight);
         _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
-        RenderSun(view, projection, lightDir, skyColor, sunsetColor, zenithColor);
+        if (renderSun)
+            RenderSun(view, projection, lightDir, skyColor, sunsetColor, zenithColor);
 
         _gl.UseProgram(_shaderProgram);
 
@@ -364,6 +388,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform1(_timeLoc, time);
         _gl.Uniform1(_ambientLoc, ambient);
         _gl.Uniform1(_diffuseLoc, diffuse);
+        _gl.Uniform1(_rainBlurLoc, rainBlur);
 
         _atlas?.Bind(TextureUnit.Texture0);
 
@@ -390,6 +415,14 @@ public sealed class GLRenderer : IDisposable
         _gl.DepthMask(true);
         _gl.DepthFunc(DepthFunction.Less);
         _gl.Disable(EnableCap.Blend);
+
+        // Copy depth into the default framebuffer so overlays (block highlight,
+        // etc.) still depth-test correctly against the world.
+        _gl.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _sceneFbo);
+        _gl.BindFramebuffer(FramebufferTarget.DrawFramebuffer, 0);
+        _gl.BlitFramebuffer(0, 0, _fboWidth, _fboHeight, 0, 0, _fboWidth, _fboHeight,
+            ClearBufferMask.DepthBufferBit, BlitFramebufferFilter.Nearest);
+        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
     }
 
     private const int ChunkSize = 32;
@@ -409,7 +442,7 @@ public sealed class GLRenderer : IDisposable
         }
     }
 
-    public unsafe void RenderFallingBlocks(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<World.FallingBlock> blocks, float ambient, float diffuse)
+    public unsafe void RenderFallingBlocks(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<World.FallingBlock> blocks, float ambient, float diffuse, float rainBlur = 0f)
     {
         if (blocks.Count == 0) return;
 
@@ -424,6 +457,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform1(_isOpaqueLoc, 1);
         _gl.Uniform1(_ambientLoc, ambient);
         _gl.Uniform1(_diffuseLoc, diffuse);
+        _gl.Uniform1(_rainBlurLoc, rainBlur);
 
         _gl.Disable(EnableCap.Blend);
         _gl.Disable(EnableCap.CullFace);
@@ -844,6 +878,101 @@ public sealed class GLRenderer : IDisposable
         _gl.EnableVertexAttribArray(0);
 
         _gl.BindVertexArray(0);
+    }
+
+    private void CompileBlurShader()
+    {
+        _blurProgram = ShaderHelper.CompileProgram(_gl, "Shaders/blur.vert", "Shaders/blur.frag");
+        _blurSceneLoc = _gl.GetUniformLocation(_blurProgram, "uScene");
+        _blurDepthLoc = _gl.GetUniformLocation(_blurProgram, "uDepth");
+        _blurResLoc = _gl.GetUniformLocation(_blurProgram, "uResolution");
+        _blurBlurLoc = _gl.GetUniformLocation(_blurProgram, "uBlur");
+        _blurNearLoc = _gl.GetUniformLocation(_blurProgram, "uNear");
+        _blurFarLoc = _gl.GetUniformLocation(_blurProgram, "uFar");
+        _blurMaxRadiusLoc = _gl.GetUniformLocation(_blurProgram, "uMaxRadius");
+        _blurTimeLoc = _gl.GetUniformLocation(_blurProgram, "uTime");
+    }
+
+    private unsafe void SetupBlurVAO()
+    {
+        _blurVao = _gl.GenVertexArray();
+        _gl.BindVertexArray(_blurVao);
+        _gl.BindVertexArray(0);
+    }
+
+    private unsafe void InitSceneFbo(int width, int height)
+    {
+        _fboWidth = System.Math.Max(1, width);
+        _fboHeight = System.Math.Max(1, height);
+
+        if (_sceneFbo == 0)
+            _sceneFbo = _gl.GenFramebuffer();
+
+        if (_sceneColor != 0)
+            _gl.DeleteTexture(_sceneColor);
+        if (_sceneDepth != 0)
+            _gl.DeleteTexture(_sceneDepth);
+
+        _sceneColor = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, _sceneColor);
+        _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba8,
+            (uint)_fboWidth, (uint)_fboHeight, 0, PixelFormat.Rgba, PixelType.UnsignedByte, null);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+
+        _sceneDepth = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, _sceneDepth);
+        _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.DepthComponent24,
+            (uint)_fboWidth, (uint)_fboHeight, 0, PixelFormat.DepthComponent, PixelType.Float, null);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+
+        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0, TextureTarget.Texture2D, _sceneColor, 0);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthAttachment, TextureTarget.Texture2D, _sceneDepth, 0);
+        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+    }
+
+    public void Resize(int width, int height)
+    {
+        InitSceneFbo(width, height);
+    }
+
+    public unsafe void PresentBlur(float rainBlur, float near, float far, float time, float maxRadius = 14f)
+    {
+        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        _gl.Viewport(0, 0, (uint)_fboWidth, (uint)_fboHeight);
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.DepthMask(false);
+        _gl.Disable(EnableCap.Blend);
+
+        _gl.UseProgram(_blurProgram);
+        _gl.ActiveTexture(TextureUnit.Texture0);
+        _gl.BindTexture(TextureTarget.Texture2D, _sceneColor);
+        _gl.ActiveTexture(TextureUnit.Texture1);
+        _gl.BindTexture(TextureTarget.Texture2D, _sceneDepth);
+
+        _gl.Uniform1(_blurSceneLoc, 0);
+        _gl.Uniform1(_blurDepthLoc, 1);
+        _gl.Uniform2(_blurResLoc, (float)_fboWidth, (float)_fboHeight);
+        _gl.Uniform1(_blurBlurLoc, rainBlur);
+        _gl.Uniform1(_blurNearLoc, near);
+        _gl.Uniform1(_blurFarLoc, far);
+        _gl.Uniform1(_blurMaxRadiusLoc, maxRadius);
+        _gl.Uniform1(_blurTimeLoc, time);
+
+        _gl.BindVertexArray(_blurVao);
+        _gl.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        _gl.BindVertexArray(0);
+
+        _gl.DepthMask(true);
+        _gl.Enable(EnableCap.DepthTest);
     }
 
     public unsafe void RenderAfterimage(float intensity, float aspectRatio)
@@ -1659,6 +1788,12 @@ public sealed class GLRenderer : IDisposable
         _gl.DeleteVertexArray(_vao);
         _gl.DeleteProgram(_shaderProgram);
 
+        if (_sceneFbo != 0) _gl.DeleteFramebuffer(_sceneFbo);
+        if (_sceneColor != 0) _gl.DeleteTexture(_sceneColor);
+        if (_sceneDepth != 0) _gl.DeleteTexture(_sceneDepth);
+        _gl.DeleteVertexArray(_blurVao);
+        _gl.DeleteProgram(_blurProgram);
+
         _gl.DeleteVertexArray(_crosshairVao);
         _gl.DeleteBuffer(_crosshairVbo);
         _gl.DeleteProgram(_crosshairProgram);
@@ -1685,6 +1820,116 @@ public sealed class GLRenderer : IDisposable
         _atlas?.Dispose();
     }
 
+    public unsafe void RenderChat(IReadOnlyList<ChatMessage> messages, bool open, string input, float currentTime, string[] suggestions = null, int selectedIndex = 0)
+    {
+        if (!open && (messages == null || messages.Count == 0))
+            return;
+
+        // When closed, only show messages sent within the last few seconds.
+        if (!open)
+        {
+            float last = messages[messages.Count - 1].Time;
+            if (currentTime - last >= 10f)
+                return;
+        }
+
+        suggestions ??= Array.Empty<string>();
+        int sugCount = suggestions.Length;
+
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
+        float px = 0.006f;
+        float lineH = 6f * px;
+        float lineGap = 2.5f * px;
+        float x = -0.97f;
+        float baseY = -0.66f;
+
+        const int maxLines = 12;
+        int count = System.Math.Min(messages.Count, maxLines);
+        var visible = new List<(string Text, Vector3 Color)>();
+        for (int i = messages.Count - count; i < messages.Count; i++)
+            visible.Add((messages[i].Text, messages[i].Color));
+
+        int totalLines = visible.Count + sugCount + (open ? 1 : 0);
+        if (totalLines == 0)
+        {
+            _gl.BindVertexArray(0);
+            _gl.Disable(EnableCap.Blend);
+            _gl.Enable(EnableCap.DepthTest);
+            return;
+        }
+
+        float panelX = -0.98f;
+        float panelW = 1.62f;
+        float inputGap = (lineH + lineGap);
+        float panelH = totalLines * (lineH + lineGap) + 0.02f + inputGap;
+        float panelBottom = baseY - lineH - 0.01f;
+        _text!.DrawQuad(panelX, panelBottom, panelW, panelH, 0f, 0f, 0f, 0.5f);
+
+        for (int k = 0; k < visible.Count; k++)
+        {
+            var entry = visible[visible.Count - 1 - k];
+            float y = baseY + (sugCount + 1 + k) * (lineH + lineGap);
+            _text.DrawText(entry.Text, x, y, px, entry.Color.X, entry.Color.Y, entry.Color.Z);
+        }
+
+        if (open)
+        {
+            bool blink = (int)(currentTime * 2f) % 2 == 0;
+            string caret = blink ? "_" : " ";
+            _text.DrawText("> " + input + caret, x, baseY, px, 1f, 1f, 1f);
+        }
+
+        // Command suggestion menu (Minecraft-style), shown above the input line,
+        // positioned over the insertion point (end of the typed text).
+        // The box is sized to exactly wrap the text rows so alignment is automatic.
+        if (sugCount > 0)
+        {
+            float rowH = lineH + lineGap;
+            float caretX = x + TextHelper.MeasureWidth("> " + input, px);
+            float maxLabelW = 0f;
+            string[] disp = new string[sugCount];
+            for (int s = 0; s < sugCount; s++)
+            {
+                string name = suggestions[s];
+                if (name.StartsWith("/")) name = name.Substring(1);
+                disp[s] = name;
+                maxLabelW = System.Math.Max(maxLabelW, TextHelper.MeasureWidth(name, px));
+            }
+            float sugW = System.Math.Min(maxLabelW + 0.02f, 0.6f);
+            float sugX = System.Math.Min(caretX, 0.64f - sugW);
+            if (sugX < -0.97f) sugX = -0.97f;
+
+            float bottomAnchor = baseY + inputGap + lineH * 0.5f;
+            float[] anchorY = new float[sugCount];
+            for (int s = 0; s < sugCount; s++)
+                anchorY[s] = bottomAnchor + (sugCount - 1 - s) * rowH;
+
+            float padY = 0.006f;
+            float boxTop = anchorY[0] + padY;
+            float boxBottom = anchorY[sugCount - 1] - lineH - padY;
+            float sugH = boxTop - boxBottom;
+
+            _text.DrawQuad(sugX, boxBottom, sugW, sugH, 0.05f, 0.1f, 0.18f, 0.85f);
+            for (int s = 0; s < sugCount; s++)
+            {
+                bool selected = s == selectedIndex;
+                Vector3 col = selected ? new Vector3(1f, 1f, 0.6f) : new Vector3(0.7f, 0.85f, 1f);
+                _text.DrawText(disp[s], sugX + 0.01f, anchorY[s], px, col.X, col.Y, col.Z);
+            }
+        }
+
+        _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.DepthTest);
+    }
+
     public unsafe void RenderFps(int fps, Vector3 playerPos, int chunkCount, float dayTime)
     {
         _gl.Disable(EnableCap.DepthTest);
@@ -1696,9 +1941,7 @@ public sealed class GLRenderer : IDisposable
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
         float px = 0.010f;
-        float charW = 4 * px;
         float lineH = 7 * px;
-        float charGap = 2 * px;
         float lineGap = 3 * px;
         float padX = 4 * px;
         float padY = 1 * px;
@@ -1711,11 +1954,14 @@ public sealed class GLRenderer : IDisposable
         string chunkText = $"Chunks {chunkCount}";
         string[] lines = [fpsText, posText, chunkText, timeText];
 
-        int maxLen = 0;
+        float maxW = 0f;
         foreach (var l in lines)
-            if (l.Length > maxLen) maxLen = l.Length;
+        {
+            float w = TextHelper.MeasureWidth(l, px);
+            if (w > maxW) maxW = w;
+        }
 
-        float panelW = maxLen * (charW + charGap) + padX * 2;
+        float panelW = maxW + padX * 2;
         float panelH = lines.Length * lineH + (lines.Length - 1) * lineGap + padY * 2;
         float panelX = -1f;
         float panelY = 1f - panelH;
@@ -1730,40 +1976,21 @@ public sealed class GLRenderer : IDisposable
             float x = textX;
             float y = textY - line * (lineH + lineGap);
 
-            for (int c = 0; c < lines[line].Length; c++)
+            if (line == 0)
             {
-                char ch = lines[line][c];
-                float r = 1f, g = 1f, b = 1f;
-
-                if (line == 0 && c < 3)
-                {
-                    r = 0.3f; g = 1f; b = 0.3f;
-                }
-                if (line == 3 && c < 4)
-                {
-                    r = 1f; g = 0.9f; b = 0.3f;
-                }
-
-                if (ch >= '0' && ch <= '9')
-                    _text.DrawDigit(ch - '0', x, y, px, r, g, b);
-                else if (ch >= 'A' && ch <= 'Z')
-                    _text.DrawUpperChar(ch, x, y, px, r, g, b);
-                else if (ch >= 'a' && ch <= 'z')
-                    _text.DrawLowerChar(ch, x, y, px, r, g, b);
-                else if (ch == '.')
-                    _text.DrawPixel(x, y, px, r, g, b);
-                else if (ch == ':')
-                {
-                    _text.DrawPixel(x, y - px, px, r, g, b);
-                    _text.DrawPixel(x, y - 3 * px, px, r, g, b);
-                }
-                else if (ch == '-')
-                {
-                    _text.DrawPixel(x, y - 2 * px, px, r, g, b);
-                    _text.DrawPixel(x + px, y - 2 * px, px, r, g, b);
-                }
-
-                x += charW + charGap;
+                _text.DrawText("FPS", x, y, px, 0.3f, 1f, 0.3f);
+                float labelW = TextHelper.MeasureWidth("FPS", px);
+                _text.DrawText(fpsText.Substring(3), x + labelW, y, px, 1f, 1f, 1f);
+            }
+            else if (line == 3)
+            {
+                _text.DrawText("TIME", x, y, px, 1f, 0.9f, 0.3f);
+                float labelW = TextHelper.MeasureWidth("TIME", px);
+                _text.DrawText(timeText.Substring(4), x + labelW, y, px, 1f, 1f, 1f);
+            }
+            else
+            {
+                _text.DrawText(lines[line], x, y, px, 1f, 1f, 1f);
             }
         }
 

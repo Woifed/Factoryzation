@@ -16,8 +16,8 @@ public sealed class Inventory
     private readonly BlockId[] _gridBlocks = new BlockId[GridSize];
     private readonly ItemId[] _gridItems = new ItemId[GridSize];
     private readonly int[] _gridCounts = new int[GridSize];
-    private readonly GameMode _mode;
-    private readonly bool _isCreative;
+    private GameMode _mode;
+    private bool _isCreative;
 
     private BlockId _heldBlock = BlockId.Air;
     private ItemId _heldItem = ItemId.None;
@@ -38,6 +38,12 @@ public sealed class Inventory
 
     public GameMode Mode => _mode;
     public bool IsCreative => _isCreative;
+
+    public void SetMode(GameMode mode)
+    {
+        _mode = mode;
+        _isCreative = mode == GameMode.Creative;
+    }
 
     public BlockId HeldBlock => _heldBlock;
     public ItemId HeldItem => _heldItem;

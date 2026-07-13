@@ -43,6 +43,7 @@ public class Game : IDisposable
 
     private bool _lastLeftButton;
     private bool _lastRightButton;
+    private float _fireCooldown;
 
     private Vector3Int? _miningTarget;
     private float _miningProgress;
@@ -63,6 +64,10 @@ public class Game : IDisposable
     private int _creativeScrollOffset;
 
     private GameMode _gameMode = GameMode.Survival;
+
+    private Chat _chat = new();
+    private bool _chatSuppressNextChar;
+    private int _chatSuggestionIndex;
 
     private float _doubleSpaceTimer;
     private const float DoubleSpaceWindow = 0.3f;
@@ -85,6 +90,17 @@ public class Game : IDisposable
 
     private WeaponRenderer? _weaponRenderer;
     private FallingTreeManager? _fallingTree;
+    private RainRenderer? _rainRenderer;
+
+    private enum WeatherType { Clear, Rain, Thunder, SuperRain }
+    private WeatherType _weather = WeatherType.Clear;
+    private float _rainSpeed = 38f;
+    private float _rainDensity = 0.8f;
+    private Vector2 _rainWind = Vector2.Zero;
+    private float _superRainBlur;
+    private float _lightningFlash;
+    private float _lightningTimer;
+    private WeatherType _prevWeather = WeatherType.Clear;
 
     private float _aspectRatio = CameraSyncSystem.DefaultAspectRatio;
 
@@ -143,6 +159,10 @@ public class Game : IDisposable
 
             _renderer = new GLRenderer();
             _renderer.Initialize(_gl);
+            _renderer.Resize(size.X, size.Y);
+
+            _rainRenderer = new RainRenderer();
+            _rainRenderer.Initialize(_gl);
 
             _weaponRenderer = new WeaponRenderer(new ResourceLocator());
             _weaponRenderer.Initialize(_gl);
@@ -161,6 +181,7 @@ public class Game : IDisposable
             if (_keyboard != null)
             {
                 _keyboard.KeyDown += OnKeyDown;
+                _keyboard.KeyChar += OnKeyChar;
             }
 
             if (_mouse != null)
@@ -196,6 +217,62 @@ public class Game : IDisposable
                     _menu!.State = GameState.MainMenu;
                 }
 
+            }
+            return;
+        }
+
+        // Chat is open: only chat-related keys are handled here, everything else is
+        // captured as text via the KeyChar event and must NOT affect the game.
+        if (_chat != null && _chat.IsOpen)
+        {
+            if (key == Key.Escape)
+            {
+                _chat.Close();
+                _mouseCaptured = true;
+                if (_mouse != null)
+                {
+                    _lastMousePos = _mouse.Position;
+                    _mouse.Cursor.CursorMode = CursorMode.Disabled;
+                }
+            }
+            else if (key == Key.Enter || key == Key.KeypadEnter)
+            {
+                string submitted = _chat.Submit();
+                _mouseCaptured = true;
+                if (_mouse != null)
+                {
+                    _lastMousePos = _mouse.Position;
+                    _mouse.Cursor.CursorMode = CursorMode.Disabled;
+                }
+                if (!string.IsNullOrWhiteSpace(submitted))
+                    ExecuteChatCommand(submitted);
+            }
+            else if (key == Key.Backspace)
+            {
+                _chat.Backspace();
+                _chatSuggestionIndex = 0;
+            }
+            else if (key == Key.Tab)
+            {
+                InsertSelectedSuggestion();
+            }
+            else if (key == Key.Up)
+            {
+                string[] s = GetSuggestions(_chat.Input);
+                if (s.Length > 0)
+                {
+                    _chatSuggestionIndex--;
+                    if (_chatSuggestionIndex < 0) _chatSuggestionIndex = s.Length - 1;
+                }
+            }
+            else if (key == Key.Down)
+            {
+                string[] s = GetSuggestions(_chat.Input);
+                if (s.Length > 0)
+                {
+                    _chatSuggestionIndex++;
+                    if (_chatSuggestionIndex >= s.Length) _chatSuggestionIndex = 0;
+                }
             }
             return;
         }
@@ -287,33 +364,41 @@ public class Game : IDisposable
 
         if (key == Key.R)
         {
-            _weaponRenderer?.TriggerReload();
+            if (IsHoldingWeapon())
+                _weaponRenderer?.TriggerReload();
+        }
+
+        if (key == Key.F)
+        {
+            if (IsHoldingWeapon())
+                _weaponRenderer?.TriggerInspect();
         }
 
         if (key == Key.T)
         {
-            _dayTimeMultiplier = _dayTimeMultiplier >= 2f ? 1f : 30f;
+            _chat.Open();
+            _chatSuggestionIndex = 0;
+            _chatSuppressNextChar = true;
+            _mouseCaptured = false;
+            if (_mouse != null)
+                _mouse.Cursor.CursorMode = CursorMode.Normal;
+            return;
         }
+    }
 
-        if (key == Key.Equal)
+    private void OnKeyChar(IKeyboard keyboard, char c)
+    {
+        if (_gameState != GameState.Playing) return;
+        if (_chat == null || !_chat.IsOpen) return;
+        if (_chatSuppressNextChar)
         {
-            var entity = _ecs!.GetPlayerEntity();
-            if (entity.IsAlive())
-            {
-                var s = entity.Get<CPlayerScale>();
-                s.Value = MathF.Min(s.Value + 0.1f, 5.0f);
-                entity.Set(s);
-            }
+            _chatSuppressNextChar = false;
+            return;
         }
-        if (key == Key.Minus)
+        if (c >= 32 && c != 0xFFFF)
         {
-            var entity = _ecs!.GetPlayerEntity();
-            if (entity.IsAlive())
-            {
-                var s = entity.Get<CPlayerScale>();
-                s.Value = MathF.Max(s.Value - 0.1f, 0.1f);
-                entity.Set(s);
-            }
+            _chat.AppendChar(c);
+            _chatSuggestionIndex = 0;
         }
     }
 
@@ -342,14 +427,6 @@ public class Game : IDisposable
                 }
             }
             return;
-        }
-
-        if (button == MouseButton.Left && _mouseCaptured)
-        {
-            if (_inventory != null && _inventory.IsItem(_selectedSlot))
-            {
-                _weaponRenderer?.ToggleIdle();
-            }
         }
 
         if (_inventoryOpen && button == MouseButton.Left)
@@ -404,6 +481,8 @@ public class Game : IDisposable
             return;
         }
 
+        if (_chat != null && _chat.IsOpen) return;
+
         if (_inventoryOpen)
         {
             int scrollDelta = scroll.Y > 0 ? -1 : scroll.Y < 0 ? 1 : 0;
@@ -444,8 +523,8 @@ public class Game : IDisposable
 
         _weaponRenderer?.SetWeaponOffset(ItemId.MP5, new ModelOffset
         {
-            Position = new Vector3(0.25f, -0.25f, -0.5f),
-            Rotation = Vector3.Zero,
+            Position = new Vector3(0.37000006f, -0.57000005f, -0.95999956f),
+            Rotation = new Vector3(72f, -48f, 78f),
             Scale = Vector3.One
         });
 
@@ -590,6 +669,8 @@ public class Game : IDisposable
 
             _sunDir = ComputeSunDirection(_dayTime);
 
+            UpdateRainWeather(deltaTime);
+
             _frameCount++;
             _fpsTimer += dt;
             if (_fpsTimer >= 1.0)
@@ -605,7 +686,7 @@ public class Game : IDisposable
             if (_gameState != GameState.Playing || _ecs == null || _world == null) return;
 
             Vector3 moveInput = Vector3.Zero;
-            if (_keyboard != null)
+            if (!_chat.IsOpen && _keyboard != null)
             {
                 if (_keyboard.IsKeyPressed(Key.W)) moveInput.Z += 1;
                 if (_keyboard.IsKeyPressed(Key.S)) moveInput.Z -= 1;
@@ -613,7 +694,7 @@ public class Game : IDisposable
                 if (_keyboard.IsKeyPressed(Key.D)) moveInput.X += 1;
             }
 
-            bool spaceHeld = _keyboard?.IsKeyPressed(Key.Space) ?? false;
+            bool spaceHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.Space) ?? false);
             bool jumpPressed = spaceHeld && !_lastSpaceState;
             _lastSpaceState = spaceHeld;
 
@@ -641,8 +722,8 @@ public class Game : IDisposable
                 }
             }
 
-            bool sprintHeld = _keyboard?.IsKeyPressed(Key.ControlLeft) ?? false;
-            bool crouchHeld = _keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false;
+            bool sprintHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ControlLeft) ?? false);
+            bool crouchHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
 
             bool flyUpHeld = false;
             bool flyDownHeld = false;
@@ -666,7 +747,21 @@ public class Game : IDisposable
             };
 
             _ecs!.SetPlayerInput(input);
-            _ecs.UpdateSystems(deltaTime, _world!, _aspectRatio);
+            Vector2 weatherWind = _weather == WeatherType.SuperRain
+                ? _rainWind
+                : Vector2.Zero;
+
+            // Don't push the player with weather wind while underground / under
+            // a roof: cast upward and cancel the wind if the sky is blocked.
+            if (weatherWind != Vector2.Zero)
+            {
+                var pEye = _ecs.GetPlayerEyePosition();
+                bool skyBlocked = _world.Raycast(pEye.Value, Vector3.UnitY, 64f, out _, out _, out _);
+                if (skyBlocked)
+                    weatherWind = Vector2.Zero;
+            }
+            float moveSpeedScale = _weather == WeatherType.Thunder ? 0.8f : 1.0f;
+            _ecs.UpdateSystems(deltaTime, _world!, _aspectRatio, weatherWind, moveSpeedScale);
 
             float yawRad = _yaw * MathHelper.Deg2Rad;
             float pitchRad = _pitch * MathHelper.Deg2Rad;
@@ -732,6 +827,14 @@ public class Game : IDisposable
         bool rightClicked = rightDown && !_lastRightButton;
         _lastRightButton = rightDown;
 
+        bool holdingWeapon = IsHoldingWeapon();
+        CameraSyncSystem.AimActive = holdingWeapon && rightDown;
+
+        if (holdingWeapon && _weaponRenderer != null)
+        {
+            HandleWeaponActions(deltaTime, leftDown, leftClicked, rightDown, rightClicked);
+            return;
+        }
         var eye = _ecs.GetPlayerEyePosition();
         var moveInput = _ecs.GetPlayerInput();
         var (forward, _, _) = CameraSyncSystem.GetOrientation(moveInput);
@@ -1043,6 +1146,34 @@ public class Game : IDisposable
         }
     }
 
+    private bool IsHoldingWeapon()
+    {
+        if (_inventory == null || !_inventory.IsItem(_selectedSlot)) return false;
+        var id = _inventory.GetItem(_selectedSlot);
+        return ItemRegistry.Get(id).Category == ItemCategory.Weapon;
+    }
+
+    private float GetHeldWeaponAttackSpeed()
+    {
+        if (_inventory == null || !_inventory.IsItem(_selectedSlot)) return 4f;
+        return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).AttackSpeed;
+    }
+
+    private void HandleWeaponActions(float deltaTime, bool leftDown, bool leftClicked, bool rightDown, bool rightClicked)
+    {
+        var wr = _weaponRenderer!;
+
+        wr.TriggerAim(rightDown);
+
+        _fireCooldown -= deltaTime;
+        if (leftDown && _fireCooldown <= 0f)
+        {
+            wr.TriggerShoot();
+            float attackSpeed = GetHeldWeaponAttackSpeed();
+            _fireCooldown = attackSpeed > 0f ? 1f / attackSpeed : 0.25f;
+        }
+    }
+
     private static bool DetermineStairUpsideDown(Vector3Int hitNormal, Vector3 hitPoint, Vector3Int hitBlock)
     {
         if (hitNormal.Y > 0.5f)
@@ -1314,6 +1445,7 @@ public class Game : IDisposable
             _weaponRenderer.SetCurrentWeapon(ItemId.None);
         }
 
+        _weaponRenderer.SetCameraRotation(_yaw, _pitch);
         _weaponRenderer.Update(deltaTime);
     }
 
@@ -1396,10 +1528,354 @@ public class Game : IDisposable
         }
     }
 
+    private const float MaxRainParticles = 20000f;
+
+    // Evolving weather: speed, density and wind vary smoothly over time (gusts)
+    // so the rain never looks perfectly uniform or static.
+    private void UpdateRainWeather(float dt)
+    {
+        float t = _totalTime;
+
+        // Speed gusts: layered sines give irregular but smooth variation.
+        float speedGust = 0.5f + 0.5f * MathF.Sin(t * 0.27f) * MathF.Sin(t * 0.13f + 1.3f);
+
+        // Density gusts: weaker/denser rain alternating.
+        float densGust = 0.5f + 0.5f * MathF.Sin(t * 0.19f + 0.7f);
+
+        // Wind: slowly rotating direction with a pulsing strength.
+        float windAngle = t * 0.05f;
+        float windStrength = 5f + 11f * (0.5f + 0.5f * MathF.Sin(t * 0.11f + 2.1f));
+
+        if (_weather == WeatherType.Thunder)
+        {
+            // Thunderstorm: rain falls faster and denser, wind blows much harder.
+            _rainSpeed = 50f + 34f * speedGust;
+            _rainDensity = (13000f + 2000f * densGust) / MaxRainParticles;
+            _rainWind = new Vector2(MathF.Cos(windAngle), MathF.Sin(windAngle)) * (windStrength + 28f + 16f * densGust);
+
+            // Random lightning: strikes roughly every few minutes, like real storms.
+            // On entering the storm, schedule the first strike after a delay.
+            if (_prevWeather != WeatherType.Thunder)
+                _lightningTimer = 120f + (float)Random.Shared.NextDouble() * 120f;
+            if (_lightningTimer <= 0f && _lightningFlash <= 0f)
+            {
+                _lightningFlash = 1f;
+                _lightningTimer = 120f + (float)Random.Shared.NextDouble() * 120f;
+            }
+            _lightningTimer -= dt;
+            _lightningFlash = MathF.Max(0f, _lightningFlash - dt * 4f);
+        }
+        else if (_weather == WeatherType.SuperRain)
+        {
+            // Rainworld-style super rain: extremely fast and dense, hard wind, no lightning.
+            _rainSpeed = 110f + 60f * speedGust;
+            _rainDensity = 1f;
+            _rainWind = new Vector2(MathF.Cos(windAngle), MathF.Sin(windAngle)) * (windStrength + 40f + 20f * densGust);
+            _lightningFlash = 0f;
+            _lightningTimer = 0f;
+        }
+        else if (_weather == WeatherType.Rain)
+        {
+            _rainSpeed = 28f + 26f * speedGust;
+            _rainDensity = (6000f + 2000f * densGust) / MaxRainParticles;
+            _rainWind = new Vector2(MathF.Cos(windAngle), MathF.Sin(windAngle)) * windStrength;
+            _lightningFlash = 0f;
+            _lightningTimer = 0f;
+        }
+        else
+        {
+            _lightningFlash = 0f;
+            _lightningTimer = 0f;
+        }
+
+        _prevWeather = _weather;
+    }
+
+    private static readonly (string Name, string[] Args)[] CommandDefs =
+    {
+        ("/weather", new[] { "clear", "rain", "thunder", "superrain" }),
+        ("/time", new[] { "speed", "set" }),
+        ("/gm", new[] { "0", "1", "creative", "survival" }),
+        ("/scale", new[] { "set" }),
+    };
+
+    private static string[] GetSuggestions(string input)
+    {
+        int lastSpace = input.LastIndexOf(' ');
+        string current = lastSpace >= 0 ? input.Substring(lastSpace + 1) : input;
+
+        if (lastSpace < 0)
+        {
+            return CommandDefs
+                .Select(c => c.Name)
+                .Where(n => n.StartsWith(current, StringComparison.OrdinalIgnoreCase) && n.Length > current.Length)
+                .ToArray();
+        }
+
+        // Only suggest the first argument of a command; deeper values have no fixed options.
+        string[] before = input.Substring(0, lastSpace)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (before.Length != 1) return Array.Empty<string>();
+
+        var def = CommandDefs.FirstOrDefault(c => c.Name.Equals(before[0], StringComparison.OrdinalIgnoreCase));
+        if (def.Name == null) return Array.Empty<string>();
+        return def.Args
+            .Where(a => a.StartsWith(current, StringComparison.OrdinalIgnoreCase) && a.Length > current.Length)
+            .ToArray();
+    }
+
+    private void InsertSelectedSuggestion()
+    {
+        string input = _chat.Input;
+        string[] matches = GetSuggestions(input);
+        if (matches.Length == 0) return;
+
+        int idx = _chatSuggestionIndex;
+        if (idx < 0 || idx >= matches.Length) idx = 0;
+        string selected = matches[idx];
+
+        int lastSpace = input.LastIndexOf(' ');
+        string baseText = lastSpace >= 0 ? input.Substring(0, lastSpace + 1) : "";
+        _chat.SetInput(baseText + selected);
+        _chatSuggestionIndex = 0;
+    }
+
+    private static string CommonPrefix(string[] values)
+    {
+        if (values.Length == 0) return "";
+        string prefix = values[0];
+        for (int v = 1; v < values.Length; v++)
+        {
+            int i = 0;
+            while (i < prefix.Length && i < values[v].Length &&
+                   char.ToLowerInvariant(prefix[i]) == char.ToLowerInvariant(values[v][i]))
+                i++;
+            prefix = prefix.Substring(0, i);
+        }
+        return prefix;
+    }
+
+    private void ExecuteChatCommand(string raw)
+    {
+        string text = raw.Trim();
+        if (text.Length == 0) return;
+
+        float time = _totalTime;
+        Vector3 echoColor = new(0.7f, 0.7f, 0.35f);
+        Vector3 okColor = new(0.4f, 1f, 0.4f);
+        Vector3 errColor = new(1f, 0.35f, 0.35f);
+        Vector3 chatColor = new(0.85f, 0.85f, 0.85f);
+
+        if (!text.StartsWith('/'))
+        {
+            _chat.AddMessage(text, chatColor, time);
+            return;
+        }
+
+        _chat.AddMessage(text, echoColor, time);
+
+        var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return;
+
+        string cmd = parts[0].ToLowerInvariant();
+
+        try
+        {
+            switch (cmd)
+            {
+                case "/weather":
+                    HandleWeatherCommand(parts, okColor, errColor, time);
+                    break;
+                case "/time":
+                    HandleTimeCommand(parts, okColor, errColor, time);
+                    break;
+                case "/gm":
+                    HandleGmCommand(parts, okColor, errColor, time);
+                    break;
+                case "/scale":
+                    HandleScaleCommand(parts, okColor, errColor, time);
+                    break;
+                default:
+                    _chat.AddMessage($"Unknown command: {cmd}", errColor, time);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _chat.AddMessage($"Error: {ex.Message}", errColor, time);
+        }
+    }
+
+    private void HandleWeatherCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+    {
+        if (parts.Length < 2)
+        {
+            _chat.AddMessage("Usage: /weather <clear|rain|thunder>", errColor, time);
+            return;
+        }
+
+        string w = parts[1].ToLowerInvariant();
+        if (w == "clear")
+        {
+            _weather = WeatherType.Clear;
+            _chat.AddMessage("Weather set to clear", okColor, time);
+        }
+        else if (w == "rain")
+        {
+            _weather = WeatherType.Rain;
+            _chat.AddMessage("Weather set to rain", okColor, time);
+        }
+        else if (w == "thunder")
+        {
+            _weather = WeatherType.Thunder;
+            _chat.AddMessage("Weather set to thunder", okColor, time);
+        }
+        else if (w == "superrain")
+        {
+            _weather = WeatherType.SuperRain;
+            _chat.AddMessage("Weather set to super rain", okColor, time);
+        }
+        else
+        {
+            _chat.AddMessage($"Unknown weather: {w}", errColor, time);
+        }
+    }
+
+    private void HandleTimeCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+    {
+        if (parts.Length < 3)
+        {
+            _chat.AddMessage("Usage: /time <speed|set> <value>", errColor, time);
+            return;
+        }
+
+        string sub = parts[1].ToLowerInvariant();
+
+        if (sub == "speed")
+        {
+            if (!float.TryParse(parts[2], System.Globalization.CultureInfo.InvariantCulture, out float speed) || speed <= 0f)
+            {
+                _chat.AddMessage("Invalid speed. Use a positive number, e.g. /time speed 2", errColor, time);
+                return;
+            }
+
+            _dayTimeMultiplier = speed;
+            _chat.AddMessage($"Time speed set to {speed}x", okColor, time);
+        }
+        else if (sub == "set")
+        {
+            string value = parts[2];
+            if (value.Length != 4 || !int.TryParse(value, out int packed) || packed < 0 || packed > 2359)
+            {
+                _chat.AddMessage("Invalid time. Use HHMM, e.g. /time set 1000 or /time set 0300", errColor, time);
+                return;
+            }
+
+            int hh = packed / 100;
+            int mm = packed % 100;
+            if (hh >= 24 || mm >= 60)
+            {
+                _chat.AddMessage("Invalid time. Hours must be 00-23, minutes 00-59", errColor, time);
+                return;
+            }
+
+            _dayTime = hh + mm / 60f;
+            _chat.AddMessage($"Time set to {hh:D2}:{mm:D2}", okColor, time);
+        }
+        else
+        {
+            _chat.AddMessage($"Unknown time subcommand: {sub}", errColor, time);
+        }
+    }
+
+    private void HandleGmCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+    {
+        if (parts.Length < 2)
+        {
+            _chat.AddMessage("Usage: /gm <0|1>", errColor, time);
+            return;
+        }
+
+        string m = parts[1].ToLowerInvariant();
+        if (m == "1" || m == "creative")
+        {
+            SetGameMode(GameMode.Creative);
+            _chat.AddMessage("Game mode set to creative", okColor, time);
+        }
+        else if (m == "0" || m == "survival")
+        {
+            SetGameMode(GameMode.Survival);
+            _chat.AddMessage("Game mode set to survival", okColor, time);
+        }
+        else
+        {
+            _chat.AddMessage($"Unknown game mode: {m}", errColor, time);
+        }
+    }
+
+    private void SetGameMode(GameMode mode)
+    {
+        if (_gameMode == mode) return;
+
+        _gameMode = mode;
+        _inventory.SetMode(mode);
+
+        if (mode == GameMode.Creative)
+        {
+            _inventory.SetHotbarBlocks([
+                BlockId.Dustone, BlockId.Dirt, BlockId.Grass, BlockId.Wood, BlockId.Leaves,
+                BlockId.Sand, BlockId.Glass, BlockId.Water, BlockId.DoorDown
+            ]);
+            _inventory.SetSlotItem(0, ItemId.MP5, 1);
+        }
+    }
+
+    private const float PlayerBaseHeightCm = 180f;
+
+    private void HandleScaleCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+    {
+        if (parts.Length < 3 || !parts[1].Equals("set", StringComparison.OrdinalIgnoreCase))
+        {
+            _chat.AddMessage("Usage: /scale set <value>  (cm, e.g. 180  |  multiplier, e.g. 2x)", errColor, time);
+            return;
+        }
+
+        string raw = parts[2];
+        float scale;
+
+        if (raw.EndsWith("x", StringComparison.OrdinalIgnoreCase))
+        {
+            string num = raw.Substring(0, raw.Length - 1);
+            if (!float.TryParse(num, System.Globalization.CultureInfo.InvariantCulture, out float mult) || mult <= 0f)
+            {
+                _chat.AddMessage("Invalid multiplier. Use e.g. /scale set 2x", errColor, time);
+                return;
+            }
+            scale = mult;
+        }
+        else
+        {
+            if (!float.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, out float cm) || cm <= 0f)
+            {
+                _chat.AddMessage("Invalid height. Use cm (e.g. /scale set 180) or multiplier (e.g. /scale set 2x)", errColor, time);
+                return;
+            }
+            scale = cm / PlayerBaseHeightCm;
+        }
+
+        var entity = _ecs!.GetPlayerEntity();
+        if (entity.IsAlive())
+        {
+            var s = entity.Get<CPlayerScale>();
+            s.Value = scale;
+            entity.Set(s);
+            _chat.AddMessage($"Scale set to {scale:F2}x ({scale * PlayerBaseHeightCm:F0} cm)", okColor, time);
+        }
+    }
+
     private void OnRender(double dt)
     {
         if (!_initialized) return;
-
         try
         {
             if (_menu != null)
@@ -1450,7 +1926,42 @@ public class Game : IDisposable
                 fogDistance = UnderwaterFogDistance;
             }
 
+            if (_weather != WeatherType.Clear)
+            {
+                bool heavy = _weather == WeatherType.Thunder || _weather == WeatherType.SuperRain;
+                Vector3 rainTint = new Vector3(0.42f, 0.46f, 0.50f);
+                float tintAmount = heavy ? 0.85f : 0.7f;
+                skyColor = Vector3.Lerp(skyColor, rainTint, tintAmount);
+                fogColor = Vector3.Lerp(fogColor, rainTint, tintAmount);
+                sunsetColor = Vector3.Lerp(sunsetColor, rainTint, tintAmount);
+                zenithColor = Vector3.Lerp(zenithColor, rainTint, tintAmount);
+                ambient *= heavy ? 0.55f : 0.7f;
+                diffuse *= heavy ? 0.55f : 0.7f;
+                // Super rain keeps distant objects visible and lets the post-process
+                // blur do the "haze" work; thunder stays heavily fogged.
+                if (_weather == WeatherType.SuperRain)
+                    fogDistance *= 0.85f;
+                else
+                    fogDistance *= heavy ? 0.5f : 0.6f;
+
+                // Lightning flash briefly brightens the whole sky (thunder only).
+                if (_lightningFlash > 0f)
+                {
+                    Vector3 flash = new Vector3(_lightningFlash);
+                    skyColor = Vector3.Lerp(skyColor, flash, _lightningFlash);
+                    fogColor = Vector3.Lerp(fogColor, flash, _lightningFlash * 0.8f);
+                    zenithColor = Vector3.Lerp(zenithColor, flash, _lightningFlash);
+                    ambient += _lightningFlash * 0.6f;
+                    diffuse += _lightningFlash * 0.6f;
+                }
+            }
+
             _renderer.SetClearColor(skyColor.X, skyColor.Y, skyColor.Z);
+
+            // Ease the super-rain blur in/out so distant objects soften gradually
+            // instead of snapping into the hazy state.
+            float blurTarget = _weather == WeatherType.SuperRain ? 1f : 0f;
+            _superRainBlur += (blurTarget - _superRainBlur) * (1f - MathF.Exp(-(float)dt * 2f));
 
             _renderer.Render(
                 matrices.View,
@@ -1463,7 +1974,27 @@ public class Game : IDisposable
                 diffuse,
                 skyColor,
                 sunsetColor,
-                zenithColor);
+                zenithColor,
+                _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain,
+                _superRainBlur);
+
+            _renderer.PresentBlur(_superRainBlur, CameraSyncSystem.NearPlane, CameraSyncSystem.FarPlane, (float)_totalTime);
+
+            if (_weather != WeatherType.Clear && _rainRenderer != null)
+            {
+                float streakScale = _weather == WeatherType.SuperRain ? 2.4f : 1f;
+                _rainRenderer.Render(
+                    matrices.View,
+                    matrices.Projection,
+                    eye.Value,
+                    fogDistance,
+                    (float)dt,
+                    _rainSpeed,
+                    _rainDensity,
+                    _rainWind,
+                    _world,
+                    streakScale);
+            }
 
             if (_fallingTree != null && _fallingTree.ActiveCount > 0)
             {
@@ -1474,9 +2005,10 @@ public class Game : IDisposable
                     fogColor,
                     fogDistance,
                     _totalTime,
-                    _fallingTree.Blocks,
-                    ambient,
-                    diffuse);
+                _fallingTree.Blocks,
+                ambient,
+                diffuse,
+                _superRainBlur);
             }
 
             if (_targetedBlock.HasValue && _targetedWireframe.Length > 0)
@@ -1536,6 +2068,14 @@ public class Game : IDisposable
             {
                 _renderer!.RenderFps(_currentFps, _ecs!.GetPlayerPosition(), _world!.LoadedChunkCount, _dayTime);
             }
+
+            string[] suggestions = (_chat.IsOpen && _chat.Input.StartsWith("/"))
+                ? GetSuggestions(_chat.Input)
+                : Array.Empty<string>();
+            int selIndex = suggestions.Length > 0
+                ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1)
+                : 0;
+            _renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selIndex);
         }
         catch (Exception ex)
         {
@@ -1553,6 +2093,7 @@ public class Game : IDisposable
         _ecs?.Dispose();
         _world?.Dispose();
         _renderer?.Dispose();
+        _rainRenderer?.Dispose();
         _weaponRenderer?.Dispose();
         _menu?.Dispose();
         _inputContext?.Dispose();
@@ -1579,5 +2120,7 @@ public class Game : IDisposable
 
         if (size.Y > 0)
             _aspectRatio = (float)size.X / size.Y;
+
+        _renderer?.Resize(size.X, size.Y);
     }
 }
