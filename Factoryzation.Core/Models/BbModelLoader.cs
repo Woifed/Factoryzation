@@ -307,6 +307,8 @@ public sealed class BbModelLoader : IModelLoader
             Snapping = anim.TryGetProperty("snapping", out var snap) ? snap.GetInt32() : 24
         };
 
+        string defaultInterp = anim.TryGetProperty("interpolation", out var di) ? (di.GetString() ?? "linear") : "linear";
+
         if (anim.TryGetProperty("animators", out var animators))
         {
             foreach (var prop in animators.EnumerateObject())
@@ -328,7 +330,7 @@ public sealed class BbModelLoader : IModelLoader
                 {
                     foreach (var kf in keyframes.EnumerateArray())
                     {
-                        var keyframe = ParseKeyframe(kf);
+                        var keyframe = ParseKeyframe(kf, defaultInterp);
                         if (keyframe != null)
                             animatorData.Keyframes.Add(keyframe);
                     }
@@ -341,32 +343,60 @@ public sealed class BbModelLoader : IModelLoader
         return animData;
     }
 
-    private static BbKeyframe? ParseKeyframe(JsonElement kf)
+    private static BbKeyframe? ParseKeyframe(JsonElement kf, string defaultInterp)
     {
         if (kf.ValueKind != JsonValueKind.Object) return null;
+
+        string interp = kf.TryGetProperty("interpolation", out var interpProp) ? interpProp.GetString() ?? "" : "";
+        if (string.IsNullOrEmpty(interp)) interp = defaultInterp;
 
         var keyframe = new BbKeyframe
         {
             Channel = kf.TryGetProperty("channel", out var ch) ? ch.GetString() ?? "" : "",
             Time = kf.TryGetProperty("time", out var time) ? time.GetSingle() : 0f,
-            Interpolation = kf.TryGetProperty("interpolation", out var interp) ? interp.GetString() ?? "linear" : "linear",
+            Interpolation = interp,
             Uniform = kf.TryGetProperty("uniform", out var u) && u.GetBoolean()
         };
 
-        if (kf.TryGetProperty("data_points", out var dataPoints) && dataPoints.GetArrayLength() > 0)
+        // data_points[0] — "pre" (targetA); data_points[1] — "end" (targetB, опционален)
+        if (kf.TryGetProperty("data_points", out var dp) && dp.ValueKind == JsonValueKind.Array && dp.GetArrayLength() > 0)
         {
-            var dp = dataPoints[0];
-            if (dp.TryGetProperty("x", out var x) && dp.TryGetProperty("y", out var y) && dp.TryGetProperty("z", out var z))
-            {
-                float fx = ParseFloat(x);
-                float fy = ParseFloat(y);
-                float fz = ParseFloat(z);
-                keyframe.Value = new Vector3(fx, fy, fz);
-            }
+            var dp0 = dp[0];
+            keyframe.Value = ReadVec3XYZ(dp0);                       // x/y/z (число или molang-строка -> 0)
+            if (dp.GetArrayLength() > 1)
+                keyframe.ValueOut = ReadVec3XYZ(dp[1]);
         }
+
+        // BB5: именно *_value и *_time (НЕ bezier_left / bezier_right!)
+        keyframe.BezierLeft      = TryVec3(kf, "bezier_left_value");
+        keyframe.BezierRight     = TryVec3(kf, "bezier_right_value");
+        Vector3 lt = TryVec3(kf, "bezier_left_time");   // отрицательные смещения, напр. [-0.1,-0.1,-0.1]
+        Vector3 rt = TryVec3(kf, "bezier_right_time");  // положительные смещения, напр. [0.1,0.1,0.1]
+        // Нормировка времени безье (точь-в-точь как FiguraModelPartReader):
+        keyframe.BezierLeftTime  = Clamp01(lt + Vector3.One);   // сдвиг на +1 -> левая ручка NEXT внутри сегмента
+        keyframe.BezierRightTime = Clamp01(rt);                 // правая ручка PREV уже в [0..1]
+        keyframe.BezierLinked    = kf.TryGetProperty("bezier_linked", out var bl) && bl.GetBoolean();
 
         return keyframe;
     }
+
+    private static Vector3? ReadVec3XYZ(JsonElement dp)
+    {
+        if (dp.ValueKind != JsonValueKind.Object) return null;
+        if (dp.TryGetProperty("x", out var x) && dp.TryGetProperty("y", out var y) && dp.TryGetProperty("z", out var z))
+            return new Vector3(ParseFloat(x), ParseFloat(y), ParseFloat(z));
+        return null;
+    }
+
+    private static Vector3 TryVec3(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array || v.GetArrayLength() < 3)
+            return Vector3.Zero;
+        return new Vector3(v[0].GetSingle(), v[1].GetSingle(), v[2].GetSingle());
+    }
+
+    private static Vector3 Clamp01(Vector3 v) =>
+        new Vector3(System.Math.Clamp(v.X, 0f, 1f), System.Math.Clamp(v.Y, 0f, 1f), System.Math.Clamp(v.Z, 0f, 1f));
 
     private static byte[] DecodeBase64Texture(string source)
     {

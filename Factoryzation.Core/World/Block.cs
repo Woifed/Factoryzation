@@ -62,6 +62,8 @@ public struct BlockData
     public int BottomTex;
     public float Size;
     public bool ScaleWidthOnly;
+    public BlockHitbox Hitbox;
+    public BlockMeshStrategy? MeshStrategy;
 
     public BlockData(BlockId id, string name, bool solid, bool transparent, float miningTime, Vector3 color,
         int topTex = 0, int sideTex = 0, int bottomTex = 0, bool breakable = true, float size = 1.0f, bool scaleWidthOnly = false)
@@ -78,12 +80,25 @@ public struct BlockData
         BottomTex = bottomTex;
         Size = size;
         ScaleWidthOnly = scaleWidthOnly;
+        Hitbox = FullBlockHitbox.Instance;
+        MeshStrategy = null;
     }
 }
 
 public abstract class BlockDefinition
 {
     public abstract BlockData Data { get; }
+
+    /// <summary>
+    /// Collision shape of this block. Defaults to a full cube; override to
+    /// provide a custom shape, just like choosing a mesh strategy.
+    /// </summary>
+    public virtual BlockHitbox Hitbox => FullBlockHitbox.Instance;
+
+    /// <summary>
+    /// Custom mesh generator. Returns null to use the default full-cube mesh.
+    /// </summary>
+    public virtual BlockMeshStrategy? MeshStrategy => null;
 }
 
 public static class BlockRegistry
@@ -97,11 +112,15 @@ public static class BlockRegistry
             .GetTypes()
             .Where(t => typeof(BlockDefinition).IsAssignableFrom(t) && !t.IsAbstract)
             .Select(t => (BlockDefinition)Activator.CreateInstance(t)!)
-            .Select(d => d.Data)
-            .OrderBy(d => (ushort)d.Id);
+            .OrderBy(d => (ushort)d.Data.Id);
 
-        foreach (var block in definitions)
+        foreach (var def in definitions)
+        {
+            BlockData block = def.Data;
+            block.Hitbox = def.Hitbox;
+            block.MeshStrategy = def.MeshStrategy;
             Register(block);
+        }
 
         _blockArray = new BlockData[_blocks.Count + 1];
         foreach (var kvp in _blocks)
@@ -128,6 +147,10 @@ public static class BlockRegistry
     public static Vector3 GetColor(BlockId id) => Get(id).Color;
     public static float GetSize(BlockId id) => Get(id).Size;
     public static bool GetScaleWidthOnly(BlockId id) => Get(id).ScaleWidthOnly;
+
+    public static BlockHitbox GetHitbox(BlockId id) => Get(id).Hitbox;
+
+    public static BlockMeshStrategy? GetMeshStrategy(BlockId id) => Get(id).MeshStrategy;
 
     public static int GetTextureIndex(BlockId id, int face)
     {

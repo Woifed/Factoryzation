@@ -9,17 +9,20 @@ uniform float uAlpha;
 uniform float uFogDistance;
 uniform float uBoxSize;
 uniform vec3 uBoxMin;
-uniform sampler3D uVoxelTex;
+uniform sampler2D uHeightTex;
 
 void main()
 {
-    // Collision: discard the fragment if it is inside a solid block or under a
-    // roof (the occlusion volume stores 1 for any voxel not open to the sky).
-    vec3 uvw = (vWorldPos - uBoxMin) / uBoxSize;
-    if (uvw.x >= 0.0 && uvw.x <= 1.0 && uvw.y >= 0.0 && uvw.y <= 1.0 && uvw.z >= 0.0 && uvw.z <= 1.0)
+    // Heightmap collision: discard the fragment if it has dropped below the
+    // topmost solid surface of its (x,z) column (terrain / canopy / roof).
+    vec2 uv = vec2(
+        (vWorldPos.x - uBoxMin.x) / uBoxSize,
+        (vWorldPos.z - uBoxMin.z) / uBoxSize);
+    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0)
     {
-        float blocked = texture(uVoxelTex, uvw).r;
-        if (blocked > 0.5)
+        float surfaceY = texture(uHeightTex, uv).r;
+        // +1.0 so rain disappears at the top face of the surface block.
+        if (vWorldPos.y < surfaceY + 1.0)
             discard;
     }
 

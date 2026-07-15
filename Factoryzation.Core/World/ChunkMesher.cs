@@ -315,33 +315,25 @@ public static class ChunkMesher
                 }
             }
 
-            if (block == BlockId.Stair || block == BlockId.HorizontalPlate ||
-                block == BlockId.VerticalPlate ||
-                block == BlockId.Wire ||
-                block == BlockId.Frame ||
-                BlockClassifier.IsBranchOrRoot(block) ||
-                BlockClassifier.IsDoor(block))
+            var strategy = BlockRegistry.GetMeshStrategy(block);
+            if (strategy != null)
             {
-                var strategy = BlockMeshStrategyRegistry.Get(block);
-                if (strategy != null)
+                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
+                float blockAO = 1.0f;
+                BlockId texSource = block;
+                if (BlockClassifier.IsCoverTarget(block))
                 {
-                    Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
-                    float blockAO = 1.0f;
-                    BlockId texSource = block;
-                    if (BlockClassifier.IsCoverTarget(block))
-                    {
-                        BlockId mat = chunk.GetMaterial(x, y, z);
-                        if (mat != BlockId.Air) texSource = mat;
-                    }
-
-                    Vector4[] faceUVs = new Vector4[6];
-                    for (int f = 0; f < 6; f++)
-                        faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
-
-                    strategy.GenerateMesh(verts, inds, worldPos, block,
-                        getWorldBlock, originX + x, originY + y, originZ + z,
-                        color, blockAO, faceUVs, variant);
+                    BlockId mat = chunk.GetMaterial(x, y, z);
+                    if (mat != BlockId.Air) texSource = mat;
                 }
+
+                Vector4[] faceUVs = new Vector4[6];
+                for (int f = 0; f < 6; f++)
+                    faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
+
+                strategy.GenerateMesh(verts, inds, worldPos, block,
+                    getWorldBlock, originX + x, originY + y, originZ + z,
+                    color, blockAO, faceUVs, variant);
                 continue;
             }
 

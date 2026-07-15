@@ -48,6 +48,8 @@ public sealed class WeaponRenderer : IDisposable
 
     private float _camYaw;
     private float _camPitch;
+
+    public bool WireframeMode { get; set; }
     private float _prevYaw;
     private float _prevPitch;
     private bool _hasPrevCam;
@@ -447,6 +449,9 @@ public sealed class WeaponRenderer : IDisposable
 
         _gl.Disable(EnableCap.CullFace);
         _gl.Enable(EnableCap.DepthTest);
+        _gl.DepthMask(true);
+        _gl.DepthFunc(DepthFunction.Less);
+        _gl.Clear(ClearBufferMask.DepthBufferBit);
 
         _gl.UseProgram(_shaderProgram);
         _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&weaponView);
@@ -459,7 +464,9 @@ public sealed class WeaponRenderer : IDisposable
 
         _gl.BindVertexArray(buffers.Vao);
 
+        _gl.PolygonMode(GLEnum.FrontAndBack, WireframeMode ? GLEnum.Line : GLEnum.Fill);
         _gl.DrawElements(PrimitiveType.Triangles, (uint)buffers.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
+        _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);
 
         _gl.BindVertexArray(0);
         _gl.Enable(EnableCap.CullFace);

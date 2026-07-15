@@ -77,6 +77,13 @@ public abstract class BlockMeshStrategy
 
 public class StairMeshStrategy : BlockMeshStrategy
 {
+    protected override bool IsSolidNeighbor(BlockId id)
+    {
+        if (id == BlockId.Air) return false;
+        if (!BlockRegistry.IsSolid(id)) return false;
+        return BlockRegistry.GetMeshStrategy(id) != null;
+    }
+
     public override void GenerateMesh(
         List<Vertex> verts, List<uint> inds,
         Vector3 worldPos, BlockId blockId,
@@ -148,7 +155,7 @@ public class PlateMeshStrategy : BlockMeshStrategy
     {
         if (id == BlockId.Air) return false;
         if (!BlockRegistry.IsSolid(id)) return false;
-        return BlockMeshStrategyRegistry.Get(id) == null;
+        return BlockRegistry.GetMeshStrategy(id) != null;
     }
 
     public override void GenerateMesh(
@@ -216,13 +223,15 @@ public class WireMeshStrategy : BlockMeshStrategy
     {
         Vector4 uvRect = uvRects[0];
         const float w = 0.25f;
-        const float h = 0.125f;
+        const float thickness = 0.25f;
+        const float cy = 0.5f;
         float hw = w * 0.5f;
+        float hb = thickness * 0.5f;
 
         bool[] conn = MeshBuilder.GetWireConnections(getWorldBlock, wx, wy, wz);
 
-        Vector3 centerOrigin = new(0.5f - hw, 0, 0.5f - hw);
-        Vector3 centerSize = new(w, h, w);
+        Vector3 centerOrigin = new(0.5f - hw, cy - hb, 0.5f - hw);
+        Vector3 centerSize = new(w, thickness, w);
         Faces centerFaces = ComputeVisibleFaces(getWorldBlock, wx, wy, wz, centerOrigin, centerSize);
         if (centerFaces != Faces.None)
             MeshBuilder.AddBoxCulled(verts, inds, worldPos + centerOrigin, centerSize,
@@ -230,12 +239,12 @@ public class WireMeshStrategy : BlockMeshStrategy
 
         (Vector3 origin, Vector3 size, bool active)[] bridges =
         [
-            (new(0.5f + hw, 0, 0.5f - hw), new(0.5f - hw, h, w), conn[0]),
-            (new(0, 0, 0.5f - hw), new(0.5f - hw, h, w), conn[1]),
-            (new(0.5f - hw, 0.5f + hw, 0.5f - hw), new(w, 0.5f - hw, w), conn[2]),
-            (new(0.5f - hw, 0, 0.5f - hw), new(w, 0.5f - hw, w), conn[3]),
-            (new(0.5f - hw, 0, 0.5f + hw), new(w, h, 0.5f - hw), conn[4]),
-            (new(0.5f - hw, 0, 0), new(w, h, 0.5f - hw), conn[5])
+            (new(0.5f + hw, cy - hb, 0.5f - hw), new(0.5f - hw, thickness, w), conn[0]),
+            (new(0, cy - hb, 0.5f - hw), new(0.5f - hw, thickness, w), conn[1]),
+            (new(0.5f - hw, cy + hb, 0.5f - hw), new(w, 1.0f - cy - hb, w), conn[2]),
+            (new(0.5f - hw, 0, 0.5f - hw), new(w, cy - hb, w), conn[3]),
+            (new(0.5f - hw, cy - hb, 0.5f + hw), new(w, thickness, 0.5f - hw), conn[4]),
+            (new(0.5f - hw, cy - hb, 0), new(w, thickness, 0.5f - hw), conn[5])
         ];
 
         foreach (var (origin, size, active) in bridges)
@@ -613,33 +622,3 @@ public class FrameMeshStrategy : BlockMeshStrategy
 }
 
 // ────────────────────────────────────────────────────────────────
-
-public static class BlockMeshStrategyRegistry
-{
-    private static readonly Dictionary<BlockId, BlockMeshStrategy> _strategies = new();
-
-    static BlockMeshStrategyRegistry()
-    {
-        Register(BlockId.Stair, new StairMeshStrategy());
-        Register(BlockId.HorizontalPlate, new PlateMeshStrategy(PlateAxis.Horizontal, 0.5f));
-        Register(BlockId.VerticalPlate, new PlateMeshStrategy(PlateAxis.VerticalX, 0.5f));
-        Register(BlockId.Wire, new WireMeshStrategy());
-        Register(BlockId.Branch, new BranchMeshStrategy());
-        Register(BlockId.Branch8, new BranchMeshStrategy());
-        Register(BlockId.Branch6, new BranchMeshStrategy());
-        Register(BlockId.Branch4, new BranchMeshStrategy());
-        Register(BlockId.Root, new RootMeshStrategy());
-        Register(BlockId.Root8, new RootMeshStrategy());
-        Register(BlockId.Root6, new RootMeshStrategy());
-        Register(BlockId.Root4, new RootMeshStrategy());
-        Register(BlockId.DoorDown, new DoorMeshStrategy());
-        Register(BlockId.DoorUp, new DoorMeshStrategy());
-        Register(BlockId.Frame, new FrameMeshStrategy());
-    }
-
-    private static void Register(BlockId id, BlockMeshStrategy strategy)
-        => _strategies[id] = strategy;
-
-    public static BlockMeshStrategy? Get(BlockId id)
-        => _strategies.GetValueOrDefault(id);
-}

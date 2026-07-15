@@ -336,25 +336,85 @@ public sealed class BbAnimationPlayer : IAnimationPlayer
         var next = keyframes[nextIndex];
 
         float range = next.Time - prev.Time;
-        float t = range > 0.0001f ? (time - prev.Time) / range : 0f;
-        t = MathHelper.Clamp(t, 0f, 1f);
+        float tNorm = range > 1e-4f ? (time - prev.Time) / range : 0f;
+        tNorm = MathHelper.Clamp(tNorm, 0f, 1f);
 
-        Vector3 a = prev.Value ?? Vector3.Zero;
-        Vector3 b = next.Value ?? Vector3.Zero;
+        // Концы сегмента (сверено с Figura Interpolation + FiguraModelPartReader):
+        //   p_start = prev.targetB = prev.data_points[1] (или [0] при одной точке)
+        //   p_end   = next.targetA = next.data_points[0]
+        Vector3 a = (prev.ValueOut ?? prev.Value) ?? Vector3.Zero;   // СТАРТ сегмента
+        Vector3 b = (next.Value          ?? Vector3.Zero);           // КОНЕЦ  сегмента
 
-        if (next.Interpolation == "step")
+        // Правило выбора интерполяции сегмента (байткод AnimationPlayer.tick):
+        //   segInterp = (next == BEZIER) ? BEZIER : prev
+        string segInterp = next.Interpolation == "bezier" ? "bezier" : prev.Interpolation;
+
+        if (segInterp == "step")
+            return a;   // Figura: frames[current].getTargetB() -> держим значение prev до прихода next
+
+        if (segInterp == "bezier")
         {
-            return a;
+            // Время (ось X безье): [0, prev.right_time, next.left_time, 1].
+            // next.left_time УЖЕ нормирован (+1, clamp) при парсинге (Шаг B).
+            Vector3 rt = prev.BezierRightTime;
+            Vector3 lt = next.BezierLeftTime;
+
+            // Значение (ось Y): ручки — это СМЕЩЕНИЯ:
+            //   P0 = a (prev.targetB)                  P1 = a + prev.bezier_right_value
+            //   P2 = b + next.bezier_left_value        P3 = b (next.targetA)
+            Vector3 p0 = a;
+            Vector3 p1 = a + prev.BezierRight;
+            Vector3 p2 = b + next.BezierLeft;
+            Vector3 p3 = b;
+
+            return new Vector3(
+                (float)CubicBezier(BezierFindT(tNorm, 0, rt.X, lt.X, 1), p0.X, p1.X, p2.X, p3.X),
+                (float)CubicBezier(BezierFindT(tNorm, 0, rt.Y, lt.Y, 1), p0.Y, p1.Y, p2.Y, p3.Y),
+                (float)CubicBezier(BezierFindT(tNorm, 0, rt.Z, lt.Z, 1), p0.Z, p1.Z, p2.Z, p3.Z));
         }
 
-        if (next.Interpolation == "catmullrom")
+        if (segInterp == "catmullrom")
         {
-            Vector3 p0 = prevIndex > 0 ? (keyframes[prevIndex - 1].Value ?? Vector3.Zero) : a;
-            Vector3 p3 = nextIndex < keyframes.Count - 1 ? (keyframes[nextIndex + 1].Value ?? Vector3.Zero) : b;
-            return CatmullRom(p0, a, b, p3, t);
+            // Соседи С ЗАЦИКЛИВАНИЕМ — ровно как Figura Interpolation.CATMULLROM
+            // (prevPrev==prev -> берём последний кейфрейм; nextNext==next -> первый).
+            Vector3 p0 = prevIndex > 0
+                ? (keyframes[prevIndex - 1].ValueOut ?? keyframes[prevIndex - 1].Value) ?? a
+                : (keyframes[^1].ValueOut ?? keyframes[^1].Value) ?? a;
+            Vector3 p3 = nextIndex < keyframes.Count - 1
+                ? (keyframes[nextIndex + 1].Value) ?? b
+                : (keyframes[0].Value) ?? b;
+            return CatmullRom(p0, a, b, p3, tNorm);
         }
 
-        return Vector3.Lerp(a, b, t);
+        return Vector3.Lerp(a, b, tNorm);
+    }
+
+    private static double CubicBezier(double t, double p0, double p1, double p2, double p3)
+    {
+        double u = 1.0 - t;
+        return p0 * u * u * u + 3.0 * p1 * u * u * t + 3.0 * p2 * u * t * t + p3 * t * t * t;
+    }
+
+    private static double CubicBezierDeriv(double t, double p0, double p1, double p2, double p3)
+    {
+        double u = 1.0 - t;
+        return 3.0 * (p1 - p0) * u * u + 6.0 * (p2 - p1) * u * t + 3.0 * (p3 - p2) * t * t;
+    }
+
+    private static double BezierFindT(double x, double p0, double p1, double p2, double p3)
+    {
+        double tolerance = 1e-4;
+        double t = 0.5;
+        for (int i = 0; i < 100; i++)
+        {
+            double bx = CubicBezier(t, p0, p1, p2, p3);
+            double dx = CubicBezierDeriv(t, p0, p1, p2, p3);
+            if (dx == 0) break;
+            double tNew = t - (bx - x) / dx;
+            if (System.Math.Abs(tNew - t) < tolerance) return tNew;
+            t = tNew;
+        }
+        return t;
     }
 
     private static Vector3 CatmullRom(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t)

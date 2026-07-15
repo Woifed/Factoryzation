@@ -352,28 +352,67 @@ public sealed class WireHitbox : BlockHitbox
 {
     public static readonly WireHitbox Instance = new();
 
-    private static readonly AABB WireAABB = new(new Vector3(0.375f, 0, 0.375f), new Vector3(0.625f, 0.125f, 0.625f));
+    private static readonly AABB WireAABB = new(new Vector3(0.375f, 0.375f, 0.375f), new Vector3(0.625f, 0.625f, 0.625f));
 
     private static readonly Vector3[] Wireframe =
     [
-        new(0.375f, 0, 0.375f), new(0.625f, 0, 0.375f),
-        new(0.625f, 0, 0.375f), new(0.625f, 0.125f, 0.375f),
-        new(0.625f, 0.125f, 0.375f), new(0.375f, 0.125f, 0.375f),
-        new(0.375f, 0.125f, 0.375f), new(0.375f, 0, 0.375f),
+        new(0.375f, 0.375f, 0.375f), new(0.625f, 0.375f, 0.375f),
+        new(0.625f, 0.375f, 0.375f), new(0.625f, 0.625f, 0.375f),
+        new(0.625f, 0.625f, 0.375f), new(0.375f, 0.625f, 0.375f),
+        new(0.375f, 0.625f, 0.375f), new(0.375f, 0.375f, 0.375f),
 
-        new(0.375f, 0, 0.625f), new(0.625f, 0, 0.625f),
-        new(0.625f, 0, 0.625f), new(0.625f, 0.125f, 0.625f),
-        new(0.625f, 0.125f, 0.625f), new(0.375f, 0.125f, 0.625f),
-        new(0.375f, 0.125f, 0.625f), new(0.375f, 0, 0.625f),
+        new(0.375f, 0.375f, 0.625f), new(0.625f, 0.375f, 0.625f),
+        new(0.625f, 0.375f, 0.625f), new(0.625f, 0.625f, 0.625f),
+        new(0.625f, 0.625f, 0.625f), new(0.375f, 0.625f, 0.625f),
+        new(0.375f, 0.625f, 0.625f), new(0.375f, 0.375f, 0.625f),
 
-        new(0.375f, 0, 0.375f), new(0.375f, 0, 0.625f),
-        new(0.625f, 0, 0.375f), new(0.625f, 0, 0.625f),
-        new(0.625f, 0.125f, 0.375f), new(0.625f, 0.125f, 0.625f),
-        new(0.375f, 0.125f, 0.375f), new(0.375f, 0.125f, 0.625f),
+        new(0.375f, 0.375f, 0.375f), new(0.375f, 0.375f, 0.625f),
+        new(0.625f, 0.375f, 0.375f), new(0.625f, 0.375f, 0.625f),
+        new(0.625f, 0.625f, 0.375f), new(0.625f, 0.625f, 0.625f),
+        new(0.375f, 0.625f, 0.375f), new(0.375f, 0.625f, 0.625f),
     ];
 
     public override IReadOnlyList<AABB> GetLocalAABBs(ushort variant = 0) => [WireAABB];
     public override ReadOnlySpan<Vector3> GetWireframeVertices(ushort variant = 0) => Wireframe;
+
+    public override IReadOnlyList<AABB> GetLocalAABBs(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, ushort variant = 0)
+    {
+        const float w = 0.25f;
+        const float thickness = 0.25f;
+        const float cy = 0.5f;
+        float hw = w * 0.5f;
+        float hb = thickness * 0.5f;
+
+        bool[] conn = MeshBuilder.GetWireConnections(getWorldBlock, wx, wy, wz);
+
+        float cx = 0.5f - hw;
+        float cz = 0.5f - hw;
+
+        var result = new List<AABB>();
+
+        result.Add(new AABB(
+            new Vector3(cx, cy - hb, cz),
+            new Vector3(cx + w, cy + hb, cz + w)));
+
+        if (conn[0]) result.Add(new AABB(new Vector3(cx + w, cy - hb, cz), new Vector3(1, cy + hb, cz + w)));
+        if (conn[1]) result.Add(new AABB(new Vector3(0, cy - hb, cz), new Vector3(cx, cy + hb, cz + w)));
+        if (conn[2]) result.Add(new AABB(new Vector3(cx, cy + hb, cz), new Vector3(cx + w, 1, cz + w)));
+        if (conn[3]) result.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + w, cy - hb, cz + w)));
+        if (conn[4]) result.Add(new AABB(new Vector3(cx, cy - hb, cz + w), new Vector3(cx + w, cy + hb, 1)));
+        if (conn[5]) result.Add(new AABB(new Vector3(cx, cy - hb, 0), new Vector3(cx + w, cy + hb, cz)));
+
+        return result;
+    }
+
+    public override Vector3[] GetWireframeVertices(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, ushort variant = 0)
+    {
+        var aabbs = GetLocalAABBs(getWorldBlock, wx, wy, wz, variant);
+        return BuildWireframeFromAABBs(aabbs);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -459,8 +498,9 @@ public sealed class BranchHitbox : BlockHitbox
         bool[] conn = MeshBuilder.GetBranchConnections(getWorldBlock, wx, wy, wz);
 
         float hw = blockSize * 0.5f;
-        float cx = 0.5f - hw;
-        float cz = 0.5f - hw;
+        ChunkMesher.GetBranchOffset(wx, wy, wz, blockSize, out float extraOffX, out float extraOffZ);
+        float cx = 0.5f - hw + extraOffX;
+        float cz = 0.5f - hw + extraOffZ;
 
         var result = new List<AABB>();
 
@@ -647,60 +687,3 @@ public sealed class DoorHitbox : BlockHitbox
 
 // ────────────────────────────────────────────────────────────────
 
-public static class BlockHitboxRegistry
-{
-    private static readonly Dictionary<BlockId, BlockHitbox> _hitboxes = new();
-
-    static BlockHitboxRegistry()
-    {
-        Register(BlockId.Air, FullBlockHitbox.Instance);
-        Register(BlockId.Dustone, FullBlockHitbox.Instance);
-        Register(BlockId.Dirt, FullBlockHitbox.Instance);
-        Register(BlockId.Grass, FullBlockHitbox.Instance);
-        Register(BlockId.Wood, FullBlockHitbox.Instance);
-        Register(BlockId.Leaves, FullBlockHitbox.Instance);
-        Register(BlockId.Sand, FullBlockHitbox.Instance);
-        Register(BlockId.Water, FullBlockHitbox.Instance);
-        Register(BlockId.IronOre, FullBlockHitbox.Instance);
-        Register(BlockId.CoalOre, FullBlockHitbox.Instance);
-        Register(BlockId.CopperOre, FullBlockHitbox.Instance);
-        Register(BlockId.FactoryBlock, FullBlockHitbox.Instance);
-        Register(BlockId.ConveyorBelt, FullBlockHitbox.Instance);
-        Register(BlockId.Assembler, FullBlockHitbox.Instance);
-        Register(BlockId.Bed, FullBlockHitbox.Instance);
-        Register(BlockId.Glass, FullBlockHitbox.Instance);
-
-        Register(BlockId.Sapling, FullBlockHitbox.Instance);
-
-        Register(BlockId.Stair, StairHitbox.Instance);
-        Register(BlockId.HorizontalPlate, HorizontalPlateHitbox.Instance);
-        Register(BlockId.VerticalPlate, VerticalPlateHitbox.Instance);
-        Register(BlockId.Wire, WireHitbox.Instance);
-
-        Register(BlockId.Branch, BranchHitbox.Instance);
-        Register(BlockId.Branch8, BranchHitbox.Instance);
-        Register(BlockId.Branch6, BranchHitbox.Instance);
-        Register(BlockId.Branch4, BranchHitbox.Instance);
-
-        Register(BlockId.Trunk16, new CenteredColumnHitbox(1.0f, 1.0f));
-        Register(BlockId.Trunk14, new CenteredColumnHitbox(0.875f, 1.0f));
-        Register(BlockId.Trunk12, new CenteredColumnHitbox(0.75f, 1.0f));
-        Register(BlockId.Trunk10, new CenteredColumnHitbox(0.625f, 1.0f));
-        Register(BlockId.Trunk8, new CenteredColumnHitbox(0.5f, 1.0f));
-        Register(BlockId.Trunk4, new CenteredColumnHitbox(0.25f, 1.0f));
-
-        Register(BlockId.Root, RootHitbox.Instance);
-        Register(BlockId.Root8, RootHitbox.Instance);
-        Register(BlockId.Root6, RootHitbox.Instance);
-        Register(BlockId.Root4, RootHitbox.Instance);
-
-        Register(BlockId.DoorDown, DoorHitbox.Instance);
-        Register(BlockId.DoorUp, DoorHitbox.Instance);
-    }
-
-    private static void Register(BlockId id, BlockHitbox hitbox)
-        => _hitboxes[id] = hitbox;
-
-    public static BlockHitbox Get(BlockId id)
-        => _hitboxes.GetValueOrDefault(id) ?? FullBlockHitbox.Instance;
-}

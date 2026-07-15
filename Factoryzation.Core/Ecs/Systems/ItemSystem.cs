@@ -1,0 +1,125 @@
+using System.Numerics;
+using Arch.Core;
+using ArchWorld = Arch.Core.World;
+using Factoryzation.Core.World;
+using Factoryzation.Core.Math;
+using Factoryzation.Core.Items;
+using BlockRegistry = Factoryzation.Core.World.BlockRegistry;
+using Factoryzation.Core.Engine;
+
+namespace Factoryzation.Core.Ecs;
+
+public static class ItemSystem
+{
+    public const float PickupRange = 1.6f;
+    private const float ItemHalfSize = 0.25f;
+    private const float Gravity = -30f;
+    private const float TerminalVelocity = -50f;
+    private const float GroundFriction = 8f;
+    private const float StopThreshold = 0.05f;
+
+    private static readonly QueryDescription ItemQuery = new QueryDescription()
+        .WithAll<CItemTag, CItem, CPosition, CVelocity, CPhysics>();
+
+    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector3 playerPos, Inventory inventory)
+    {
+        var toRemove = new List<Entity>();
+        float pr = PickupRange;
+        float pickupCenterY = playerPos.Y + 0.9f;
+
+        world.Query(in ItemQuery, (Entity entity, ref CItem item, ref CPosition pos, ref CVelocity vel) =>
+        {
+            item.Age += dt;
+
+            vel.Value = new Vector3(vel.Value.X, vel.Value.Y + Gravity * dt, vel.Value.Z);
+            if (vel.Value.Y < TerminalVelocity)
+                vel.Value = new Vector3(vel.Value.X, TerminalVelocity, vel.Value.Z);
+
+            Vector3 displacement = vel.Value * dt;
+            int steps = (int)MathF.Ceiling(displacement.Length() / (ItemHalfSize * 0.5f));
+            if (steps < 1) steps = 1;
+            Vector3 stepDisp = displacement / steps;
+
+            bool grounded = false;
+            for (int i = 0; i < steps; i++)
+            {
+                pos.Value = new Vector3(pos.Value.X + stepDisp.X, pos.Value.Y, pos.Value.Z);
+                if (BoxHitsWorld(pos.Value, voxelWorld))
+                {
+                    pos.Value -= new Vector3(stepDisp.X, 0, 0);
+                    vel.Value = new Vector3(0, vel.Value.Y, vel.Value.Z);
+                }
+
+                pos.Value = new Vector3(pos.Value.X, pos.Value.Y + stepDisp.Y, pos.Value.Z);
+                if (BoxHitsWorld(pos.Value, voxelWorld))
+                {
+                    if (stepDisp.Y <= 0)
+                    {
+                        int floorY = (int)MathF.Floor(pos.Value.Y - ItemHalfSize - 1e-4f);
+                        pos.Value = new Vector3(pos.Value.X, floorY + 1 + ItemHalfSize, pos.Value.Z);
+                        grounded = true;
+                    }
+                    else
+                    {
+                        pos.Value = new Vector3(pos.Value.X, pos.Value.Y - stepDisp.Y, pos.Value.Z);
+                    }
+                    vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
+                }
+
+                pos.Value = new Vector3(pos.Value.X, pos.Value.Y, pos.Value.Z + stepDisp.Z);
+                if (BoxHitsWorld(pos.Value, voxelWorld))
+                {
+                    pos.Value -= new Vector3(0, 0, stepDisp.Z);
+                    vel.Value = new Vector3(vel.Value.X, vel.Value.Y, 0);
+                }
+            }
+
+            if (grounded)
+            {
+                float factor = MathF.Exp(-GroundFriction * dt);
+                float vx = vel.Value.X * factor;
+                float vz = vel.Value.Z * factor;
+                if (vx * vx + vz * vz < StopThreshold * StopThreshold)
+                {
+                    vx = 0f;
+                    vz = 0f;
+                }
+                vel.Value = new Vector3(vx, vel.Value.Y, vz);
+            }
+
+            float dx = pos.Value.X - playerPos.X;
+            float dy = pos.Value.Y - pickupCenterY;
+            float dz = pos.Value.Z - playerPos.Z;
+            if (dx * dx + dy * dy + dz * dz < pr * pr)
+            {
+                if (item.Item != ItemId.None)
+                    inventory.AddItem(item.Item, item.Count);
+                else
+                    inventory.AddBlock(item.Block, item.Count);
+                toRemove.Add(entity);
+            }
+        });
+
+        foreach (var e in toRemove)
+            world.Destroy(e);
+    }
+
+    private static bool BoxHitsWorld(Vector3 p, VoxelWorld world)
+    {
+        int minX = (int)MathF.Floor(p.X - ItemHalfSize);
+        int minY = (int)MathF.Floor(p.Y - ItemHalfSize);
+        int minZ = (int)MathF.Floor(p.Z - ItemHalfSize);
+        int maxX = (int)MathF.Floor(p.X + ItemHalfSize);
+        int maxY = (int)MathF.Floor(p.Y + ItemHalfSize);
+        int maxZ = (int)MathF.Floor(p.Z + ItemHalfSize);
+
+        for (int x = minX; x <= maxX; x++)
+        for (int y = minY; y <= maxY; y++)
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            BlockId b = world.GetBlock(x, y, z);
+            if (BlockRegistry.IsSolid(b)) return true;
+        }
+        return false;
+    }
+}

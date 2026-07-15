@@ -8,12 +8,8 @@ public struct FallingBlock
 {
     public Vector3 Position;
     public Vector3 OriginalPosition;
-    public Vector3 Velocity;
     public Quaternion Rotation;
-    public Vector3 RotationSpeed;
     public BlockId Block;
-    public float LifeTime;
-    public float MaxLife;
     public bool IsActive;
     public bool IsLeaf;
     public bool[] Connections;
@@ -21,9 +17,6 @@ public struct FallingBlock
 
 public class FallingTreeManager
 {
-    private const float Gravity = -18f;
-    private const float MaxLifeTime = 3.0f;
-    private const float HorizontalImpulse = 5.0f;
     private const float InitialAngularVelocity = 0.3f;
     private const float AngularAcceleration = 2.0f;
     private const float GroundDelay = 2.0f;
@@ -43,6 +36,7 @@ public class FallingTreeManager
 
     public IReadOnlyList<FallingBlock> Blocks => _blocks;
     public int ActiveCount { get; private set; }
+    public Vector3 BreakPivot => _breakPivot;
 
     public int ConsumeTrunkDrops()
     {
@@ -128,7 +122,6 @@ public class FallingTreeManager
             world.SetBlock(bx, by, bz, BlockId.Air);
 
             bool isLeaf = blockId == BlockId.Leaves;
-            float lifeMult = isLeaf ? 0.7f : 1.0f;
 
             Vector3 blockPos = new Vector3(bx + 0.5f, by + 0.5f, bz + 0.5f);
 
@@ -136,12 +129,8 @@ public class FallingTreeManager
             {
                 Position = blockPos,
                 OriginalPosition = blockPos,
-                Velocity = Vector3.Zero,
                 Rotation = Quaternion.Identity,
-                RotationSpeed = Vector3.Zero,
                 Block = blockId,
-                LifeTime = 0f,
-                MaxLife = MaxLifeTime * lifeMult,
                 IsActive = true,
                 IsLeaf = isLeaf,
                 Connections = connections[i]
@@ -243,7 +232,6 @@ public class FallingTreeManager
                 if (!_blocks[i].IsActive) continue;
 
                 var block = _blocks[i];
-                block.LifeTime += deltaTime;
 
                 Vector3 offset = block.OriginalPosition - _breakPivot;
 

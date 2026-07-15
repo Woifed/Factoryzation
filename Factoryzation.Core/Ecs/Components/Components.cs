@@ -1,5 +1,7 @@
 using System.Numerics;
 using Factoryzation.Core.Math;
+using Factoryzation.Core.World;
+using Factoryzation.Core.Items;
 
 namespace Factoryzation.Core.Ecs;
 
@@ -103,4 +105,22 @@ public record struct CPlayerScale
 {
     public float Value;
     public static CPlayerScale Default => new() { Value = 1.0f };
+}
+
+public record struct CItemTag;
+
+public record struct CItem
+{
+    public BlockId Block;
+    public ItemId Item;
+    public int Count;
+    public float Age;
+}
+
+public struct CDroppedItemRender
+{
+    public BlockId Block;
+    public ItemId Item;
+    public Vector3 Position;
+    public float Age;
 }

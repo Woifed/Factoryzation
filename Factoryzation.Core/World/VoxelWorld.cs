@@ -588,7 +588,7 @@ public class VoxelWorld : IDisposable
             BlockId blockId = GetBlock(x, y, z);
             if (blockId != BlockId.Air && blockId != BlockId.Water)
             {
-                var hitbox = BlockHitboxRegistry.Get(blockId);
+                var hitbox = BlockRegistry.GetHitbox(blockId);
                 ushort variant = GetVariant(x, y, z);
                 var aabbs = hitbox.GetLocalAABBs(GetBlock, x, y, z, variant);
                 Vector3 blockPosF = new Vector3(x, y, z);

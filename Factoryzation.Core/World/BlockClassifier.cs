@@ -50,6 +50,14 @@ public static class BlockClassifier
         => id == BlockId.DoorDown || id == BlockId.DoorUp;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsFluid(BlockId id)
+        => id == BlockId.Water;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsReplaceable(BlockId id)
+        => id == BlockId.Air || IsFluid(id);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsCoverTarget(BlockId id)
         => id == BlockId.Stair || id == BlockId.HorizontalPlate ||
            id == BlockId.VerticalPlate;

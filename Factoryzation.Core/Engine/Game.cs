@@ -58,10 +58,22 @@ public class Game : IDisposable
     private float _totalTime;
 
     private const int HotbarSize = 9;
+    private const float OpenStorageTopY = 0.6f;
     private Inventory? _inventory;
+    private Storage? _openStorage;
     private int _selectedSlot;
     private bool _inventoryOpen;
-    private int _creativeScrollOffset;
+    private int _openScrollOffset;
+    private float _lastInventoryClickTime = -1f;
+    private bool _lastClickStartedEmptyHanded;
+    private const float DoubleClickThreshold = 0.25f;
+
+    // Left-drag to evenly distribute the held stack across the slots it is dragged
+    // over (Minecraft-style split). _dragStorage is the grid the drag started on so
+    // slots from other panels are ignored while dragging.
+    private bool _isDragging;
+    private Storage? _dragStorage;
+    private readonly List<int> _dragSlots = new();
 
     private GameMode _gameMode = GameMode.Survival;
 
@@ -89,6 +101,7 @@ public class Game : IDisposable
     private GameState _gameState = GameState.MainMenu;
 
     private WeaponRenderer? _weaponRenderer;
+    private DroppedItemRenderer? _droppedItemRenderer;
     private FallingTreeManager? _fallingTree;
     private RainRenderer? _rainRenderer;
 
@@ -166,6 +179,11 @@ public class Game : IDisposable
 
             _weaponRenderer = new WeaponRenderer(new ResourceLocator());
             _weaponRenderer.Initialize(_gl);
+
+            _droppedItemRenderer = new DroppedItemRenderer(new ResourceLocator());
+            _droppedItemRenderer.Initialize(_gl);
+            foreach (var item in ItemRegistry.GetAllItems())
+                _droppedItemRenderer.LoadItem(item.Id, item.ModelPath);
 
             _menu = new MenuUI(_gl);
 
@@ -281,6 +299,7 @@ public class Game : IDisposable
         {
             if (_inventoryOpen)
             {
+                CancelDrag();
                 _inventory?.DropHeld();
                 _inventoryOpen = false;
                 _mouseCaptured = true;
@@ -310,6 +329,7 @@ public class Game : IDisposable
             }
             else
             {
+                CancelDrag();
                 _inventory?.DropHeld();
                 _mouseCaptured = true;
                 if (_mouse != null)
@@ -318,6 +338,12 @@ public class Game : IDisposable
                     _mouse.Cursor.CursorMode = CursorMode.Disabled;
                 }
             }
+            return;
+        }
+
+        if (key == Key.Q)
+        {
+            HandleDropKey();
             return;
         }
 
@@ -339,12 +365,22 @@ public class Game : IDisposable
         }
         if (key == Key.F3)
         {
-            _showFps = !_showFps;
+            if (_keyboard.IsKeyPressed(Key.V))
+            {
+                _wireframeMode = !_wireframeMode;
+                _renderer?.SetWireframeMode(_wireframeMode);
+                _weaponRenderer?.WireframeMode = _wireframeMode;
+            }
+            else
+            {
+                _showFps = !_showFps;
+            }
         }
-        if (key == Key.V && _keyboard.IsKeyPressed(Key.F3))
+        else if (key == Key.V && _keyboard.IsKeyPressed(Key.F3))
         {
             _wireframeMode = !_wireframeMode;
             _renderer?.SetWireframeMode(_wireframeMode);
+            _weaponRenderer?.WireframeMode = _wireframeMode;
         }
 
         int slot = key switch
@@ -432,7 +468,41 @@ public class Game : IDisposable
         if (_inventoryOpen && button == MouseButton.Left)
         {
             var pos = mouse.Position;
-            HandleInventoryClick(pos.X, pos.Y, _window.Size.X, _window.Size.Y);
+            bool startedEmptyHanded = _inventory != null && !_inventory.HasHeldItem;
+            bool isDouble = _lastInventoryClickTime >= 0f
+                && (_totalTime - _lastInventoryClickTime) <= DoubleClickThreshold;
+            bool doGather = isDouble && _lastClickStartedEmptyHanded;
+            _lastInventoryClickTime = _totalTime;
+            _lastClickStartedEmptyHanded = startedEmptyHanded;
+
+            // Double-click (started empty-handed) sweeps matching items into the cursor.
+            if (doGather && _inventory.HasHeldItem)
+            {
+                _inventory.GatherHeld();
+                if (_openStorage != null) _inventory.GatherFromOther(_openStorage);
+                return;
+            }
+
+            // Holding an item over a slot that can accept it: start a left-drag so the
+            // stack can be distributed evenly across every slot it is dragged over.
+            if (_inventory != null && _inventory.HasHeldItem
+                && TryGetInventorySlotAt(pos.X, pos.Y, _window.Size.X, _window.Size.Y, out var dragStorage, out int dragSlot)
+                && dragStorage != null
+                && dragStorage.CanAccept(dragSlot, _inventory.HeldBlock, _inventory.HeldItem))
+            {
+                _isDragging = true;
+                _dragStorage = dragStorage;
+                _dragSlots.Clear();
+                _dragSlots.Add(dragSlot);
+                return;
+            }
+
+            HandleInventoryClick(pos.X, pos.Y, _window.Size.X, _window.Size.Y, false, doGather);
+        }
+        else if (_inventoryOpen && button == MouseButton.Right)
+        {
+            var pos = mouse.Position;
+            HandleInventoryClick(pos.X, pos.Y, _window.Size.X, _window.Size.Y, true);
         }
     }
 
@@ -445,6 +515,13 @@ public class Game : IDisposable
         {
             _menu?.HandleMouseUp();
             return;
+        }
+
+        // Release after a left-drag: distribute the held stack across the slots it
+        // was dragged over. A single slot just receives the whole stack (normal click).
+        if (_isDragging && button == MouseButton.Left && _inventory != null && _dragStorage != null)
+        {
+            FinalizeDrag();
         }
     }
 
@@ -468,6 +545,19 @@ public class Game : IDisposable
             _pitch = MathHelper.Clamp(_pitch, -89f, 89f);
         }
         _lastMousePos = position;
+
+        // While left-dragging, collect every slot (from the same storage the drag
+        // started on) that can accept the held item into the distribution list.
+        if (_isDragging && _inventory != null && _dragStorage != null && _inventory.HasHeldItem)
+        {
+            if (TryGetInventorySlotAt(position.X, position.Y, _window.Size.X, _window.Size.Y, out var st, out int s)
+                && st == _dragStorage
+                && _dragStorage.CanAccept(s, _inventory.HeldBlock, _inventory.HeldItem)
+                && !_dragSlots.Contains(s))
+            {
+                _dragSlots.Add(s);
+            }
+        }
     }
 
     private void OnMouseScroll(IMouse mouse, ScrollWheel scroll)
@@ -483,11 +573,11 @@ public class Game : IDisposable
 
         if (_chat != null && _chat.IsOpen) return;
 
-        if (_inventoryOpen)
+        if (_inventoryOpen && _openStorage != null)
         {
             int scrollDelta = scroll.Y > 0 ? -1 : scroll.Y < 0 ? 1 : 0;
-            _creativeScrollOffset += scrollDelta;
-            if (_creativeScrollOffset < 0) _creativeScrollOffset = 0;
+            _openScrollOffset += scrollDelta;
+            if (_openScrollOffset < 0) _openScrollOffset = 0;
             return;
         }
 
@@ -517,6 +607,8 @@ public class Game : IDisposable
         _pitch = 0f;
 
         _inventory = new Inventory(mode);
+        _openStorage = mode == GameMode.Creative ? CreativeStorage.Create() : null;
+        _openScrollOffset = 0;
 
         _weaponRenderer?.LoadWeapon(ItemId.MP5, "Models/mp5_bb.bbmodel");
         _weaponRenderer?.LoadWeapon(ItemId.Spear, "Models/Spear.bbmodel");
@@ -762,6 +854,7 @@ public class Game : IDisposable
             }
             float moveSpeedScale = _weather == WeatherType.Thunder ? 0.8f : 1.0f;
             _ecs.UpdateSystems(deltaTime, _world!, _aspectRatio, weatherWind, moveSpeedScale);
+            _ecs.UpdateItems(deltaTime, _world!, _ecs.GetPlayerPosition(), _inventory!);
 
             float yawRad = _yaw * MathHelper.Deg2Rad;
             float pitchRad = _pitch * MathHelper.Deg2Rad;
@@ -802,7 +895,16 @@ public class Game : IDisposable
             {
                 int trunkDrops = _fallingTree?.ConsumeTrunkDrops() ?? 0;
                 if (trunkDrops > 0)
-                    _inventory?.AddBlock(BlockId.Wood, trunkDrops);
+                {
+                    Vector3 pivot = _fallingTree!.BreakPivot;
+                    Vector3 center = new Vector3(pivot.X, pivot.Y, pivot.Z);
+                    while (trunkDrops > 0)
+                    {
+                        int stack = System.Math.Min(trunkDrops, Inventory.MaxStackSize);
+                        SpawnItemDrop(BlockId.Wood, center, stack);
+                        trunkDrops -= stack;
+                    }
+                }
             }
             ProcessMining(deltaTime);
             UpdateTargetedBlock();
@@ -896,9 +998,10 @@ public class Game : IDisposable
                         BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
                         if (_fallingTree == null || _fallingTree.ActiveCount == 0)
                         {
-                            _inventory?.AddBlock(minedBlock, 1);
+                            Vector3 center = new Vector3(hitBlock.X + 0.5f, hitBlock.Y + 0.5f, hitBlock.Z + 0.5f);
+                            SpawnItemDrop(minedBlock, center, 1);
                             if (BlockClassifier.IsCoverTarget(minedBlock) && coverMat != BlockId.Air)
-                                _inventory?.AddBlock(coverMat, 1);
+                                SpawnItemDrop(coverMat, center, 1);
                         }
                         _miningTarget = null;
                         _miningProgress = 0f;
@@ -987,7 +1090,7 @@ public class Game : IDisposable
                 BlockId blockToPlace = _inventory.GetBlock(_selectedSlot);
                 if (blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
                 {
-                    var placeHitbox = BlockHitboxRegistry.Get(blockToPlace);
+                    var placeHitbox = BlockRegistry.GetHitbox(blockToPlace);
                     ushort placeVariant = 0;
                     if (blockToPlace == BlockId.DoorDown)
                     {
@@ -1056,7 +1159,7 @@ public class Game : IDisposable
                     if (!overlaps && blockToPlace == BlockId.DoorDown)
                     {
                         Vector3 placePosTop = new Vector3(px, py + 1, pz);
-                        var topAABBs = BlockHitboxRegistry.Get(BlockId.DoorUp).GetLocalAABBs(placeVariant);
+                        var topAABBs = BlockRegistry.GetHitbox(BlockId.DoorUp).GetLocalAABBs(placeVariant);
                         foreach (var localAABB in topAABBs)
                         {
                             AABB blockBox = new(placePosTop + localAABB.Min, placePosTop + localAABB.Max);
@@ -1071,8 +1174,14 @@ public class Game : IDisposable
 
                 if (!overlaps && blockToPlace != BlockId.Air && _inventory.HasBlock(_selectedSlot))
                 {
+                    if (!BlockClassifier.IsReplaceable(_world.GetBlock(px, py, pz)))
+                        goto skipPlace;
+
                     if (blockToPlace == BlockId.DoorDown)
                     {
+                        if (!BlockClassifier.IsReplaceable(_world.GetBlock(px, py + 1, pz)))
+                            goto skipPlace;
+
                         ushort doorVariant;
                         if (hitNormal.X > 0.5f)
                             doorVariant = 0;
@@ -1142,6 +1251,9 @@ public class Game : IDisposable
 
                     _inventory.ConsumeBlock(_selectedSlot);
                 }
+
+            skipPlace:
+                ;
             }
         }
     }
@@ -1388,6 +1500,86 @@ public class Game : IDisposable
         }
     }
 
+    private void SpawnItemDrop(BlockId block, Vector3 center, int count)
+    {
+        if (block == BlockId.Air || _ecs == null) return;
+        float vx = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
+        float vz = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
+        float vy = 3.0f + (float)Random.Shared.NextDouble() * 1.5f;
+        _ecs.CreateItem(center, block, count, new Vector3(vx, vy, vz));
+    }
+
+    private void HandleDropKey()
+    {
+        if (_inventory == null || _ecs == null) return;
+
+        bool shift = _keyboard != null
+            && (_keyboard.IsKeyPressed(Key.ShiftLeft) || _keyboard.IsKeyPressed(Key.ShiftRight));
+
+        if (_inventoryOpen)
+        {
+            // Drop the item under the cursor: prefer the hovered slot, otherwise the
+            // held (cursor) stack. No shift drops a single item, shift drops the whole
+            // stack.
+            if (TryGetInventorySlotAt(_lastMousePos.X, _lastMousePos.Y, _window.Size.X, _window.Size.Y,
+                    out var hoveredStorage, out int hoveredSlot)
+                && hoveredStorage != null
+                && hoveredStorage.HasContent(hoveredSlot))
+            {
+                int available = hoveredStorage.GetCount(hoveredSlot);
+                int take = shift ? available : 1;
+                var removed = hoveredStorage.RemoveFromSlot(hoveredSlot, take);
+                DropToWorld(removed.Block, removed.Item, removed.Count);
+                return;
+            }
+
+            // Fallback: drop the held (cursor) stack.
+            int takeHeld = shift ? _inventory.HeldCount : 1;
+            var (block, item, count) = _inventory.TakeFromHeld(takeHeld);
+            DropToWorld(block, item, count);
+            return;
+        }
+
+        // Inventory closed: drop the selected hotbar slot's content.
+        int slot = _selectedSlot;
+        if (!_inventory.HasContent(slot)) return;
+        // In creative mode the hotbar blocks are effectively infinite sources, so
+        // dropping them would just empty the slot with nothing to refill it.
+        if (_inventory.IsCreative && !_inventory.IsItem(slot)) return;
+        int avail = _inventory.GetCount(slot);
+        int takeCount = shift ? avail : 1;
+        var removedClosed = _inventory.Grid.RemoveFromSlot(slot, takeCount);
+        DropToWorld(removedClosed.Block, removedClosed.Item, removedClosed.Count);
+    }
+
+    private void DropToWorld(BlockId block, ItemId item, int count)
+    {
+        if (count <= 0 || _ecs == null) return;
+        if (block == BlockId.Air && item == ItemId.None) return;
+
+        Vector3 basePos = _ecs.GetPlayerPosition() + new Vector3(0f, 1.2f, 0f);
+        Vector3 forward = GetPlayerForward();
+        Vector3 spawn = basePos + forward * 0.8f;
+
+        float vx = forward.X * 2.5f + (float)(Random.Shared.NextDouble() - 0.5f) * 1.5f;
+        float vz = forward.Z * 2.5f + (float)(Random.Shared.NextDouble() - 0.5f) * 1.5f;
+        float vy = 3.5f;
+        Vector3 velocity = new Vector3(vx, vy, vz);
+
+        if (block != BlockId.Air)
+            _ecs.CreateItem(spawn, block, count, velocity);
+        else
+            _ecs.CreateItem(spawn, item, count, velocity);
+    }
+
+    private Vector3 GetPlayerForward()
+    {
+        if (_ecs == null) return new Vector3(0f, 0f, -1f);
+        var moveInput = _ecs.GetPlayerInput();
+        var (forward, _, _) = CameraSyncSystem.GetOrientation(moveInput);
+        return Vector3.Normalize(forward);
+    }
+
     private bool HasAdjacentRoots(int x, int y, int z)
     {
         for (int dx = -1; dx <= 1; dx++)
@@ -1420,7 +1612,7 @@ public class Game : IDisposable
             _targetedBlockId = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
             _targetedBlockVariant = _world.GetVariant(hitBlock.X, hitBlock.Y, hitBlock.Z);
 
-            var hitbox = BlockHitboxRegistry.Get(_targetedBlockId);
+            var hitbox = BlockRegistry.GetHitbox(_targetedBlockId);
             var wireframe = hitbox.GetWireframeVertices(_world.GetBlock, hitBlock.X, hitBlock.Y, hitBlock.Z, _targetedBlockVariant);
             _targetedWireframe = wireframe.ToArray();
         }
@@ -1449,9 +1641,19 @@ public class Game : IDisposable
         _weaponRenderer.Update(deltaTime);
     }
 
-    private void HandleInventoryClick(float mouseX, float mouseY, int screenW, int screenH)
+    private void HandleInventoryClick(float mouseX, float mouseY, int screenW, int screenH, bool rightClick, bool doubleClick = false)
     {
         if (_inventory == null) return;
+
+        // Double-click with a partial held stack: sweep every matching item from all
+        // open storages into the cursor. Items are only ever moved, never created, so
+        // this cannot duplicate or lose anything.
+        if (doubleClick && _inventory.HasHeldItem)
+        {
+            _inventory.GatherHeld();
+            if (_openStorage != null) _inventory.GatherFromOther(_openStorage);
+            return;
+        }
 
         float nx = (mouseX / screenW) * 2f - 1f;
         float ny = 1f - (mouseY / screenH) * 2f;
@@ -1463,69 +1665,181 @@ public class Game : IDisposable
         float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
         float gridX = -gridWidth / 2f;
 
-        if (_gameMode == GameMode.Survival)
+        if (_openStorage != null)
         {
-            float gridY = -0.448f;
-
-            for (int row = 0; row < Inventory.GridRows; row++)
+            if (_openStorage.Kind == StorageKind.Creative)
             {
-                for (int col = 0; col < Inventory.GridCols; col++)
+                float startY = OpenStorageTopY + _openScrollOffset * (slotH + gap);
+
+                for (int i = 0; i < _openStorage.Size; i++)
                 {
-                    int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                    if (!_openStorage.HasContent(i)) continue;
+
+                    int col = i % Inventory.GridCols;
+                    int row = i / Inventory.GridCols;
+
                     float x = gridX + col * (slotW + gap);
-                    float y = gridY - row * (slotH + gap);
+                    float y = startY - row * (slotH + gap);
+
+                    if (y < -1.1f || y > 0.9f) continue;
 
                     if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
                     {
-                        _inventory.PickUpSlot(slot);
+                        if (_inventory.HasHeldItem)
+                        {
+                            _inventory.ClearHeld();
+                            return;
+                        }
+                        _inventory.TakeFromStorage(_openStorage, i, rightClick);
                         return;
                     }
                 }
             }
-        }
-        else if (_gameMode == GameMode.Creative)
-        {
-            float startY = 0.6f + _creativeScrollOffset * (slotH + gap);
-
-            var entries = Inventory.GetAllCreativeEntries();
-
-            for (int i = 0; i < entries.Count; i++)
+            else
             {
-                int col = i % Inventory.GridCols;
-                int row = i / Inventory.GridCols;
+                float startY = OpenStorageTopY;
+                for (int row = 0; row < _openStorage.Rows; row++)
+                {
+                    for (int col = 0; col < Inventory.GridCols; col++)
+                    {
+                        int slot = (_openStorage.Rows - 1 - row) * Inventory.GridCols + col;
+                        float x = gridX + col * (slotW + gap);
+                        float y = startY - row * (slotH + gap);
 
+                        if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
+                        {
+                            if (rightClick) _inventory.TakeFromStorage(_openStorage, slot, true);
+                            else _inventory.TakeFromStorage(_openStorage, slot, false);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        float playerGridY = -0.448f;
+        for (int row = 0; row < Inventory.GridRows; row++)
+        {
+            for (int col = 0; col < Inventory.GridCols; col++)
+            {
+                int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
                 float x = gridX + col * (slotW + gap);
-                float y = startY - row * (slotH + gap);
-
-                if (y < -1.1f || y > 0.9f) continue;
+                float y = playerGridY - row * (slotH + gap);
 
                 if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
                 {
-                    if (entries[i].IsItem)
-                        _inventory.SetHeldItem(entries[i].Item, ItemRegistry.Get(entries[i].Item).MaxStack);
-                    else
-                        _inventory.SetHeld(entries[i].Block, Inventory.MaxStackSize);
+                    if (rightClick) _inventory.PickUpSlotRight(slot);
+                    else _inventory.PickUpSlot(slot);
                     return;
                 }
             }
+        }
+    }
 
-            float playerGridY = -0.448f;
-            for (int row = 0; row < Inventory.GridRows; row++)
+    /// <summary>
+    /// Returns the inventory slot currently under the mouse cursor, together with the
+    /// storage it belongs to. Only placeable storages are considered: the player grid
+    /// and any open, non-read-only container (e.g. a chest). The creative menu is an
+    /// infinite source and can never receive items, so it is ignored.
+    /// </summary>
+    private bool TryGetInventorySlotAt(float mouseX, float mouseY, int screenW, int screenH, out Storage? storage, out int slot)
+    {
+        storage = null;
+        slot = -1;
+
+        float nx = (mouseX / screenW) * 2f - 1f;
+        float ny = 1f - (mouseY / screenH) * 2f;
+
+        float slotW = 0.08f;
+        float slotH = slotW * 8f / 5f;
+        float gap = 0.006f;
+
+        float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
+        float gridX = -gridWidth / 2f;
+
+        if (_openStorage != null && !_openStorage.IsReadOnly)
+        {
+            float startY = OpenStorageTopY;
+            for (int row = 0; row < _openStorage.Rows; row++)
             {
                 for (int col = 0; col < Inventory.GridCols; col++)
                 {
-                    int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                    int s = (_openStorage.Rows - 1 - row) * Inventory.GridCols + col;
                     float x = gridX + col * (slotW + gap);
-                    float y = playerGridY - row * (slotH + gap);
-
+                    float y = startY - row * (slotH + gap);
                     if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
                     {
-                        _inventory.PickUpSlot(slot);
-                        return;
+                        storage = _openStorage;
+                        slot = s;
+                        return true;
                     }
                 }
             }
         }
+
+        float playerGridY = -0.448f;
+        for (int row = 0; row < Inventory.GridRows; row++)
+        {
+            for (int col = 0; col < Inventory.GridCols; col++)
+            {
+                int s = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                float x = gridX + col * (slotW + gap);
+                float y = playerGridY - row * (slotH + gap);
+                if (nx >= x && nx <= x + slotW && ny >= y && ny <= y + slotH)
+                {
+                    storage = _inventory!.Grid;
+                    slot = s;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finish a left-drag by splitting the held stack evenly across every slot it was
+    /// dragged over. The base amount is <c>held / n</c>; any remainder is given to the
+    /// last slots so e.g. 64 over 3 slots becomes 21 / 21 / 22. A single slot (a plain
+    /// click) simply receives the whole stack.
+    /// </summary>
+    private void FinalizeDrag()
+    {
+        if (_inventory == null || _dragStorage == null) return;
+
+        int n = _dragSlots.Count;
+        if (n == 1)
+        {
+            _inventory.PlaceHeld(_dragSlots[0]);
+        }
+        else if (n > 1)
+        {
+            int total = _inventory.HeldCount;
+            int baseCount = total / n;
+            int remainder = total % n;
+            for (int i = 0; i < n; i++)
+            {
+                // Even split with the remainder on the last slots. When there are
+                // fewer items than slots, front-fill (first cells get 1, rest stay
+                // empty) instead of cancelling the whole drag.
+                int give = baseCount == 0
+                    ? (i < total ? 1 : 0)
+                    : baseCount + (i >= n - remainder ? 1 : 0);
+                if (give <= 0) continue;
+                _inventory.PlaceDrag(_dragStorage, _dragSlots[i], give);
+            }
+        }
+
+        _isDragging = false;
+        _dragStorage = null;
+        _dragSlots.Clear();
+    }
+
+    private void CancelDrag()
+    {
+        _isDragging = false;
+        _dragStorage = null;
+        _dragSlots.Clear();
     }
 
     private const float MaxRainParticles = 20000f;
@@ -1595,7 +1909,7 @@ public class Game : IDisposable
     {
         ("/weather", new[] { "clear", "rain", "thunder", "superrain" }),
         ("/time", new[] { "speed", "set" }),
-        ("/gm", new[] { "0", "1", "creative", "survival" }),
+        ("/gm", new[] { "0", "1" }),
         ("/scale", new[] { "set" }),
     };
 
@@ -1827,6 +2141,11 @@ public class Game : IDisposable
                 BlockId.Sand, BlockId.Glass, BlockId.Water, BlockId.DoorDown
             ]);
             _inventory.SetSlotItem(0, ItemId.MP5, 1);
+            _openStorage = CreativeStorage.Create();
+        }
+        else
+        {
+            _openStorage = null;
         }
     }
 
@@ -2011,6 +2330,36 @@ public class Game : IDisposable
                 _superRainBlur);
             }
 
+            if (_ecs != null)
+            {
+                var droppedItems = _ecs.GetDroppedItems();
+                if (droppedItems.Count > 0)
+                {
+                    var blockDrops = droppedItems.FindAll(d => d.Block != BlockId.Air);
+                    var itemDrops = droppedItems.FindAll(d => d.Block == BlockId.Air && d.Item != ItemId.None);
+
+                    if (blockDrops.Count > 0)
+                    {
+                        _renderer.RenderDroppedItems(
+                            matrices.View,
+                            matrices.Projection,
+                            _sunDir,
+                            fogColor,
+                            fogDistance,
+                            _totalTime,
+                            blockDrops,
+                            ambient,
+                            diffuse,
+                            _superRainBlur);
+                    }
+
+                    if (itemDrops.Count > 0 && _droppedItemRenderer != null)
+                    {
+                        _droppedItemRenderer.RenderItems(itemDrops, matrices.View, matrices.Projection);
+                    }
+                }
+            }
+
             if (_targetedBlock.HasValue && _targetedWireframe.Length > 0)
             {
                 _renderer.RenderBlockHighlight(
@@ -2047,21 +2396,42 @@ public class Game : IDisposable
 
             _renderer.RenderAfterimage(MathF.Max(_sunExposure, _permanentBurnIntensity), _aspectRatio);
 
-            if (_inventoryOpen)
+            if (_inventoryOpen && _inventory != null)
             {
+                // While left-dragging across more than one slot, build a preview of how
+                // the held stack will be split so the renderer can show ghost items in
+                // the target slots. A plain single click (one slot) shows no ghost.
+                System.Collections.Generic.Dictionary<int, int>? dragPreview = null;
+                if (_isDragging && _dragStorage != null && _inventory.HasHeldItem && _dragSlots.Count > 1)
+                {
+                    int total = _inventory.HeldCount;
+                    int n = _dragSlots.Count;
+                    int baseCount = total / n;
+                    int remainder = total % n;
+                    dragPreview = new System.Collections.Generic.Dictionary<int, int>(n);
+                    for (int i = 0; i < n; i++)
+                    {
+                        int give = baseCount == 0
+                            ? (i < total ? 1 : 0)
+                            : baseCount + (i >= n - remainder ? 1 : 0);
+                        dragPreview[_dragSlots[i]] = give;
+                    }
+                }
+
                 _renderer.RenderInventory(
-                    _inventory?.GetGridBlocks() ?? new BlockId[Inventory.GridSize],
-                    _inventory?.GetGridCounts() ?? new int[Inventory.GridSize],
-                    _gameMode,
+                    _inventory.Grid,
+                    _openStorage,
                     _totalTime,
-                    _creativeScrollOffset,
-                    _inventory?.HeldBlock ?? BlockId.Air,
-                    _inventory?.HeldItem ?? ItemId.None,
-                    _inventory?.HeldCount ?? 0,
+                    _openScrollOffset,
+                    _inventory.HeldBlock,
+                    _inventory.HeldItem,
+                    _inventory.HeldCount,
                     _lastMousePos.X,
                     _lastMousePos.Y,
                     _window.Size.X,
-                    _window.Size.Y);
+                    _window.Size.Y,
+                    _dragStorage,
+                    dragPreview);
             }
 
             if (_showFps)
@@ -2095,6 +2465,7 @@ public class Game : IDisposable
         _renderer?.Dispose();
         _rainRenderer?.Dispose();
         _weaponRenderer?.Dispose();
+        _droppedItemRenderer?.Dispose();
         _menu?.Dispose();
         _inputContext?.Dispose();
     }

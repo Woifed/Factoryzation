@@ -15,14 +15,15 @@ public sealed class RainRenderer : IDisposable
     private uint _vbo;
     private int _vertexCount;
 
-    // 3D voxel volume at 1:1 world resolution (one voxel per block) covering the
-    // rain box around the camera. _solid stores raw solidity (1 = solid block),
-    // _voxelData stores occlusion (1 = blocked: solid OR under a roof / not open
-    // to the sky). Rain fragments inside a blocked voxel are discarded, so rain
-    // lands on top of blocks, is clipped at walls, and never shows underground.
-    private uint _voxelTex;
-    private byte[] _voxelData = null!;
-    private byte[] _solid = null!;
+    // Heightmap-based rain collision. For every (x,z) column of the rain box we
+    // store the world Y of the topmost solid block (terrain + tree canopy) in a
+    // 2D texture. A rain fragment is discarded when it drops below that surface,
+    // so rain lands on top of the terrain, is clipped under canopies/roofs, and
+    // never shows underground. This is mathematically equivalent to the previous
+    // 3D occlusion volume (a voxel is blocked iff a solid sits above it, i.e. its
+    // Y is below the column's highest solid block) but uses a cheap 2D lookup.
+    private uint _heightTex;
+    private float[] _columnTop = null!; // world Y of topmost solid, Sentinel if none
     private Vector3 _boxMin;
     private int _anchorX;
     private int _anchorY;
@@ -43,12 +44,13 @@ public sealed class RainRenderer : IDisposable
     private int _colorLoc;
     private int _alphaLoc;
     private int _fogDistLoc;
-    private int _voxelTexLoc;
+    private int _heightTexLoc;
 
     private const int ParticleCount = 20000;
     private const float BoxSize = 90f;
     private const float Streak = 0.9f;
-    private const int VoxelRes = 90; // 1 voxel per world block (BoxSize units)
+    private const int VoxelRes = 90; // 1 column per world block (BoxSize units)
+    private const float Sentinel = -1e9f; // column with no solid in the box
 
     private float _fall;        // accumulated vertical fall distance
     private Vector2 _windOffset; // accumulated horizontal wind drift
@@ -73,27 +75,25 @@ public sealed class RainRenderer : IDisposable
         _colorLoc = _gl.GetUniformLocation(_program, "uColor");
         _alphaLoc = _gl.GetUniformLocation(_program, "uAlpha");
         _fogDistLoc = _gl.GetUniformLocation(_program, "uFogDistance");
-        _voxelTexLoc = _gl.GetUniformLocation(_program, "uVoxelTex");
+        _heightTexLoc = _gl.GetUniformLocation(_program, "uHeightTex");
 
-        _voxelData = new byte[VoxelRes * VoxelRes * VoxelRes];
-        _solid = new byte[VoxelRes * VoxelRes * VoxelRes];
-        _voxelTex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture3D, _voxelTex);
-        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
-        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
-        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
-        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
-        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureWrapR, (int)TextureWrapMode.ClampToEdge);
+        _columnTop = new float[VoxelRes * VoxelRes];
+        _heightTex = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, _heightTex);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
         unsafe
         {
-            fixed (byte* ptr = _voxelData)
+            fixed (float* ptr = _columnTop)
             {
-                _gl.TexImage3D(TextureTarget.Texture3D, 0, (int)InternalFormat.R8,
-                    (uint)VoxelRes, (uint)VoxelRes, (uint)VoxelRes, 0,
-                    PixelFormat.Red, PixelType.UnsignedByte, ptr);
+                _gl.TexImage2D(TextureTarget.Texture2D, 0, (int)InternalFormat.R32f,
+                    (uint)VoxelRes, (uint)VoxelRes, 0,
+                    PixelFormat.Red, PixelType.Float, ptr);
             }
         }
-        _gl.BindTexture(TextureTarget.Texture3D, 0);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
 
         float[] data = new float[ParticleCount * 2 * 4];
         var rng = new Random(1337);
@@ -174,24 +174,25 @@ public sealed class RainRenderer : IDisposable
         _gl.Uniform1(_fogDistLoc, fogDistance);
 
         _gl.ActiveTexture(TextureUnit.Texture0);
-        _gl.BindTexture(TextureTarget.Texture3D, _voxelTex);
-        _gl.Uniform1(_voxelTexLoc, 0);
+        _gl.BindTexture(TextureTarget.Texture2D, _heightTex);
+        _gl.Uniform1(_heightTexLoc, 0);
 
         _gl.BindVertexArray(_vao);
         _gl.DrawArrays(PrimitiveType.Lines, 0, (uint)_vertexCount);
         _gl.BindVertexArray(0);
 
-        _gl.BindTexture(TextureTarget.Texture3D, 0);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
         _gl.DepthMask(true);
         _gl.Enable(EnableCap.CullFace);
         _gl.Disable(EnableCap.Blend);
     }
 
-    // Maintains a 1:1 voxel volume of the world around the camera and an
-    // occlusion pass (sky access) used to clip rain. Instead of rebuilding the
-    // whole volume every frame, the cache scrolls one voxel at a time toward
-    // the camera: only the newly exposed slab is fetched from the world and its
-    // column occlusion recomputed, so cost stays low even while moving.
+    // Maintains a 2D heightmap of the world around the camera. Only the (x,z)
+    // footprint matters for rain collision, so the cache scrolls one column at a
+    // time toward the camera on the X/Z axes: only the newly exposed slab's
+    // column tops are recomputed, so cost stays low even while moving. Vertical
+    // (Y) motion does not change the per-column surface height, so it only moves
+    // the box anchor.
     private void UpdateOcclusion(VoxelWorld world, Vector3 camCenter)
     {
         int half = VoxelRes / 2;
@@ -209,7 +210,8 @@ public sealed class RainRenderer : IDisposable
         }
         else
         {
-            // Scroll toward the desired anchor, at most one voxel per axis step.
+            // Scroll toward the desired anchor, at most one column per axis step.
+            // X/Z moves change the heightmap, Y moves only shift the box.
             int guard = 0;
             while ((_anchorX != desiredX || _anchorY != desiredY || _anchorZ != desiredZ) && guard++ < VoxelRes * 3)
             {
@@ -217,23 +219,22 @@ public sealed class RainRenderer : IDisposable
                 int dy = desiredY - _anchorY;
                 int dz = desiredZ - _anchorZ;
 
-                if (System.Math.Abs(dx) >= System.Math.Abs(dy) && System.Math.Abs(dx) >= System.Math.Abs(dz) && dx != 0)
+                if (System.Math.Abs(dx) >= System.Math.Abs(dz) && dx != 0)
                 {
                     int dir = dx > 0 ? 1 : -1;
                     _anchorX += dir;
                     ScrollX(world, dir);
-                }
-                else if (System.Math.Abs(dy) >= System.Math.Abs(dz) && dy != 0)
-                {
-                    int dir = dy > 0 ? 1 : -1;
-                    _anchorY += dir;
-                    ScrollY(world, dir);
                 }
                 else if (dz != 0)
                 {
                     int dir = dz > 0 ? 1 : -1;
                     _anchorZ += dir;
                     ScrollZ(world, dir);
+                }
+                else if (dy != 0)
+                {
+                    int dir = dy > 0 ? 1 : -1;
+                    _anchorY += dir;
                 }
                 else
                     break;
@@ -251,20 +252,32 @@ public sealed class RainRenderer : IDisposable
 
         _boxMin = new Vector3(_anchorX, _anchorY, _anchorZ);
 
-        _gl.BindTexture(TextureTarget.Texture3D, _voxelTex);
+        _gl.BindTexture(TextureTarget.Texture2D, _heightTex);
         unsafe
         {
-            fixed (byte* ptr = _voxelData)
+            fixed (float* ptr = _columnTop)
             {
-                _gl.TexSubImage3D(TextureTarget.Texture3D, 0, 0, 0, 0,
-                    (uint)VoxelRes, (uint)VoxelRes, (uint)VoxelRes,
-                    PixelFormat.Red, PixelType.UnsignedByte, ptr);
+                _gl.TexSubImage2D(TextureTarget.Texture2D, 0, 0, 0,
+                    (uint)VoxelRes, (uint)VoxelRes,
+                    PixelFormat.Red, PixelType.Float, ptr);
             }
         }
-        _gl.BindTexture(TextureTarget.Texture3D, 0);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
     }
 
-    private static int Idx(int x, int y, int z) => x + y * VoxelRes + z * VoxelRes * VoxelRes;
+    private static int Idx(int x, int z) => x + z * VoxelRes;
+
+    // Highest solid block's world Y in the column (wx, wz) within the box's
+    // vertical range, or Sentinel if the column is empty in the box.
+    private float ColumnTop(VoxelWorld world, int wx, int wz)
+    {
+        for (int y = _anchorY + VoxelRes - 1; y >= _anchorY; y--)
+        {
+            if (BlockRegistry.IsSolid(world.GetBlock(wx, y, wz)))
+                return y;
+        }
+        return Sentinel;
+    }
 
     private void BuildFull(VoxelWorld world)
     {
@@ -274,155 +287,50 @@ public sealed class RainRenderer : IDisposable
             for (int x = 0; x < VoxelRes; x++)
             {
                 int wx = _anchorX + x;
-                bool occluded = false;
-                for (int y = VoxelRes - 1; y >= 0; y--)
-                {
-                    int wy = _anchorY + y;
-                    bool solid = BlockRegistry.IsSolid(world.GetBlock(wx, wy, wz));
-                    _solid[Idx(x, y, z)] = solid ? (byte)1 : (byte)0;
-                    if (solid) occluded = true;
-                    _voxelData[Idx(x, y, z)] = occluded ? (byte)255 : (byte)0;
-                }
+                _columnTop[Idx(x, z)] = ColumnTop(world, wx, wz);
             }
         }
     }
 
-    // Fetches solidity for the slab newly exposed after a +1/-1 step on the X
-    // axis, shifts the existing data toward it, and recomputes occlusion for
-    // the affected columns.
+    // Fetches the column top for the slab newly exposed after a +1/-1 step on the
+    // X axis and shifts the existing heightmap toward it.
     private void ScrollX(VoxelWorld world, int dir)
     {
         int slab = dir > 0 ? VoxelRes - 1 : 0;
-        ShiftData(dir > 0 ? 1 : -1, 0, 0);
+        ShiftColumns(dir > 0 ? 1 : -1, 0);
         for (int z = 0; z < VoxelRes; z++)
         {
             int wz = _anchorZ + z;
-            for (int y = 0; y < VoxelRes; y++)
-            {
-                int wy = _anchorY + y;
-                int wx = _anchorX + slab;
-                bool solid = BlockRegistry.IsSolid(world.GetBlock(wx, wy, wz));
-                _solid[Idx(slab, y, z)] = solid ? (byte)1 : (byte)0;
-            }
+            int wx = _anchorX + slab;
+            _columnTop[Idx(slab, z)] = ColumnTop(world, wx, wz);
         }
-        RecomputeColumnsX(slab);
-    }
-
-    private void ScrollY(VoxelWorld world, int dir)
-    {
-        int slab = dir > 0 ? VoxelRes - 1 : 0;
-        ShiftData(0, dir > 0 ? 1 : -1, 0);
-        for (int z = 0; z < VoxelRes; z++)
-        {
-            int wz = _anchorZ + z;
-            for (int x = 0; x < VoxelRes; x++)
-            {
-                int wx = _anchorX + x;
-                int wy = _anchorY + slab;
-                bool solid = BlockRegistry.IsSolid(world.GetBlock(wx, wy, wz));
-                _solid[Idx(x, slab, z)] = solid ? (byte)1 : (byte)0;
-            }
-        }
-        RecomputeColumnsY(slab);
     }
 
     private void ScrollZ(VoxelWorld world, int dir)
     {
         int slab = dir > 0 ? VoxelRes - 1 : 0;
-        ShiftData(0, 0, dir > 0 ? 1 : -1);
-        for (int y = 0; y < VoxelRes; y++)
-        {
-            int wy = _anchorY + y;
-            for (int x = 0; x < VoxelRes; x++)
-            {
-                int wx = _anchorX + x;
-                int wz = _anchorZ + slab;
-                bool solid = BlockRegistry.IsSolid(world.GetBlock(wx, wy, wz));
-                _solid[Idx(x, y, slab)] = solid ? (byte)1 : (byte)0;
-            }
-        }
-        RecomputeColumnsZ(slab);
-    }
-
-    // Shifts both arrays by (dx,dy,dz) voxels. Index layout is x fastest, then
-    // y, then z, so shifting is done per-element to avoid aliasing.
-    private void ShiftData(int dx, int dy, int dz)
-    {
-        if (dx > 0) for (int z = 0; z < VoxelRes; z++) for (int y = 0; y < VoxelRes; y++) for (int x = VoxelRes - 2; x >= 0; x--)
-        {
-            _solid[Idx(x, y, z)] = _solid[Idx(x + 1, y, z)];
-            _voxelData[Idx(x, y, z)] = _voxelData[Idx(x + 1, y, z)];
-        }
-        else if (dx < 0) for (int z = 0; z < VoxelRes; z++) for (int y = 0; y < VoxelRes; y++) for (int x = 1; x < VoxelRes; x++)
-        {
-            _solid[Idx(x, y, z)] = _solid[Idx(x - 1, y, z)];
-            _voxelData[Idx(x, y, z)] = _voxelData[Idx(x - 1, y, z)];
-        }
-
-        if (dy > 0) for (int z = 0; z < VoxelRes; z++) for (int x = 0; x < VoxelRes; x++) for (int y = VoxelRes - 2; y >= 0; y--)
-        {
-            _solid[Idx(x, y, z)] = _solid[Idx(x, y + 1, z)];
-            _voxelData[Idx(x, y, z)] = _voxelData[Idx(x, y + 1, z)];
-        }
-        else if (dy < 0) for (int z = 0; z < VoxelRes; z++) for (int x = 0; x < VoxelRes; x++) for (int y = 1; y < VoxelRes; y++)
-        {
-            _solid[Idx(x, y, z)] = _solid[Idx(x, y - 1, z)];
-            _voxelData[Idx(x, y, z)] = _voxelData[Idx(x, y - 1, z)];
-        }
-
-        if (dz > 0) for (int x = 0; x < VoxelRes; x++) for (int y = 0; y < VoxelRes; y++) for (int z = VoxelRes - 2; z >= 0; z--)
-        {
-            _solid[Idx(x, y, z)] = _solid[Idx(x, y, z + 1)];
-            _voxelData[Idx(x, y, z)] = _voxelData[Idx(x, y, z + 1)];
-        }
-        else if (dz < 0) for (int x = 0; x < VoxelRes; x++) for (int y = 0; y < VoxelRes; y++) for (int z = 1; z < VoxelRes; z++)
-        {
-            _solid[Idx(x, y, z)] = _solid[Idx(x, y, z - 1)];
-            _voxelData[Idx(x, y, z)] = _voxelData[Idx(x, y, z - 1)];
-        }
-    }
-
-    private void RecomputeColumnsX(int slabX)
-    {
-        for (int z = 0; z < VoxelRes; z++)
-        {
-            bool occluded = false;
-            for (int y = VoxelRes - 1; y >= 0; y--)
-            {
-                if (_solid[Idx(slabX, y, z)] != 0) occluded = true;
-                _voxelData[Idx(slabX, y, z)] = occluded ? (byte)255 : (byte)0;
-            }
-        }
-    }
-
-    private void RecomputeColumnsY(int slabY)
-    {
-        for (int z = 0; z < VoxelRes; z++)
-            for (int x = 0; x < VoxelRes; x++)
-            {
-                // Only voxels at or below the changed slab can change occlusion,
-                // so recompute from slabY down to the bottom.
-                bool occluded = false;
-                for (int y = slabY; y >= 0; y--)
-                {
-                    if (_solid[Idx(x, y, z)] != 0) occluded = true;
-                    _voxelData[Idx(x, y, z)] = occluded ? (byte)255 : (byte)0;
-                }
-            }
-    }
-
-    private void RecomputeColumnsZ(int slabZ)
-    {
+        ShiftColumns(0, dir > 0 ? 1 : -1);
         for (int x = 0; x < VoxelRes; x++)
-            for (int y = 0; y < VoxelRes; y++)
-            {
-                bool occluded = false;
-                for (int z = VoxelRes - 1; z >= 0; z--)
-                {
-                    if (_solid[Idx(x, y, z)] != 0) occluded = true;
-                    _voxelData[Idx(x, y, z)] = occluded ? (byte)255 : (byte)0;
-                }
-            }
+        {
+            int wx = _anchorX + x;
+            int wz = _anchorZ + slab;
+            _columnTop[Idx(x, slab)] = ColumnTop(world, wx, wz);
+        }
+    }
+
+    // Shifts the 2D heightmap by (dx,dz) columns. Index layout is x fastest,
+    // then z, so shifting is done per-element to avoid aliasing.
+    private void ShiftColumns(int dx, int dz)
+    {
+        if (dx > 0) for (int z = 0; z < VoxelRes; z++) for (int x = VoxelRes - 2; x >= 0; x--)
+            _columnTop[Idx(x, z)] = _columnTop[Idx(x + 1, z)];
+        else if (dx < 0) for (int z = 0; z < VoxelRes; z++) for (int x = 1; x < VoxelRes; x++)
+            _columnTop[Idx(x, z)] = _columnTop[Idx(x - 1, z)];
+
+        if (dz > 0) for (int x = 0; x < VoxelRes; x++) for (int z = VoxelRes - 2; z >= 0; z--)
+            _columnTop[Idx(x, z)] = _columnTop[Idx(x, z + 1)];
+        else if (dz < 0) for (int x = 0; x < VoxelRes; x++) for (int z = 1; z < VoxelRes; z++)
+            _columnTop[Idx(x, z)] = _columnTop[Idx(x, z - 1)];
     }
 
     public void Dispose()
@@ -431,6 +339,6 @@ public sealed class RainRenderer : IDisposable
         _gl.DeleteVertexArray(_vao);
         _gl.DeleteBuffer(_vbo);
         _gl.DeleteProgram(_program);
-        _gl.DeleteTexture(_voxelTex);
+        _gl.DeleteTexture(_heightTex);
     }
 }

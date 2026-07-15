@@ -3,6 +3,9 @@ using Arch.Core;
 using Arch.Core.Extensions;
 using ArchWorld = Arch.Core.World;
 using Factoryzation.Core.Math;
+using Factoryzation.Core.Engine;
+using Factoryzation.Core.World;
+using Factoryzation.Core.Items;
 
 namespace Factoryzation.Core.Ecs;
 
@@ -35,6 +38,39 @@ public sealed class WorldFacade : IDisposable
     }
 
     public Entity GetPlayerEntity() => _playerEntity;
+
+    public Entity CreateItem(Vector3 position, BlockId block, int count, Vector3 initialVelocity = default)
+        => CreateItem(position, block, ItemId.None, count, initialVelocity);
+
+    public Entity CreateItem(Vector3 position, ItemId item, int count, Vector3 initialVelocity = default)
+        => CreateItem(position, BlockId.Air, item, count, initialVelocity);
+
+    private Entity CreateItem(Vector3 position, BlockId block, ItemId item, int count, Vector3 initialVelocity)
+    {
+        return ArchWorld.Create(
+            new CItemTag(),
+            new CItem { Block = block, Item = item, Count = count, Age = 0f },
+            new CPosition(position),
+            new CVelocity(initialVelocity),
+            CPhysics.Default
+        );
+    }
+
+    public void UpdateItems(float dt, World.VoxelWorld voxelWorld, Vector3 playerPos, Inventory inventory)
+    {
+        ItemSystem.Update(ArchWorld, dt, voxelWorld, playerPos, inventory);
+    }
+
+    public List<CDroppedItemRender> GetDroppedItems()
+    {
+        var list = new List<CDroppedItemRender>();
+        var query = new QueryDescription().WithAll<CItemTag, CItem, CPosition>();
+        ArchWorld.Query(in query, (ref CItem item, ref CPosition pos) =>
+        {
+            list.Add(new CDroppedItemRender { Block = item.Block, Item = item.Item, Position = pos.Value, Age = item.Age });
+        });
+        return list;
+    }
 
     public Vector3 GetPlayerPosition()
     {

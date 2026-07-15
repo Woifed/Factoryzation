@@ -4,6 +4,7 @@ in vec2 fragUV;
 in float fragFace;
 
 uniform sampler2D uAtlas;
+uniform float uAlpha;
 
 out vec4 outColor;
 
@@ -16,5 +17,5 @@ void main() {
         lighting = 0.75;
     else
         lighting = 0.55;
-    outColor = vec4(texColor.rgb * lighting, texColor.a);
+    outColor = vec4(texColor.rgb * lighting, texColor.a * uAlpha);
 }

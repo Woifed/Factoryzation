@@ -8,6 +8,7 @@ using Silk.NET.Input;
 using Factoryzation.Core.World;
 using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
+using Factoryzation.Core.Ecs;
 
 using Silk.NET.Maths;
 
@@ -24,6 +25,9 @@ public sealed class GLRenderer : IDisposable
 
     private uint _fallingVao;
     private uint _fallingVbo;
+
+    private uint _itemVao;
+    private uint _itemVbo;
 
     private int _modelLoc;
     private int _viewLoc;
@@ -54,6 +58,7 @@ public sealed class GLRenderer : IDisposable
     private uint _hudVbo;
 
     private uint _blockProgram;
+    private int _blockAlphaLoc;
     private uint _blockVao;
     private uint _blockVbo;
 
@@ -92,6 +97,8 @@ public sealed class GLRenderer : IDisposable
     private int _blurTimeLoc;
 
     private TextureAtlas? _atlas;
+
+    private bool _wireframeMode;
     private TextRenderer? _text;
     private Frustum _frustum;
 
@@ -128,6 +135,9 @@ public sealed class GLRenderer : IDisposable
         _fallingVao = _gl.GenVertexArray();
         _fallingVbo = _gl.GenBuffer();
 
+        _itemVao = _gl.GenVertexArray();
+        _itemVbo = _gl.GenBuffer();
+
         _atlas = new TextureAtlas();
 
         byte[] waterData = WaterTexture.Generate(16);
@@ -158,7 +168,7 @@ public sealed class GLRenderer : IDisposable
 
     public void SetWireframeMode(bool enabled)
     {
-        _gl.PolygonMode(GLEnum.FrontAndBack, enabled ? GLEnum.Line : GLEnum.Fill);
+        _wireframeMode = enabled;
     }
 
     private void CompileShaders()
@@ -397,6 +407,12 @@ public sealed class GLRenderer : IDisposable
 
         _gl.BindVertexArray(_vao);
 
+        // Wireframe mode only affects the world geometry. Screen-space passes
+        // (present, HUD, crosshair, overlays) must stay filled or their
+        // fullscreen triangles would render as bare edges and never overwrite
+        // the framebuffer, causing ghosting.
+        _gl.PolygonMode(GLEnum.FrontAndBack, _wireframeMode ? GLEnum.Line : GLEnum.Fill);
+
         // Pass 1: opaque — alpha=1.0, depth write ON
         _gl.Uniform1(_isOpaqueLoc, 1);
         _gl.Disable(EnableCap.Blend);
@@ -410,6 +426,8 @@ public sealed class GLRenderer : IDisposable
         _gl.DepthMask(false);
         _gl.DepthFunc(DepthFunction.Lequal);
         DrawAllChunks();
+
+        _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);
 
         _gl.BindVertexArray(0);
         _gl.DepthMask(true);
@@ -605,6 +623,96 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(0);
     }
 
+    public unsafe void RenderDroppedItems(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<CDroppedItemRender> items, float ambient, float diffuse, float rainBlur = 0f)
+    {
+        if (items.Count == 0) return;
+
+        _gl.UseProgram(_shaderProgram);
+        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&view);
+        _gl.UniformMatrix4(_projLoc, 1, false, (float*)&projection);
+        _gl.Uniform3(_lightDirLoc, lightDir);
+        _gl.Uniform3(_fogColorLoc, fogColor);
+        _gl.Uniform1(_fogDistLoc, fogDistance);
+        _gl.Uniform1(_atlasLoc, 0);
+        _gl.Uniform1(_timeLoc, time);
+        _gl.Uniform1(_isOpaqueLoc, 1);
+        _gl.Uniform1(_ambientLoc, ambient);
+        _gl.Uniform1(_diffuseLoc, diffuse);
+        _gl.Uniform1(_rainBlurLoc, rainBlur);
+
+        _gl.Disable(EnableCap.Blend);
+        _gl.Disable(EnableCap.CullFace);
+        _gl.DepthMask(true);
+        _gl.DepthFunc(DepthFunction.Lequal);
+
+        _atlas?.Bind(TextureUnit.Texture0);
+
+        int atlasCols = _atlas!.Columns;
+        int atlasRows = _atlas!.Rows;
+
+        uint stride = 48;
+        _gl.BindVertexArray(_itemVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _itemVbo);
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)12);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, stride, (void*)24);
+        _gl.EnableVertexAttribArray(2);
+        _gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, stride, (void*)36);
+        _gl.EnableVertexAttribArray(3);
+        _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
+        _gl.EnableVertexAttribArray(4);
+
+        float h = 0.2f;
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var it = items[i];
+            var data = BlockRegistry.Get(it.Block);
+
+            int topTex = data.TopTex;
+            int sideTex = data.SideTex;
+            int bottomTex = data.BottomTex;
+
+            float topUMin = (float)(topTex % atlasCols) / atlasCols;
+            float topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
+            float topVMin = (float)(topTex / atlasCols) / atlasRows;
+            float topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
+
+            float sideUMin = (float)(sideTex % atlasCols) / atlasCols;
+            float sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
+            float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
+            float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
+
+            float bottomUMin = (float)(bottomTex % atlasCols) / atlasCols;
+            float bottomUMax = (float)(bottomTex % atlasCols + 1) / atlasCols;
+            float bottomVMin = (float)(bottomTex / atlasCols) / atlasRows;
+            float bottomVMax = (float)(bottomTex / atlasCols + 1) / atlasRows;
+
+            float bob = MathF.Sin(it.Age * 3f) * 0.06f;
+            Matrix4x4 rot = Matrix4x4.CreateRotationY(it.Age * 2f);
+            Matrix4x4 translation = Matrix4x4.CreateTranslation(it.Position + new Vector3(0, bob, 0));
+            Matrix4x4 model = rot * translation;
+            _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+
+            var verts = new List<float>();
+            AppendBoxVerts(verts, -h, -h, -h, h * 2, h * 2, h * 2,
+                topUMin, topVMin, topUMax, topVMax,
+                sideUMin, sideVMin, sideUMax, sideVMax,
+                bottomUMin, bottomVMin, bottomUMax, bottomVMax);
+
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, 36);
+        }
+
+        _gl.Enable(EnableCap.CullFace);
+        _gl.DepthFunc(DepthFunction.Less);
+        var identity = Matrix4x4.Identity;
+        _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&identity);
+        _gl.BindVertexArray(0);
+    }
+
     private static void AppendBoxVerts(List<float> verts,
         float x0, float y0, float z0, float sx, float sy, float sz,
         float topUMin, float topVMin, float topUMax, float topVMax,
@@ -628,33 +736,33 @@ public sealed class GLRenderer : IDisposable
         verts.AddRange([x0,y0,z1, 0,-1,0, 1,1,1,1, botUMin,botVMax]);
         verts.AddRange([x1,y0,z1, 0,-1,0, 1,1,1,1, botUMax,botVMax]);
         // front (+Z)
-        verts.AddRange([x0,y0,z1, 0,0,1, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x1,y0,z1, 0,0,1, 1,1,1,1, sideUMax,sideVMin]);
-        verts.AddRange([x1,y1,z1, 0,0,1, 1,1,1,1, sideUMax,sideVMax]);
-        verts.AddRange([x0,y0,z1, 0,0,1, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x1,y1,z1, 0,0,1, 1,1,1,1, sideUMax,sideVMax]);
-        verts.AddRange([x0,y1,z1, 0,0,1, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x0,y0,z1, 0,0,1, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x1,y0,z1, 0,0,1, 1,1,1,1, sideUMax,sideVMax]);
+        verts.AddRange([x1,y1,z1, 0,0,1, 1,1,1,1, sideUMax,sideVMin]);
+        verts.AddRange([x0,y0,z1, 0,0,1, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x1,y1,z1, 0,0,1, 1,1,1,1, sideUMax,sideVMin]);
+        verts.AddRange([x0,y1,z1, 0,0,1, 1,1,1,1, sideUMin,sideVMin]);
         // back (-Z)
-        verts.AddRange([x0,y0,z0, 0,0,-1, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x1,y1,z0, 0,0,-1, 1,1,1,1, sideUMax,sideVMax]);
-        verts.AddRange([x1,y0,z0, 0,0,-1, 1,1,1,1, sideUMax,sideVMin]);
-        verts.AddRange([x0,y0,z0, 0,0,-1, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x0,y1,z0, 0,0,-1, 1,1,1,1, sideUMin,sideVMax]);
-        verts.AddRange([x1,y1,z0, 0,0,-1, 1,1,1,1, sideUMax,sideVMax]);
+        verts.AddRange([x0,y0,z0, 0,0,-1, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x1,y1,z0, 0,0,-1, 1,1,1,1, sideUMax,sideVMin]);
+        verts.AddRange([x1,y0,z0, 0,0,-1, 1,1,1,1, sideUMax,sideVMax]);
+        verts.AddRange([x0,y0,z0, 0,0,-1, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x0,y1,z0, 0,0,-1, 1,1,1,1, sideUMin,sideVMin]);
+        verts.AddRange([x1,y1,z0, 0,0,-1, 1,1,1,1, sideUMax,sideVMin]);
         // right (+X)
-        verts.AddRange([x1,y0,z0, 1,0,0, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x1,y1,z1, 1,0,0, 1,1,1,1, sideUMax,sideVMax]);
-        verts.AddRange([x1,y0,z1, 1,0,0, 1,1,1,1, sideUMax,sideVMin]);
-        verts.AddRange([x1,y0,z0, 1,0,0, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x1,y1,z0, 1,0,0, 1,1,1,1, sideUMin,sideVMax]);
-        verts.AddRange([x1,y1,z1, 1,0,0, 1,1,1,1, sideUMax,sideVMax]);
+        verts.AddRange([x1,y0,z0, 1,0,0, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x1,y1,z1, 1,0,0, 1,1,1,1, sideUMax,sideVMin]);
+        verts.AddRange([x1,y0,z1, 1,0,0, 1,1,1,1, sideUMax,sideVMax]);
+        verts.AddRange([x1,y0,z0, 1,0,0, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x1,y1,z0, 1,0,0, 1,1,1,1, sideUMin,sideVMin]);
+        verts.AddRange([x1,y1,z1, 1,0,0, 1,1,1,1, sideUMax,sideVMin]);
         // left (-X)
-        verts.AddRange([x0,y0,z0, -1,0,0, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x0,y0,z1, -1,0,0, 1,1,1,1, sideUMax,sideVMin]);
-        verts.AddRange([x0,y1,z1, -1,0,0, 1,1,1,1, sideUMax,sideVMax]);
-        verts.AddRange([x0,y0,z0, -1,0,0, 1,1,1,1, sideUMin,sideVMin]);
-        verts.AddRange([x0,y1,z1, -1,0,0, 1,1,1,1, sideUMax,sideVMax]);
-        verts.AddRange([x0,y1,z0, -1,0,0, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x0,y0,z0, -1,0,0, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x0,y0,z1, -1,0,0, 1,1,1,1, sideUMax,sideVMax]);
+        verts.AddRange([x0,y1,z1, -1,0,0, 1,1,1,1, sideUMax,sideVMin]);
+        verts.AddRange([x0,y0,z0, -1,0,0, 1,1,1,1, sideUMin,sideVMax]);
+        verts.AddRange([x0,y1,z1, -1,0,0, 1,1,1,1, sideUMax,sideVMin]);
+        verts.AddRange([x0,y1,z0, -1,0,0, 1,1,1,1, sideUMin,sideVMin]);
     }
 
     private static void AppendBoxVertsTiled(List<float> verts,
@@ -778,6 +886,10 @@ public sealed class GLRenderer : IDisposable
     private unsafe void SetupIsometricBlock()
     {
         _blockProgram = ShaderHelper.CompileProgram(_gl, "Shaders/block.vert", "Shaders/block.frag");
+
+        _blockAlphaLoc = _gl.GetUniformLocation(_blockProgram, "uAlpha");
+        _gl.UseProgram(_blockProgram);
+        _gl.Uniform1(_blockAlphaLoc, 1f);
 
         _blockVao = _gl.GenVertexArray();
         _gl.BindVertexArray(_blockVao);
@@ -948,6 +1060,7 @@ public sealed class GLRenderer : IDisposable
     {
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
         _gl.Viewport(0, 0, (uint)_fboWidth, (uint)_fboHeight);
+        _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);
         _gl.Disable(EnableCap.DepthTest);
         _gl.DepthMask(false);
         _gl.Disable(EnableCap.Blend);
@@ -1362,7 +1475,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.DepthTest);
     }
 
-    public unsafe void RenderInventory(BlockId[] gridBlocks, int[] gridCounts, GameMode mode, float time, int creativeScrollOffset, BlockId heldBlock, ItemId heldItem, int heldCount, float mouseScreenX, float mouseScreenY, int screenW, int screenH)
+    public unsafe void RenderInventory(Storage playerStorage, Storage? openStorage, float time, int openScrollOffset, BlockId heldBlock, ItemId heldItem, int heldCount, float mouseScreenX, float mouseScreenY, int screenW, int screenH, Storage? dragStorage = null, System.Collections.Generic.Dictionary<int, int>? dragPreview = null)
     {
         _gl.Disable(EnableCap.DepthTest);
         _gl.Enable(EnableCap.Blend);
@@ -1378,14 +1491,15 @@ public sealed class GLRenderer : IDisposable
         float slotH = slotW * 8f / 5f;
         float gap = 0.006f;
 
-        if (mode == GameMode.Creative)
+        if (openStorage != null)
         {
-            RenderCreativeInventory(time, slotW, slotH, gap, creativeScrollOffset, gridBlocks, gridCounts);
+            if (openStorage.Kind == StorageKind.Creative)
+                RenderCreativePanel(openStorage, time, slotW, slotH, gap, openScrollOffset);
+            else
+                RenderStoragePanel(openStorage, slotW, slotH, gap, OpenStorageTopY, dragStorage, dragPreview, heldBlock, heldItem);
         }
-        else
-        {
-            RenderSurvivalInventory(gridBlocks, gridCounts, time, slotW, slotH, gap);
-        }
+
+        RenderPlayerPanel(playerStorage, slotW, slotH, gap, openStorage != null, dragStorage, dragPreview, heldBlock, heldItem);
 
         if (heldBlock != BlockId.Air || heldItem != ItemId.None)
         {
@@ -1425,44 +1539,45 @@ public sealed class GLRenderer : IDisposable
 
             string? tooltipName = null;
 
-            if (mode == GameMode.Creative)
+            if (openStorage != null)
             {
-                float startY = 0.6f + creativeScrollOffset * (slotH + gap);
-                var entries = Inventory.GetAllCreativeEntries();
-                for (int i = 0; i < entries.Count; i++)
+                if (openStorage.Kind == StorageKind.Creative)
                 {
-                    int col = i % Inventory.GridCols;
-                    int row = i / Inventory.GridCols;
-                    float x = gridX + col * (slotW + gap);
-                    float y = startY - row * (slotH + gap);
-                    if (y < -1.1f || y > 0.9f) continue;
-                    if (cursorNX >= x && cursorNX <= x + slotW && cursorNY >= y && cursorNY <= y + slotH)
+                    float startY = OpenStorageTopY + openScrollOffset * (slotH + gap);
+                    for (int i = 0; i < openStorage.Size; i++)
                     {
-                        if (entries[i].IsItem)
-                            tooltipName = ItemRegistry.Get(entries[i].Item).Name;
-                        else
-                            tooltipName = BlockRegistry.Get(entries[i].Block).Name;
-                        break;
+                        if (!openStorage.HasContent(i)) continue;
+                        int col = i % Inventory.GridCols;
+                        int row = i / Inventory.GridCols;
+                        float x = gridX + col * (slotW + gap);
+                        float y = startY - row * (slotH + gap);
+                        if (y < -1.1f || y > 0.9f) continue;
+                        if (cursorNX >= x && cursorNX <= x + slotW && cursorNY >= y && cursorNY <= y + slotH)
+                        {
+                            if (openStorage.IsItem(i))
+                                tooltipName = ItemRegistry.Get(openStorage.GetItem(i)).Name;
+                            else
+                                tooltipName = BlockRegistry.Get(openStorage.GetBlock(i)).Name;
+                            break;
+                        }
                     }
                 }
-
-                if (tooltipName == null)
+                else
                 {
-                    float playerGridY = -0.448f;
-                    for (int row = 0; row < Inventory.GridRows; row++)
+                    float startY = OpenStorageTopY;
+                    for (int row = 0; row < openStorage.Rows; row++)
                     {
                         for (int col = 0; col < Inventory.GridCols; col++)
                         {
-                            int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
+                            int slot = (openStorage.Rows - 1 - row) * Inventory.GridCols + col;
                             float x = gridX + col * (slotW + gap);
-                            float y = playerGridY - row * (slotH + gap);
+                            float y = startY - row * (slotH + gap);
                             if (cursorNX >= x && cursorNX <= x + slotW && cursorNY >= y && cursorNY <= y + slotH)
                             {
-                                if (slot < gridBlocks.Length)
-                                {
-                                    if (gridBlocks[slot] != BlockId.Air)
-                                        tooltipName = BlockRegistry.Get(gridBlocks[slot]).Name;
-                                }
+                                if (openStorage.HasBlock(slot))
+                                    tooltipName = BlockRegistry.Get(openStorage.GetBlock(slot)).Name;
+                                else if (openStorage.HasItem(slot))
+                                    tooltipName = ItemRegistry.Get(openStorage.GetItem(slot)).Name;
                                 break;
                             }
                         }
@@ -1470,7 +1585,8 @@ public sealed class GLRenderer : IDisposable
                     }
                 }
             }
-            else
+
+            if (tooltipName == null)
             {
                 float gridY = -0.448f;
                 for (int row = 0; row < Inventory.GridRows; row++)
@@ -1482,11 +1598,10 @@ public sealed class GLRenderer : IDisposable
                         float y = gridY - row * (slotH + gap);
                         if (cursorNX >= x && cursorNX <= x + slotW && cursorNY >= y && cursorNY <= y + slotH)
                         {
-                            if (slot < gridBlocks.Length)
-                            {
-                                if (gridBlocks[slot] != BlockId.Air)
-                                    tooltipName = BlockRegistry.Get(gridBlocks[slot]).Name;
-                            }
+                            if (playerStorage.HasBlock(slot))
+                                tooltipName = BlockRegistry.Get(playerStorage.GetBlock(slot)).Name;
+                            else if (playerStorage.HasItem(slot))
+                                tooltipName = ItemRegistry.Get(playerStorage.GetItem(slot)).Name;
                             break;
                         }
                     }
@@ -1513,20 +1628,24 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.DepthTest);
     }
 
-    private unsafe void RenderSurvivalInventory(BlockId[] gridBlocks, int[] gridCounts, float time, float slotW, float slotH, float gap)
+    private const float OpenStorageTopY = 0.6f;
+
+    private unsafe void RenderPlayerPanel(Storage storage, float slotW, float slotH, float gap, bool drawBackground, Storage? dragStorage = null, System.Collections.Generic.Dictionary<int, int>? dragPreview = null, BlockId dragBlock = BlockId.Air, ItemId dragItem = ItemId.None)
     {
         float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
-        float gridHeight = Inventory.GridRows * slotH + (Inventory.GridRows - 1) * gap;
         float gridX = -gridWidth / 2f;
         float gridY = -0.448f;
 
-        float pad = 0.01f;
-        float bgLeft = gridX - pad;
-        float bgTop = gridY + slotH + pad;
-        float bgRight = gridX + gridWidth + pad;
-        float bgBottom = gridY - (Inventory.GridRows - 1) * (slotH + gap) - pad;
-        _text!.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
-            0.15f, 0.15f, 0.2f, 0.85f);
+        if (drawBackground)
+        {
+            float pad = 0.01f;
+            float bgLeft = gridX - pad;
+            float bgTop = gridY + slotH + pad;
+            float bgRight = gridX + gridWidth + pad;
+            float bgBottom = gridY - (Inventory.GridRows - 1) * (slotH + gap) - pad;
+            _text!.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
+                0.15f, 0.15f, 0.2f, 0.85f);
+        }
 
         for (int row = 0; row < Inventory.GridRows; row++)
         {
@@ -1542,17 +1661,17 @@ public sealed class GLRenderer : IDisposable
                     bgR = 0.18f; bgG = 0.25f; bgB = 0.35f;
                 }
 
-                _text.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
-                _text.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
+                _text!.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
+                _text!.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
                     bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
 
-                if (slot < gridBlocks.Length && gridBlocks[slot] != BlockId.Air)
+                if (storage.HasBlock(slot))
                 {
                     float blockCX = x + slotW * 0.5f;
                     float blockCY = y + slotH * 0.5f;
-                    RenderInventoryBlock(blockCX, blockCY, slotW, gridBlocks[slot]);
+                    RenderInventoryBlock(blockCX, blockCY, slotW, storage.GetBlock(slot));
 
-                    int count = gridCounts[slot];
+                    int count = storage.GetCount(slot);
                     if (count > 1)
                     {
                         string countText = count.ToString();
@@ -1561,25 +1680,109 @@ public sealed class GLRenderer : IDisposable
                         _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 1f, 1f, 1f);
                     }
                 }
+                else if (storage.HasItem(slot))
+                {
+                    var itemData = ItemRegistry.Get(storage.GetItem(slot));
+                    string name = itemData.Name;
+                    float nameScale = 0.005f;
+                    _text.DrawText(name,
+                        x + slotW * 0.5f - TextHelper.MeasureWidth(name, nameScale) / 2f,
+                        y + slotH * 0.5f - nameScale * 2f,
+                        nameScale, 0.9f, 0.8f, 0.3f);
+
+                    int count = storage.GetCount(slot);
+                    if (count > 1)
+                    {
+                        string countText = count.ToString();
+                        float countScale = 0.006f;
+                        float tw = countText.Length * countScale * 4f;
+                        _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 1f, 1f, 1f);
+                    }
+                }
+
+                if (dragStorage == storage && dragPreview != null && dragPreview.TryGetValue(slot, out int ghostCount))
+                {
+                    RenderDragGhost(storage, slot, x, y, slotW, slotH, dragBlock, dragItem, ghostCount);
+                }
             }
         }
     }
 
-    private unsafe void RenderCreativeInventory(float time, float slotW, float slotH, float gap, int scrollOffset, BlockId[] gridBlocks, int[] gridCounts)
+    private unsafe void RenderStoragePanel(Storage storage, float slotW, float slotH, float gap, float startY, Storage? dragStorage = null, System.Collections.Generic.Dictionary<int, int>? dragPreview = null, BlockId dragBlock = BlockId.Air, ItemId dragItem = ItemId.None)
     {
-        var entries = Inventory.GetAllCreativeEntries();
-        int totalRows = (int)MathF.Ceiling(entries.Count / (float)Inventory.GridCols);
-
         float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
-        float gridHeight = totalRows * slotH + (totalRows - 1) * gap;
         float gridX = -gridWidth / 2f;
-        float startY = 0.6f + scrollOffset * (slotH + gap);
+
+        float pad = 0.02f;
+        float bgLeft = gridX - pad;
+        float bgRight = gridX + gridWidth + pad;
+        float bgTop = startY + slotH + pad;
+        float bgBottom = startY - (storage.Rows - 1) * (slotH + gap) - pad;
+        _text!.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
+            0.15f, 0.15f, 0.2f, 0.85f);
+
+        for (int row = 0; row < storage.Rows; row++)
+        {
+            for (int col = 0; col < Inventory.GridCols; col++)
+            {
+                int slot = (storage.Rows - 1 - row) * Inventory.GridCols + col;
+                float x = gridX + col * (slotW + gap);
+                float y = startY - row * (slotH + gap);
+
+                float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
+                if (storage.Kind == StorageKind.Chest)
+                {
+                    bgR = 0.3f; bgG = 0.22f; bgB = 0.15f;
+                }
+
+                _text!.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
+                _text!.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
+                    bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
+
+                if (storage.HasBlock(slot))
+                {
+                    float blockCX = x + slotW * 0.5f;
+                    float blockCY = y + slotH * 0.5f;
+                    RenderInventoryBlock(blockCX, blockCY, slotW, storage.GetBlock(slot));
+                }
+                else if (storage.HasItem(slot))
+                {
+                    var itemData = ItemRegistry.Get(storage.GetItem(slot));
+                    string name = itemData.Name;
+                    float nameScale = 0.005f;
+                    _text.DrawText(name,
+                        x + slotW * 0.5f - TextHelper.MeasureWidth(name, nameScale) / 2f,
+                        y + slotH * 0.5f - nameScale * 2f,
+                        nameScale, 0.9f, 0.8f, 0.3f);
+                }
+
+                int count = storage.GetCount(slot);
+                if (count > 1)
+                {
+                    string countText = count.ToString();
+                    float countScale = 0.006f;
+                    float tw = countText.Length * countScale * 4f;
+                    _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 1f, 1f, 1f);
+                }
+
+                if (dragStorage == storage && dragPreview != null && dragPreview.TryGetValue(slot, out int ghostCount))
+                {
+                    RenderDragGhost(storage, slot, x, y, slotW, slotH, dragBlock, dragItem, ghostCount);
+                }
+            }
+        }
+    }
+
+    private unsafe void RenderCreativePanel(Storage storage, float time, float slotW, float slotH, float gap, int scrollOffset)
+    {
+        float gridWidth = Inventory.GridCols * slotW + (Inventory.GridCols - 1) * gap;
+        float gridX = -gridWidth / 2f;
+        float startY = OpenStorageTopY + scrollOffset * (slotH + gap);
 
         _gl.UseProgram(_hudProgram);
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        float pGridHeight = Inventory.GridRows * slotH + (Inventory.GridRows - 1) * gap;
         float playerGridY = -0.448f;
 
         float pad = 0.02f;
@@ -1587,11 +1790,13 @@ public sealed class GLRenderer : IDisposable
         float bgRight = gridX + gridWidth + pad;
         float bgTop = startY + slotH + pad;
         float bgBottom = playerGridY - (Inventory.GridRows - 1) * (slotH + gap) - pad;
-        _text.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
+        _text!.DrawQuad(bgLeft, bgBottom, bgRight - bgLeft, bgTop - bgBottom,
             0.15f, 0.15f, 0.2f, 0.85f);
 
-        for (int i = 0; i < entries.Count; i++)
+        for (int i = 0; i < storage.Size; i++)
         {
+            if (!storage.HasContent(i)) continue;
+
             int col = i % Inventory.GridCols;
             int row = i / Inventory.GridCols;
 
@@ -1601,20 +1806,20 @@ public sealed class GLRenderer : IDisposable
             if (y < -1.1f || y > 0.9f) continue;
 
             float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
-            if (entries[i].IsItem)
+            if (storage.IsItem(i))
             {
                 bgR = 0.28f; bgG = 0.22f; bgB = 0.18f;
             }
-            _text.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
-            _text.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
+            _text!.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
+            _text!.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
                 bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
 
             float blockCX = x + slotW * 0.5f;
             float blockCY = y + slotH * 0.5f;
 
-            if (entries[i].IsItem)
+            if (storage.IsItem(i))
             {
-                var itemData = ItemRegistry.Get(entries[i].Item);
+                var itemData = ItemRegistry.Get(storage.GetItem(i));
                 string name = itemData.Name;
                 float nameScale = 0.005f;
                 _text.DrawText(name,
@@ -1624,48 +1829,67 @@ public sealed class GLRenderer : IDisposable
             }
             else
             {
-                RenderInventoryBlock(blockCX, blockCY, slotW, entries[i].Block);
-            }
-        }
-
-        for (int row = 0; row < Inventory.GridRows; row++)
-        {
-            for (int col = 0; col < Inventory.GridCols; col++)
-            {
-                int slot = (Inventory.GridRows - 1 - row) * Inventory.GridCols + col;
-                float x = gridX + col * (slotW + gap);
-                float y = playerGridY - row * (slotH + gap);
-
-                float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
-                if (slot < Inventory.HotbarSize)
-                {
-                    bgR = 0.18f; bgG = 0.25f; bgB = 0.35f;
-                }
-
-                _text.DrawQuad(x, y, slotW, slotH, bgR, bgG, bgB, 0.9f);
-                _text.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f,
-                    bgR + 0.06f, bgG + 0.06f, bgB + 0.06f, 0.85f);
-
-                if (slot < gridBlocks.Length && gridBlocks[slot] != BlockId.Air)
-                {
-                    float blockCX = x + slotW * 0.5f;
-                    float blockCY = y + slotH * 0.5f;
-                    RenderInventoryBlock(blockCX, blockCY, slotW, gridBlocks[slot]);
-
-                    int count = gridCounts[slot];
-                    if (count > 1)
-                    {
-                        string countText = count.ToString();
-                        float countScale = 0.006f;
-                        float tw = countText.Length * countScale * 4f;
-                        _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 1f, 1f, 1f);
-                    }
-                }
+                RenderInventoryBlock(blockCX, blockCY, slotW, storage.GetBlock(i));
             }
         }
     }
 
-    private unsafe void RenderInventoryBlock(float centerX, float centerY, float slotSize, BlockId blockId)
+    /// <summary>
+    /// Draw a "ghost" preview of the item that a left-drag will drop into the given
+    /// slot: a translucent highlight, a faded item icon (block or name) and the total
+    /// resulting count. This gives live feedback of the even distribution while the
+    /// player is still holding the mouse button down.
+    /// </summary>
+    private unsafe void RenderDragGhost(Storage storage, int slot, float x, float y, float slotW, float slotH, BlockId block, ItemId item, int ghostCount)
+    {
+        // No items will land in this slot (not enough to go around): mark it red and
+        // leave its existing contents visible. No count, no ghost icon.
+        if (ghostCount <= 0)
+        {
+            _text!.DrawQuad(x, y, slotW, slotH, 0.95f, 0.3f, 0.3f, 0.28f);
+            return;
+        }
+
+        // Clear the slot's existing contents so the ghost preview is unambiguous.
+        _text!.DrawQuad(x + 0.003f, y + 0.003f, slotW - 0.006f, slotH - 0.006f, 0.28f, 0.28f, 0.34f, 0.9f);
+
+        // Highlight the target slot (green = will receive items).
+        _text.DrawQuad(x, y, slotW, slotH, 0.35f, 0.95f, 0.45f, 0.22f);
+
+        float cx = x + slotW * 0.5f;
+        float cy = y + slotH * 0.5f;
+
+        if (item != ItemId.None)
+        {
+            var itemData = ItemRegistry.Get(item);
+            string name = itemData.Name;
+            float nameScale = 0.005f;
+            _text.DrawText(name,
+                cx - TextHelper.MeasureWidth(name, nameScale) / 2f,
+                cy - nameScale * 2f,
+                nameScale, 0.8f, 0.95f, 0.7f);
+        }
+        else
+        {
+            RenderInventoryBlock(cx, cy, slotW, block, 0.5f);
+        }
+
+        int existing = storage.HasContent(slot)
+            && storage.GetBlock(slot) == block
+            && storage.GetItem(slot) == item
+            ? storage.GetCount(slot) : 0;
+        int total = existing + ghostCount;
+
+        if (total > 0)
+        {
+            string countText = total.ToString();
+            float countScale = 0.006f;
+            float tw = countText.Length * countScale * 4f;
+            _text.DrawText(countText, x + slotW - tw - 0.003f, y + slotH * 0.35f, countScale, 0.5f, 1f, 0.6f);
+        }
+    }
+
+    private unsafe void RenderInventoryBlock(float centerX, float centerY, float slotSize, BlockId blockId, float alpha = 1f)
     {
         var data = BlockRegistry.Get(blockId);
 
@@ -1674,6 +1898,8 @@ public sealed class GLRenderer : IDisposable
         _gl.UseProgram(_blockProgram);
         _gl.BindVertexArray(_blockVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _blockVbo);
+
+        _gl.Uniform1(_blockAlphaLoc, alpha);
 
         _atlas?.Bind(TextureUnit.Texture0);
 
@@ -1768,6 +1994,7 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(0);
         _gl.Enable(EnableCap.CullFace);
 
+        _gl.Uniform1(_blockAlphaLoc, 1f);
         _gl.UseProgram(_hudProgram);
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
@@ -1812,6 +2039,9 @@ public sealed class GLRenderer : IDisposable
 
         _gl.DeleteVertexArray(_fallingVao);
         _gl.DeleteBuffer(_fallingVbo);
+
+        _gl.DeleteVertexArray(_itemVao);
+        _gl.DeleteBuffer(_itemVbo);
 
         _gl.DeleteVertexArray(_afterimageVao);
         _gl.DeleteBuffer(_afterimageVbo);
@@ -1916,7 +2146,7 @@ public sealed class GLRenderer : IDisposable
             float boxBottom = anchorY[sugCount - 1] - lineH - padY;
             float sugH = boxTop - boxBottom;
 
-            _text.DrawQuad(sugX, boxBottom, sugW, sugH, 0.05f, 0.1f, 0.18f, 0.85f);
+            _text!.DrawQuad(sugX, boxBottom, sugW, sugH, 0.05f, 0.1f, 0.18f, 0.85f);
             for (int s = 0; s < sugCount; s++)
             {
                 bool selected = s == selectedIndex;

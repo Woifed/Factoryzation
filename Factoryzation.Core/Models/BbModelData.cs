@@ -78,6 +78,14 @@ public sealed class BbKeyframe
     public string Channel { get; set; } = "";
     public float Time { get; set; }
     public string Interpolation { get; set; } = "linear";
-    public Vector3? Value { get; set; }
+    public Vector3? Value    { get; set; }  // data_points[0] (targetA / "pre")  — значение НА ВХОДЕ в кейфрейм
+    public Vector3? ValueOut { get; set; }  // data_points[1] (targetB / "end")  — значение НА ВЫХОДЕ; null => = Value
     public bool Uniform { get; set; }
+
+    // BB5 bezier-ручки (СМЕЩЕНИЯ; значение — в градусах/блоках, время — нормировано в [0..1] сегмента, см. Шаг B)
+    public Vector3 BezierLeft      { get; set; }  // bezier_left_value  — value offset левой ручки NEXT (влияет на p2)
+    public Vector3 BezierRight     { get; set; }  // bezier_right_value — value offset правой ручки PREV (влияет на p1)
+    public Vector3 BezierLeftTime  { get; set; }  // clamp(bezier_left_time  + 1, 0, 1)
+    public Vector3 BezierRightTime { get; set; }  // clamp(bezier_right_time,     0, 1)
+    public bool BezierLinked       { get; set; }
 }

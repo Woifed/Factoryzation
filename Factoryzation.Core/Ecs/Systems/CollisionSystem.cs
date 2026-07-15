@@ -5,7 +5,6 @@ using Factoryzation.Core.Math;
 using Factoryzation.Core.World;
 using VoxelWorld = Factoryzation.Core.World.VoxelWorld;
 using BlockRegistry = Factoryzation.Core.World.BlockRegistry;
-using BlockHitboxRegistry = Factoryzation.Core.World.BlockHitboxRegistry;
 
 namespace Factoryzation.Core.Ecs;
 
@@ -108,7 +107,7 @@ public static class CollisionSystem
             BlockId blockId = world.GetBlock(x, y, z);
             if (!BlockRegistry.IsSolid(blockId)) continue;
 
-            var hitbox = BlockHitboxRegistry.Get(blockId);
+            var hitbox = BlockRegistry.GetHitbox(blockId);
             ushort variant = world.GetVariant(x, y, z);
             var aabbs = hitbox.GetLocalAABBs(world.GetBlock, x, y, z, variant);
 
@@ -180,7 +179,7 @@ public static class CollisionSystem
             BlockId blockId = world.GetBlock(x, y, z);
             if (!BlockRegistry.IsSolid(blockId)) continue;
 
-            var hitbox = BlockHitboxRegistry.Get(blockId);
+            var hitbox = BlockRegistry.GetHitbox(blockId);
             ushort variant = world.GetVariant(x, y, z);
             var aabbs = hitbox.GetLocalAABBs(world.GetBlock, x, y, z, variant);
 
@@ -216,7 +215,7 @@ public static class CollisionSystem
             BlockId blockId = world.GetBlock(x, y, z);
             if (!BlockRegistry.IsSolid(blockId)) continue;
 
-            var hitbox = BlockHitboxRegistry.Get(blockId);
+            var hitbox = BlockRegistry.GetHitbox(blockId);
             ushort variant = world.GetVariant(x, y, z);
             var aabbs = hitbox.GetLocalAABBs(world.GetBlock, x, y, z, variant);
 
