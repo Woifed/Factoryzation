@@ -28,7 +28,7 @@ public static class JumpSystem
                 parkour.WallJumpKickVelocity = Vector3.Zero;
             }
 
-            if (!parkour.IsWallRunning)
+            if (parkour.State != PlayerMovementState.WallRunning)
                 return;
 
             parkour.WallRunTimer -= dt;

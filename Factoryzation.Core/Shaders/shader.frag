@@ -19,7 +19,50 @@ uniform float uAmbient;
 uniform float uDiffuse;
 uniform float uRainBlur;
 
+#define MAX_BULLET_HOLES 64
+uniform vec3 uHolePos[MAX_BULLET_HOLES];
+uniform vec3 uHoleNormal[MAX_BULLET_HOLES];
+uniform int uHoleCount;
+
 out vec4 outColor;
+
+// Bullet-hole decals: flat dark squares drawn in the fragment shader,
+// no extra vertices. Holes stack - overlapping squares darken further
+// because each one multiplies the remaining brightness.
+vec3 applyBulletHoles(vec3 baseColor, vec3 wpos, vec3 nrm, vec3 lightDir) {
+    vec3 n = normalize(nrm);
+    vec3 up = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t1 = normalize(cross(up, n));
+
+    float radius = 0.035;
+    const float HOLE_DARK = 0.25;
+
+    float shadeMul = 1.0;
+
+    for (int i = 0; i < MAX_BULLET_HOLES; i++) {
+        if (i >= uHoleCount) break;
+
+        vec3 d = wpos - uHolePos[i];
+        float depth = dot(d, uHoleNormal[i]);
+        if (abs(depth) > 0.12) continue;
+
+        vec3 projected = d - depth * uHoleNormal[i];
+        // Square (Minecraft-style) shape: use the largest in-plane axis offset
+        // instead of the Euclidean length.
+        float m = max(abs(projected.x), max(abs(projected.y), abs(projected.z)));
+        if (m > radius) continue;
+
+        float t = m / radius;
+
+        // Hard edge with a 1-pixel anti-alias band only.
+        float mask = 1.0 - smoothstep(0.96, 1.0, t);
+
+        // Multiply remaining brightness so overlapping holes compound.
+        shadeMul *= mix(1.0, HOLE_DARK, mask);
+    }
+
+    return baseColor * shadeMul;
+}
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -84,6 +127,9 @@ void main() {
 
     vec3 color = (texColor.rgb * fragColor) * lighting;
     color *= fragAO;
+
+    if (uHoleCount > 0)
+        color = applyBulletHoles(color, fragWorldPos, normal, lightDir);
 
     vec3 viewPos = (uView * vec4(fragWorldPos, 1.0)).xyz;
     float dist = length(viewPos);

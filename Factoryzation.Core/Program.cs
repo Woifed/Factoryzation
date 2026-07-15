@@ -70,20 +70,12 @@ public static class Program
             return IntPtr.Zero;
         };
 
-        Console.WriteLine("=== Factoryzation ===");
-        Console.WriteLine("Minecraft + Factorio hybrid game");
-        Console.WriteLine("Controls:");
-        Console.WriteLine("  WASD - Move");
-        Console.WriteLine("  Space - Jump");
-        Console.WriteLine("  Ctrl - Sprint / Wall Run (hold + jump near wall)");
-        Console.WriteLine("  Shift - Crouch");
-        Console.WriteLine("  F - Toggle fly");
-        Console.WriteLine("  Left Mouse - Break block");
-        Console.WriteLine("  Right Mouse - Place block");
-        Console.WriteLine("  F1 - Toggle mouse capture");
-        Console.WriteLine("  F11 - Toggle fullscreen");
-        Console.WriteLine("  Esc - Quit");
-        Console.WriteLine("=====================");
+        if (args.Length > 0 && args[0] == "--spray-editor")
+        {
+            var editor = new Factoryzation.Core.Engine.SprayEditor();
+            editor.Run();
+            return;
+        }
 
         var game = new Game();
         game.Run();

@@ -45,7 +45,7 @@ public static class MovementSystem
 
             // Weather wind pushes the player horizontally (super rain only).
             Vector3 windPush = new Vector3(wind.X, 0, wind.Y) * WindMoveFactor;
-            if (!phys.IsFlying)
+            if (parkour.State != PlayerMovementState.Flying)
                 horizontalVelocity += windPush;
 
             vel.Value = new Vector3(horizontalVelocity.X, vel.Value.Y, horizontalVelocity.Z);
@@ -57,9 +57,9 @@ public static class MovementSystem
     private static void HandleWallRun(ref CPosition pos, ref CVelocity vel, ref CPhysics phys,
         ref CParkour parkour, CMoveInput input, VoxelWorld voxelWorld, float scale)
     {
-        if (phys.IsFlying) return;
+        if (parkour.State == PlayerMovementState.Flying) return;
 
-        if (parkour.IsWallRunning)
+        if (parkour.State == PlayerMovementState.WallRunning)
         {
             vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
 
@@ -67,7 +67,7 @@ public static class MovementSystem
             if (parkour.WallRunTimer <= 0 || wallGone)
             {
                 parkour.LastWallNormal = parkour.WallNormal;
-                parkour.IsWallRunning = false;
+                MovementState.Exit(ref parkour);
                 parkour.WallRunTimer = 0;
             }
             else
@@ -107,7 +107,7 @@ public static class MovementSystem
         }
 
         parkour.WallNormal = wallDir;
-        parkour.IsWallRunning = true;
+        MovementState.TryEnter(ref parkour, PlayerMovementState.WallRunning);
         parkour.WallRunTimer = WallRunDuration;
         vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
 
@@ -234,9 +234,9 @@ public static class MovementSystem
         bool isSprinting = parkour.IsSprinting || parkour.WallSprintActive;
         bool isCrouching = input.CrouchHeld || phys.IsForceCrouching;
 
-        float speed = phys.IsFlying ? flySpeed : (isSprinting ? sprintSpeed : (isCrouching ? crouchSpeed : walkSpeed));
+        float speed = parkour.State == PlayerMovementState.Flying ? flySpeed : (isSprinting ? sprintSpeed : (isCrouching ? crouchSpeed : walkSpeed));
 
-        if (parkour.IsWallRunning)
+        if (parkour.State == PlayerMovementState.WallRunning)
         {
             float yawRad = input.Yaw * MathHelper.Deg2Rad;
             Vector3 forward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
@@ -275,11 +275,11 @@ public static class MovementSystem
         float flySpeed = FlySpeed * scale;
         float wallRunSpeed = WallRunSpeed * scale;
 
-        if (phys.IsFlying)
+        if (parkour.State == PlayerMovementState.Flying)
         {
             if (input.CrouchHeld && phys.IsGrounded)
             {
-                phys.IsFlying = false;
+                MovementState.Exit(ref parkour);
             }
             else if (input.FlyUpHeld)
             {
@@ -294,7 +294,7 @@ public static class MovementSystem
 
         if (!input.JumpPressed) return;
 
-        if (parkour.IsWallRunning)
+        if (parkour.State == PlayerMovementState.WallRunning)
         {
             Vector3 surfaceNormal = -parkour.WallNormal;
             Vector3 forwardDir = new Vector3(vel.Value.X, 0, vel.Value.Z);
@@ -308,7 +308,7 @@ public static class MovementSystem
                 wallRunJumpForce,
                 forwardDir.Z * wallRunSpeed + kickDir.Z * wallRunKickForce);
             parkour.LastWallNormal = parkour.WallNormal;
-            parkour.IsWallRunning = false;
+            MovementState.Exit(ref parkour);
             parkour.WallRunTimer = 0;
             parkour.JumpCount = 1;
             parkour.WallSprintActive = true;

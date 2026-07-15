@@ -11,12 +11,16 @@ namespace Factoryzation.Core.Ecs;
 
 public static class ItemSystem
 {
-    public const float PickupRange = 1.6f;
-    private const float ItemHalfSize = 0.25f;
+    public const float PickupRange = 1.2f;
+    private const float PickupDelay = 1.5f;
+    private const float ItemHalfSize = 0.125f;
     private const float Gravity = -30f;
     private const float TerminalVelocity = -50f;
     private const float GroundFriction = 8f;
     private const float StopThreshold = 0.05f;
+
+    public const float ItemLifetime = 60f;
+    public const float BlinkStart = 50f;
 
     private static readonly QueryDescription ItemQuery = new QueryDescription()
         .WithAll<CItemTag, CItem, CPosition, CVelocity, CPhysics>();
@@ -30,6 +34,12 @@ public static class ItemSystem
         world.Query(in ItemQuery, (Entity entity, ref CItem item, ref CPosition pos, ref CVelocity vel) =>
         {
             item.Age += dt;
+
+            if (item.Age >= ItemLifetime)
+            {
+                toRemove.Add(entity);
+                return;
+            }
 
             vel.Value = new Vector3(vel.Value.X, vel.Value.Y + Gravity * dt, vel.Value.Z);
             if (vel.Value.Y < TerminalVelocity)
@@ -90,7 +100,7 @@ public static class ItemSystem
             float dx = pos.Value.X - playerPos.X;
             float dy = pos.Value.Y - pickupCenterY;
             float dz = pos.Value.Z - playerPos.Z;
-            if (dx * dx + dy * dy + dz * dz < pr * pr)
+            if (!inventory.IsCreative && item.Age >= PickupDelay && dx * dx + dy * dy + dz * dz < pr * pr)
             {
                 if (item.Item != ItemId.None)
                     inventory.AddItem(item.Item, item.Count);

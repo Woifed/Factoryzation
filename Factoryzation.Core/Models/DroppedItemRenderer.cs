@@ -74,7 +74,7 @@ public sealed class DroppedItemRenderer : IDisposable
         }
         Vector3 center = (min + max) * 0.5f;
         float span = MathF.Max(max.X - min.X, MathF.Max(max.Y - min.Y, max.Z - min.Z));
-        float scale = span > 1e-4f ? 0.55f / span : 1f;
+        float scale = span > 1e-4f ? 0.0875f / span : 1f;
 
         uint tex = LoadTextureFromData(model.TextureData);
         _textures[itemId] = tex;
@@ -107,6 +107,7 @@ public sealed class DroppedItemRenderer : IDisposable
 
         foreach (var it in items)
         {
+            if (!it.Visible) continue;
             if (it.Item == ItemId.None) continue;
             if (!_gpuBuffers.TryGetValue(it.Item, out var buffers)) continue;
             if (!_textures.TryGetValue(it.Item, out var tex)) continue;
@@ -117,16 +118,31 @@ public sealed class DroppedItemRenderer : IDisposable
             Matrix4x4 scale = Matrix4x4.CreateScale(info.Scale);
             Matrix4x4 center = Matrix4x4.CreateTranslation(-info.Center);
             Matrix4x4 lift = Matrix4x4.CreateTranslation(it.Position + new Vector3(0, bob + 0.25f, 0));
-            Matrix4x4 model = center * scale * rot * lift;
+            Matrix4x4 baseModel = center * scale * rot * lift;
 
-            _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+            int c = it.Count < 1 ? 1 : (it.Count > 64 ? 64 : it.Count);
+            int renderCount = 1 + (c - 1) / 10;
 
-            _gl.ActiveTexture(TextureUnit.Texture0);
-            _gl.BindTexture(TextureTarget.Texture2D, tex);
-            _gl.Uniform1(_textureLoc, 0);
+            for (int s = 0; s < renderCount; s++)
+            {
+                Matrix4x4 model = baseModel;
+                if (s > 0)
+                {
+                    float a = s * 2.39996323f;
+                    float r = 0.05f * MathF.Sqrt(s);
+                    Vector3 offset = new Vector3(MathF.Cos(a) * r, s * 0.02f, MathF.Sin(a) * r);
+                    model = Matrix4x4.CreateTranslation(offset) * baseModel;
+                }
 
-            _gl.BindVertexArray(buffers.Vao);
-            _gl.DrawElements(PrimitiveType.Triangles, (uint)buffers.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
+                _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+
+                _gl.ActiveTexture(TextureUnit.Texture0);
+                _gl.BindTexture(TextureTarget.Texture2D, tex);
+                _gl.Uniform1(_textureLoc, 0);
+
+                _gl.BindVertexArray(buffers.Vao);
+                _gl.DrawElements(PrimitiveType.Triangles, (uint)buffers.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
+            }
         }
 
         _gl.BindVertexArray(0);

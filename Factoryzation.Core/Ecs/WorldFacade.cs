@@ -61,13 +61,22 @@ public sealed class WorldFacade : IDisposable
         ItemSystem.Update(ArchWorld, dt, voxelWorld, playerPos, inventory);
     }
 
-    public List<CDroppedItemRender> GetDroppedItems()
+    public List<CDroppedItemRender> GetDroppedItems(float time)
     {
         var list = new List<CDroppedItemRender>();
         var query = new QueryDescription().WithAll<CItemTag, CItem, CPosition>();
         ArchWorld.Query(in query, (ref CItem item, ref CPosition pos) =>
         {
-            list.Add(new CDroppedItemRender { Block = item.Block, Item = item.Item, Position = pos.Value, Age = item.Age });
+            bool visible = true;
+            if (item.Age >= ItemSystem.BlinkStart)
+            {
+                float local = item.Age - ItemSystem.BlinkStart;
+                float range = ItemSystem.ItemLifetime - ItemSystem.BlinkStart;
+                float accel = 3f;
+                float phase = local + (accel / (2f * range)) * local * local;
+                visible = (phase % 1f) < 0.5f;
+            }
+            list.Add(new CDroppedItemRender { Block = item.Block, Item = item.Item, Position = pos.Value, Age = item.Age, Count = item.Count, Visible = visible });
         });
         return list;
     }
@@ -105,15 +114,18 @@ public sealed class WorldFacade : IDisposable
     public bool IsPlayerFlying()
     {
         if (!_playerEntity.IsAlive()) return false;
-        return _playerEntity.Get<CPhysics>().IsFlying;
+        return _playerEntity.Get<CParkour>().State == PlayerMovementState.Flying;
     }
 
     public void SetPlayerFlying(bool flying)
     {
         if (!_playerEntity.IsAlive()) return;
-        var phys = _playerEntity.Get<CPhysics>();
-        phys.IsFlying = flying;
-        _playerEntity.Set(phys);
+        var parkour = _playerEntity.Get<CParkour>();
+        if (flying)
+            MovementState.TryEnter(ref parkour, PlayerMovementState.Flying);
+        else
+            MovementState.Exit(ref parkour);
+        _playerEntity.Set(parkour);
     }
 
     public float GetPlayerToolSpeedMultiplier()

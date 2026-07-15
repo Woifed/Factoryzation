@@ -45,7 +45,7 @@ public static class CameraSyncSystem
 
             Vector3 up = Vector3.UnitY;
 
-            bool shouldTilt = parkour.IsWallRunning;
+            bool shouldTilt = parkour.State == PlayerMovementState.WallRunning;
             float targetTilt = 0f;
             if (shouldTilt && parkour.WallNormal.LengthSquared() > 0.001f)
             {
@@ -64,7 +64,7 @@ public static class CameraSyncSystem
                 up = Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(forward, tiltRad));
             }
 
-            if (parkour.IsWallRunning)
+            if (parkour.State == PlayerMovementState.WallRunning)
                 parkour.WallRunFovBufferTimer = WallRunFovBufferDuration;
             else
                 parkour.WallRunFovBufferTimer = MathF.Max(parkour.WallRunFovBufferTimer - dt, 0f);

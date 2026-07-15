@@ -36,6 +36,7 @@ public sealed class WeaponRenderer : IDisposable
     private float _shootTimer;
     private bool _isReloading;
     private float _reloadTimer;
+    private bool _pendingReload;
     private bool _isTaking;
     private float _takeTimer;
     private bool _isHiding;
@@ -209,6 +210,8 @@ public sealed class WeaponRenderer : IDisposable
         _isTaking = false;
         _isInspecting = false;
         _isAiming = false;
+        _isReloading = false;
+        _pendingReload = false;
 
         if (itemId == ItemId.None) return;
         if (!_animPlayers.TryGetValue(itemId, out var player)) return;
@@ -272,8 +275,21 @@ public sealed class WeaponRenderer : IDisposable
 
     public void TriggerReload()
     {
-        if (_isReloading) return;
+        if (_isReloading || _pendingReload) return;
         _isReloading = true;
+        _reloadTimer = ReloadAnimDuration;
+
+        if (_isShooting)
+        {
+            _pendingReload = true;
+            return;
+        }
+
+        PlayReloadAnimation();
+    }
+
+    private void PlayReloadAnimation()
+    {
         _reloadTimer = ReloadAnimDuration;
 
         if (_currentItemId != ItemId.None && _animPlayers.TryGetValue(_currentItemId, out var player)
@@ -352,7 +368,15 @@ public sealed class WeaponRenderer : IDisposable
             if (_shootTimer <= 0)
             {
                 _isShooting = false;
-                ReturnToIdle();
+                if (_pendingReload)
+                {
+                    _pendingReload = false;
+                    PlayReloadAnimation();
+                }
+                else
+                {
+                    ReturnToIdle();
+                }
             }
         }
 
@@ -362,6 +386,7 @@ public sealed class WeaponRenderer : IDisposable
             if (_reloadTimer <= 0)
             {
                 _isReloading = false;
+                _pendingReload = false;
                 ReturnToIdle();
             }
         }

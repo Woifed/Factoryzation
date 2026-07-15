@@ -34,6 +34,10 @@ public sealed class TextRenderer
 
     public unsafe void DrawQuad(float x, float y, float w, float h, float r, float g, float b, float a)
     {
+        _gl.UseProgram(_program);
+        _gl.BindVertexArray(_vao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+
         float[] v = [
             x, y, r, g, b, a,
             x + w, y, r, g, b, a,

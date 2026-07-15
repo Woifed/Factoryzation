@@ -41,6 +41,11 @@ public sealed class GLRenderer : IDisposable
     private int _ambientLoc;
     private int _diffuseLoc;
     private int _rainBlurLoc;
+    private int _holePosLoc;
+    private int _holeNormalLoc;
+    private int _holeCountLoc;
+    private float[] _holePosData = new float[BulletHoles.Max * 3];
+    private float[] _holeNormalData = new float[BulletHoles.Max * 3];
 
     private uint _crosshairProgram;
     private uint _crosshairVao;
@@ -187,6 +192,11 @@ public sealed class GLRenderer : IDisposable
         _ambientLoc = _gl.GetUniformLocation(_shaderProgram, "uAmbient");
         _diffuseLoc = _gl.GetUniformLocation(_shaderProgram, "uDiffuse");
         _rainBlurLoc = _gl.GetUniformLocation(_shaderProgram, "uRainBlur");
+        _holePosLoc = _gl.GetUniformLocation(_shaderProgram, "uHolePos[0]");
+        if (_holePosLoc < 0) _holePosLoc = _gl.GetUniformLocation(_shaderProgram, "uHolePos");
+        _holeNormalLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleNormal[0]");
+        if (_holeNormalLoc < 0) _holeNormalLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleNormal");
+        _holeCountLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleCount");
     }
 
     private void CompileCrosshairShader()
@@ -399,6 +409,18 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform1(_ambientLoc, ambient);
         _gl.Uniform1(_diffuseLoc, diffuse);
         _gl.Uniform1(_rainBlurLoc, rainBlur);
+
+        int holeCount = BulletHoles.Count;
+        if (holeCount > 0)
+        {
+            BulletHoles.CopyTo(_holePosData, _holeNormalData);
+            fixed (float* pPos = _holePosData, pNorm = _holeNormalData)
+            {
+                _gl.Uniform3(_holePosLoc, (uint)holeCount, pPos);
+                _gl.Uniform3(_holeNormalLoc, (uint)holeCount, pNorm);
+            }
+        }
+        _gl.Uniform1(_holeCountLoc, holeCount);
 
         _atlas?.Bind(TextureUnit.Texture0);
 
@@ -664,11 +686,12 @@ public sealed class GLRenderer : IDisposable
         _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
         _gl.EnableVertexAttribArray(4);
 
-        float h = 0.2f;
+        float h = 0.125f;
 
         for (int i = 0; i < items.Count; i++)
         {
             var it = items[i];
+            if (!it.Visible) continue;
             var data = BlockRegistry.Get(it.Block);
 
             int topTex = data.TopTex;
@@ -693,17 +716,32 @@ public sealed class GLRenderer : IDisposable
             float bob = MathF.Sin(it.Age * 3f) * 0.06f;
             Matrix4x4 rot = Matrix4x4.CreateRotationY(it.Age * 2f);
             Matrix4x4 translation = Matrix4x4.CreateTranslation(it.Position + new Vector3(0, bob, 0));
-            Matrix4x4 model = rot * translation;
-            _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+            Matrix4x4 baseModel = rot * translation;
 
-            var verts = new List<float>();
-            AppendBoxVerts(verts, -h, -h, -h, h * 2, h * 2, h * 2,
-                topUMin, topVMin, topUMax, topVMax,
-                sideUMin, sideVMin, sideUMax, sideVMax,
-                bottomUMin, bottomVMin, bottomUMax, bottomVMax);
+            int c = it.Count < 1 ? 1 : (it.Count > 64 ? 64 : it.Count);
+            int renderCount = 1 + (c - 1) / 10;
 
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
-            _gl.DrawArrays(PrimitiveType.Triangles, 0, 36);
+            for (int s = 0; s < renderCount; s++)
+            {
+                Matrix4x4 model = baseModel;
+                if (s > 0)
+                {
+                    float a = s * 2.39996323f;
+                    float r = 0.05f * MathF.Sqrt(s);
+                    Vector3 offset = new Vector3(MathF.Cos(a) * r, s * 0.02f, MathF.Sin(a) * r);
+                    model = Matrix4x4.CreateTranslation(offset) * baseModel;
+                }
+                _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+
+                var verts = new List<float>();
+                AppendBoxVerts(verts, -h, -h, -h, h * 2, h * 2, h * 2,
+                    topUMin, topVMin, topUMax, topVMax,
+                    sideUMin, sideVMin, sideUMax, sideVMax,
+                    bottomUMin, bottomVMin, bottomUMax, bottomVMax);
+
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
+                _gl.DrawArrays(PrimitiveType.Triangles, 0, 36);
+            }
         }
 
         _gl.Enable(EnableCap.CullFace);
@@ -2160,7 +2198,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.DepthTest);
     }
 
-    public unsafe void RenderFps(int fps, Vector3 playerPos, int chunkCount, float dayTime)
+    public unsafe void RenderFps(int fps, Vector3 playerPos, int chunkCount, float dayTime, float speed)
     {
         _gl.Disable(EnableCap.DepthTest);
         _gl.Enable(EnableCap.Blend);
@@ -2182,7 +2220,8 @@ public sealed class GLRenderer : IDisposable
         string fpsText = $"FPS {fps}";
         string posText = $"XYZ {playerPos.X:F1}  {playerPos.Y:F1}  {playerPos.Z:F1}";
         string chunkText = $"Chunks {chunkCount}";
-        string[] lines = [fpsText, posText, chunkText, timeText];
+        string speedText = $"Speed {speed:F1}";
+        string[] lines = [fpsText, posText, speedText, chunkText, timeText];
 
         float maxW = 0f;
         foreach (var l in lines)
@@ -2212,11 +2251,23 @@ public sealed class GLRenderer : IDisposable
                 float labelW = TextHelper.MeasureWidth("FPS", px);
                 _text.DrawText(fpsText.Substring(3), x + labelW, y, px, 1f, 1f, 1f);
             }
-            else if (line == 3)
+            else if (line == 4)
             {
                 _text.DrawText("TIME", x, y, px, 1f, 0.9f, 0.3f);
                 float labelW = TextHelper.MeasureWidth("TIME", px);
                 _text.DrawText(timeText.Substring(4), x + labelW, y, px, 1f, 1f, 1f);
+            }
+            else if (line == 2)
+            {
+                _text.DrawText("Speed", x, y, px, 1f, 0.6f, 0.2f);
+                float labelW = TextHelper.MeasureWidth("Speed", px);
+                _text.DrawText($": {speed:F1}", x + labelW, y, px, 1f, 1f, 1f);
+            }
+            else if (line == 2)
+            {
+                _text.DrawText("Speed", x, y, px, 1f, 0.6f, 0.2f);
+                float labelW = TextHelper.MeasureWidth("Speed", px);
+                _text.DrawText($": {speed:F1}", x + labelW, y, px, 1f, 1f, 1f);
             }
             else
             {

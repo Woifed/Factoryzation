@@ -10,10 +10,33 @@ public record struct CVelocity(Vector3 Value);
 public record struct CPlayerTag;
 public record struct CCamera;
 
+public enum PlayerMovementState
+{
+    Normal,
+    Flying,
+    WallRunning,
+    Sliding
+}
+
+public static class MovementState
+{
+    public static bool TryEnter(ref CParkour parkour, PlayerMovementState next)
+    {
+        if (next == PlayerMovementState.Normal) return false;
+        if (parkour.State != PlayerMovementState.Normal) return false;
+        parkour.State = next;
+        return true;
+    }
+
+    public static void Exit(ref CParkour parkour)
+    {
+        parkour.State = PlayerMovementState.Normal;
+    }
+}
+
 public record struct CPhysics
 {
     public bool IsGrounded;
-    public bool IsFlying;
     public bool WasCrouchHeld;
     public bool IsForceCrouching;
     public float Gravity;
@@ -22,7 +45,6 @@ public record struct CPhysics
     public static CPhysics Default => new()
     {
         IsGrounded = false,
-        IsFlying = false,
         WasCrouchHeld = false,
         IsForceCrouching = false,
         Gravity = -30f,
@@ -48,7 +70,7 @@ public record struct CParkour
     public int JumpCount;
     public int MaxJumps;
     public float WallRunTimer;
-    public bool IsWallRunning;
+    public PlayerMovementState State;
     public Vector3 WallNormal;
     public Vector3 LastWallNormal;
     public float TimeSinceGrounded;
@@ -64,7 +86,7 @@ public record struct CParkour
         JumpCount = 0,
         MaxJumps = 1,
         WallRunTimer = 0,
-        IsWallRunning = false,
+        State = PlayerMovementState.Normal,
         WallNormal = Vector3.Zero,
         LastWallNormal = Vector3.Zero,
         TimeSinceGrounded = 0,
@@ -123,4 +145,6 @@ public struct CDroppedItemRender
     public ItemId Item;
     public Vector3 Position;
     public float Age;
+    public int Count;
+    public bool Visible;
 }

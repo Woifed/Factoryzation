@@ -15,13 +15,13 @@ public static class GravitySystem
         {
             float s = scale.Value;
 
-            if (phys.IsFlying)
+            if (parkour.State == PlayerMovementState.Flying)
             {
                 vel.Value = new Vector3(vel.Value.X, vel.Value.Y * 0.9f, vel.Value.Z);
                 return;
             }
 
-            if (parkour.IsWallRunning)
+            if (parkour.State == PlayerMovementState.WallRunning)
             {
                 vel.Value = new Vector3(vel.Value.X,
                     MathF.Max(vel.Value.Y + phys.Gravity * s * 0.3f * dt, -2f * s),
