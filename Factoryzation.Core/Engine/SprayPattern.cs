@@ -15,8 +15,8 @@ namespace Factoryzation.Core.Engine;
 ///   X = horizontal offset (yaw, degrees)
 ///   Y = vertical offset (pitch, degrees, positive = climb up)
 /// The path is sampled at t = shotIndex / (ShotCount - 1) to get the absolute
-/// aim offset for each shot. A small per-shot random jitter (<see cref="RandomAmount"/>)
-/// keeps the pattern from being perfectly deterministic.
+/// aim offset for each shot. A small random spread (<see cref="Spread"/>) keeps
+/// the pattern from being perfectly deterministic.
 /// </summary>
 public sealed class SprayPattern
 {
@@ -31,7 +31,21 @@ public sealed class SprayPattern
     public List<Vector2> Points { get; set; } = new();
 
     public int ShotCount { get; set; } = 30;
-    public float RandomAmount { get; set; } = 0.15f;
+
+    /// <summary>
+    /// Random cone applied to every shot, independent of the deterministic
+    /// trajectory. Models the natural inaccuracy of a weapon — a small
+    /// circular scatter around the otherwise calculated aim point.
+    /// </summary>
+    public float Spread { get; set; } = 0.6f;
+
+    /// <summary>
+    /// Overall recoil strength multiplier. Applied on top of the pattern trajectory.
+    /// Smaller weapons (SMGs) use a higher value so the spray climbs harder and
+    /// forces players to fight at close range; rifles use a lower value so they
+    /// stay accurate at medium range. 1.0 = pattern coordinates used as-is.
+    /// </summary>
+    public float RecoilScale { get; set; } = 1f;
 
     public static SprayPattern Default => new();
 
@@ -63,12 +77,12 @@ public sealed class SprayPattern
         int n = SprayMath.Max(ShotCount, 2);
         float t = shotIndex / (float)(n - 1);
         Vector2 p = SampleAt(t);
-        if (rng != null && RandomAmount > 0f)
+        if (rng != null && Spread > 0f)
         {
-            float jx = (rng.NextSingle() * 2f - 1f) * RandomAmount;
-            float jy = (rng.NextSingle() * 2f - 1f) * RandomAmount;
-            p.X += jx;
-            p.Y += jy;
+            float angle = rng.NextSingle() * MathF.Tau;
+            float radius = MathF.Sqrt(rng.NextSingle()) * Spread;
+            p.X += MathF.Cos(angle) * radius;
+            p.Y += MathF.Sin(angle) * radius;
         }
         return p;
     }
@@ -83,7 +97,8 @@ public sealed class SprayPattern
             P3 = P3,
             Points = new List<Vector2>(Points),
             ShotCount = ShotCount,
-            RandomAmount = RandomAmount,
+            Spread = Spread,
+            RecoilScale = RecoilScale,
         };
     }
 }

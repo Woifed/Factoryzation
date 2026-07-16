@@ -35,6 +35,8 @@ public class VoxelWorld : IDisposable
     public int RenderDistance { get; set; } = 4;
     public int LoadedChunkCount => _chunks.Count;
 
+    public event Action<int, int, int, BlockId, ushort, bool>? BlockChanged;
+
     public bool ConsumeMeshesUpdated()
     {
         if (_meshesUpdated)
@@ -228,6 +230,7 @@ public class VoxelWorld : IDisposable
         if (lz == 0) MarkDirty(new Vector3Int(cx, cy, cz - 1));
         if (lz == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy, cz + 1));
 
+        BlockChanged?.Invoke(wx, wy, wz, block, 0, false);
         UpdateExposedLogTops(wx, wy, wz, block);
     }
 
@@ -257,6 +260,8 @@ public class VoxelWorld : IDisposable
         if (ly == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy + 1, cz));
         if (lz == 0) MarkDirty(new Vector3Int(cx, cy, cz - 1));
         if (lz == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy, cz + 1));
+
+        BlockChanged?.Invoke(wx, wy, wz, block, variant, false);
     }
 
     public ushort GetVariant(int wx, int wy, int wz)
@@ -313,6 +318,8 @@ public class VoxelWorld : IDisposable
         if (ly == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy + 1, cz));
         if (lz == 0) MarkDirty(new Vector3Int(cx, cy, cz - 1));
         if (lz == ChunkSize - 1) MarkDirty(new Vector3Int(cx, cy, cz + 1));
+
+        BlockChanged?.Invoke(wx, wy, wz, material, 0, true);
     }
 
     private void UpdateExposedLogTops(int wx, int wy, int wz, BlockId newBlock)

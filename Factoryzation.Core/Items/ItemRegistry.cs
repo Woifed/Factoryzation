@@ -13,9 +13,10 @@ public enum ItemId : ushort
 public enum ItemCategory : byte
 {
     Block = 0,
-    Weapon = 1,
-    Tool = 2,
-    Misc = 3
+    Tool = 1,
+    Weapon = 2,
+    Item = 3,
+    Gun = 4
 }
 
 public struct ItemData
@@ -28,10 +29,9 @@ public struct ItemData
     public float AttackSpeed;
     public float MiningSpeed;
     public int MaxStack;
-    public int MagazineSize;
 
     public ItemData(ItemId id, string name, string modelPath, ItemCategory category,
-        float damage = 0f, float attackSpeed = 4f, float miningSpeed = 1f, int maxStack = 64, int magazineSize = 0)
+        float damage = 0f, float attackSpeed = 4f, float miningSpeed = 1f, int maxStack = 64)
     {
         Id = id;
         Name = name;
@@ -41,6 +41,15 @@ public struct ItemData
         AttackSpeed = attackSpeed;
         MiningSpeed = miningSpeed;
         MaxStack = maxStack;
+    }
+}
+
+public struct GunData
+{
+    public int MagazineSize;
+
+    public GunData(int magazineSize = 0)
+    {
         MagazineSize = magazineSize;
     }
 }
@@ -48,6 +57,7 @@ public struct ItemData
 public static class ItemRegistry
 {
     private static readonly Dictionary<ItemId, ItemData> _items = new();
+    private static readonly Dictionary<ItemId, GunData> _guns = new();
 
     static ItemRegistry()
     {
@@ -55,12 +65,12 @@ public static class ItemRegistry
             ItemId.MP5,
             "MP5",
             "Models/mp5_bb.bbmodel",
-            ItemCategory.Weapon,
+            ItemCategory.Gun,
             damage: 15f,
             attackSpeed: 12.5f,
-            maxStack: 1,
-            magazineSize: 30
+            maxStack: 1
         ));
+        RegisterGun(ItemId.MP5, new GunData(magazineSize: 30));
 
         Register(new ItemData(
             ItemId.Spear,
@@ -76,6 +86,27 @@ public static class ItemRegistry
     private static void Register(ItemData item)
     {
         _items[item.Id] = item;
+    }
+
+    private static void RegisterGun(ItemId id, GunData gun)
+    {
+        _guns[id] = gun;
+    }
+
+    public static bool IsGun(ItemId id) => _guns.ContainsKey(id);
+
+    public static GunData GetGun(ItemId id)
+    {
+        if (_guns.TryGetValue(id, out var gun))
+            return gun;
+        return default;
+    }
+
+    public static int GetMagazineSize(ItemId id)
+    {
+        if (_guns.TryGetValue(id, out var gun))
+            return gun.MagazineSize;
+        return 0;
     }
 
     public static ItemData Get(ItemId id)

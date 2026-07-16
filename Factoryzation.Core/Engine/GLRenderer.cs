@@ -58,6 +58,15 @@ public sealed class GLRenderer : IDisposable
     private int _highlightProjLoc;
     private int _highlightBlockPosLoc;
 
+    private uint _playerProgram;
+    private uint _playerVao;
+    private uint _playerVbo;
+    private int _playerViewLoc;
+    private int _playerProjLoc;
+    private int _playerOffsetLoc;
+    private int _playerScaleLoc;
+    private int _playerColorLoc;
+
     private uint _hudProgram;
     private uint _hudVao;
     private uint _hudVbo;
@@ -136,6 +145,8 @@ public sealed class GLRenderer : IDisposable
         SetupAfterimageVAO();
         CompileBlurShader();
         SetupBlurVAO();
+        CompilePlayerShader();
+        SetupPlayerVAO();
 
         _fallingVao = _gl.GenVertexArray();
         _fallingVbo = _gl.GenBuffer();
@@ -279,6 +290,70 @@ public sealed class GLRenderer : IDisposable
         _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, (void*)0);
         _gl.EnableVertexAttribArray(0);
 
+        _gl.BindVertexArray(0);
+    }
+
+    private void CompilePlayerShader()
+    {
+        _playerProgram = ShaderHelper.CompileProgram(_gl, "Shaders/player.vert", "Shaders/player.frag");
+        _playerViewLoc = _gl.GetUniformLocation(_playerProgram, "uView");
+        _playerProjLoc = _gl.GetUniformLocation(_playerProgram, "uProjection");
+        _playerOffsetLoc = _gl.GetUniformLocation(_playerProgram, "uOffset");
+        _playerScaleLoc = _gl.GetUniformLocation(_playerProgram, "uScale");
+        _playerColorLoc = _gl.GetUniformLocation(_playerProgram, "uColor");
+    }
+
+    private unsafe void SetupPlayerVAO()
+    {
+        float[] vertices = [
+            0,0,0,  1,0,0,
+            1,0,0,  1,1,0,
+            1,1,0,  0,1,0,
+            0,1,0,  0,0,0,
+
+            0,0,1,  1,0,1,
+            1,0,1,  1,1,1,
+            1,1,1,  0,1,1,
+            0,1,1,  0,0,1,
+
+            0,0,0,  0,0,1,
+            1,0,0,  1,0,1,
+            1,1,0,  1,1,1,
+            0,1,0,  0,1,1,
+        ];
+
+        _playerVao = _gl.GenVertexArray();
+        _gl.BindVertexArray(_playerVao);
+
+        _playerVbo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _playerVbo);
+
+        fixed (float* ptr = vertices)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(vertices.Length * sizeof(float)), ptr, BufferUsageARB.StaticDraw);
+        }
+
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+
+        _gl.BindVertexArray(0);
+    }
+
+    public unsafe void RenderPlayer(Matrix4x4 view, Matrix4x4 projection, Vector3 center, Vector3 size, Vector3 color)
+    {
+        _gl.Enable(EnableCap.DepthTest);
+        _gl.UseProgram(_playerProgram);
+        _gl.UniformMatrix4(_playerViewLoc, 1, false, (float*)&view);
+        _gl.UniformMatrix4(_playerProjLoc, 1, false, (float*)&projection);
+        _gl.Uniform3(_playerOffsetLoc, center.X - size.X * 0.5f, center.Y - size.Y * 0.5f, center.Z - size.Z * 0.5f);
+        _gl.Uniform3(_playerScaleLoc, size.X, size.Y, size.Z);
+        _gl.Uniform3(_playerColorLoc, color.X, color.Y, color.Z);
+
+        _gl.BindVertexArray(_playerVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _playerVbo);
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.DrawArrays(PrimitiveType.Lines, 0, 24);
         _gl.BindVertexArray(0);
     }
 
@@ -1507,6 +1582,29 @@ public sealed class GLRenderer : IDisposable
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
         _text!.DrawQuad(-1f, -1f, 2f, 2f, 0.15f, 0.35f, 0.60f, alpha);
+
+        _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.DepthTest);
+    }
+
+    public unsafe void RenderDeathVignette(float alpha)
+    {
+        if (alpha <= 0f) return;
+
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
+        _gl.UseProgram(_hudProgram);
+        _gl.BindVertexArray(_hudVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
+
+        float thickness = 0.32f;
+        _text!.DrawQuad(-1f, -1f, 2f, thickness, 0.45f, 0.0f, 0.0f, alpha);          // bottom
+        _text!.DrawQuad(-1f, 1f - thickness, 2f, thickness, 0.45f, 0.0f, 0.0f, alpha); // top
+        _text!.DrawQuad(-1f, -1f, thickness, 2f, 0.45f, 0.0f, 0.0f, alpha);          // left
+        _text!.DrawQuad(1f - thickness, -1f, thickness, 2f, 0.45f, 0.0f, 0.0f, alpha); // right
 
         _gl.BindVertexArray(0);
         _gl.Disable(EnableCap.Blend);

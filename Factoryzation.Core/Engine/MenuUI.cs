@@ -36,6 +36,14 @@ public sealed class MenuUI : IDisposable
     public GameMode SelectedGameMode { get; set; } = GameMode.Survival;
     public bool QuitRequested { get; set; }
 
+    public bool MultiplayerRequested { get; set; }
+    public bool HostGameRequested { get; set; }
+    public string ConnectIp { get; set; } = "127.0.0.1";
+    public string ConnectPort { get; set; } = "7777";
+    public bool ConnectIpFocused { get; set; }
+    public bool ConnectPortFocused { get; set; }
+    public string MultiplayerStatus { get; set; } = "";
+
     private float _scrollOffset;
 
     private bool _draggingSlider;
@@ -91,9 +99,15 @@ public sealed class MenuUI : IDisposable
 
         if (State == GameState.MainMenu)
         {
-            if (HitTest(nx, ny, -0.18f, 0.05f, 0.36f, 0.09f))
+            if (HitTest(nx, ny, -0.18f, 0.12f, 0.36f, 0.09f))
             {
                 State = GameState.WorldSelect;
+                return true;
+            }
+            if (HitTest(nx, ny, -0.18f, 0.0f, 0.36f, 0.09f))
+            {
+                State = GameState.MultiplayerConnect;
+                MultiplayerStatus = "";
                 return true;
             }
             if (HitTest(nx, ny, -0.18f, -0.12f, 0.36f, 0.09f))
@@ -202,6 +216,36 @@ public sealed class MenuUI : IDisposable
                 _previewTextureDirty = true;
                 _draggingSlider = true;
                 _draggingSliderIndex = 5;
+                return true;
+            }
+        }
+        else if (State == GameState.MultiplayerConnect)
+        {
+            if (HitTest(nx, ny, -0.35f, -0.7f, 0.25f, 0.07f))
+            {
+                State = GameState.MainMenu;
+                return true;
+            }
+            if (HitTest(nx, ny, -0.35f, 0.02f, 0.7f, 0.09f))
+            {
+                ConnectIpFocused = true;
+                ConnectPortFocused = false;
+                return true;
+            }
+            if (HitTest(nx, ny, -0.35f, -0.09f, 0.7f, 0.09f))
+            {
+                ConnectPortFocused = true;
+                ConnectIpFocused = false;
+                return true;
+            }
+            if (HitTest(nx, ny, -0.2f, -0.3f, 0.4f, 0.09f))
+            {
+                MultiplayerRequested = true;
+                return true;
+            }
+            if (HitTest(nx, ny, -0.2f, -0.42f, 0.4f, 0.09f))
+            {
+                HostGameRequested = true;
                 return true;
             }
         }
@@ -314,6 +358,9 @@ public sealed class MenuUI : IDisposable
             case GameState.CreateWorld:
                 RenderCreateWorld(time);
                 break;
+            case GameState.MultiplayerConnect:
+                RenderMultiplayerConnect(time);
+                break;
         }
 
         _gl.BindVertexArray(0);
@@ -332,7 +379,8 @@ public sealed class MenuUI : IDisposable
         float versionScale = 0.012f;
         _text.DrawText(version, -0.95f, -0.92f, versionScale, 0.5f, 0.5f, 0.5f);
 
-        DrawButton("PLAY", -0.18f, 0.05f, 0.36f, 0.09f, 0.2f, 0.6f, 0.3f, time);
+        DrawButton("PLAY", -0.18f, 0.12f, 0.36f, 0.09f, 0.2f, 0.6f, 0.3f, time);
+        DrawButton("MULTIPLAYER", -0.18f, 0.0f, 0.36f, 0.09f, 0.4f, 0.4f, 0.8f, time);
         DrawButton("QUIT", -0.18f, -0.12f, 0.36f, 0.09f, 0.6f, 0.2f, 0.2f, time);
 
         string help1 = "WASD - MOVE   SPACE - JUMP   LMB - MINE   RMB - PLACE";
@@ -451,6 +499,48 @@ public sealed class MenuUI : IDisposable
 
         DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
         DrawButton("CREATE", 0.1f, -0.7f, 0.25f, 0.07f, 0.2f, 0.6f, 0.3f, time);
+    }
+
+    private unsafe void RenderMultiplayerConnect(float time)
+    {
+        string header = "MULTIPLAYER";
+        float headerScale = 0.022f;
+        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.65f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
+
+        _text.DrawQuad(-0.38f, -0.5f, 0.76f, 1.0f, 0.15f, 0.15f, 0.2f, 0.8f);
+
+        float labelScale = 0.009f;
+        _text.DrawText("IP ADDRESS", -0.35f, 0.16f, labelScale, 0.6f, 0.6f, 0.7f);
+
+        DrawInputField(ConnectIp, -0.35f, 0.02f, 0.7f, 0.09f, ConnectIpFocused);
+
+        _text.DrawText("PORT", -0.35f, 0.05f, labelScale, 0.6f, 0.6f, 0.7f);
+
+        DrawInputField(ConnectPort, -0.35f, -0.09f, 0.7f, 0.09f, ConnectPortFocused);
+
+        DrawButton("CONNECT", -0.2f, -0.3f, 0.4f, 0.09f, 0.3f, 0.6f, 0.3f, time);
+        DrawButton("HOST GAME", -0.2f, -0.42f, 0.4f, 0.09f, 0.4f, 0.4f, 0.7f, time);
+
+        if (!string.IsNullOrEmpty(MultiplayerStatus))
+        {
+            float statusScale = 0.009f;
+            _text.DrawText(MultiplayerStatus, -TextHelper.MeasureWidth(MultiplayerStatus, statusScale) / 2f, -0.55f, statusScale, 0.9f, 0.7f, 0.4f);
+        }
+
+        DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
+    }
+
+    private unsafe void DrawInputField(string text, float x, float y, float w, float h, bool focused)
+    {
+        float r = focused ? 0.3f : 0.2f;
+        float g = focused ? 0.35f : 0.2f;
+        float b = focused ? 0.45f : 0.25f;
+        _text.DrawQuad(x, y, w, h, r, g, b, 0.95f);
+        string caret = (focused && (int)(DateTime.Now.Ticks / 30000000) % 2 == 0) ? "_" : "";
+        string display = text + caret;
+        float textScale = 0.012f;
+        float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;
+        _text.DrawText(display, x + 0.01f, textY, textScale, 0.95f, 0.95f, 0.95f);
     }
 
     private string FormatSliderValue(int index, float value)

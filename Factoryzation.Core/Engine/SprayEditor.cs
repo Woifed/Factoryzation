@@ -84,8 +84,6 @@ public sealed class SprayEditor : IDisposable
         _set = SprayPatternSet.Load();
         SnapshotCurrent();
 
-        Console.WriteLine($"[SprayEditor] spray file: {SprayPatternSet.ResolvedPath()}");
-
         var input = _window.CreateInput();
         if (input.Keyboards.Count > 0)
         {
@@ -210,10 +208,10 @@ public sealed class SprayEditor : IDisposable
                 Pattern.ShotCount = SprayMath.Min(120, Pattern.ShotCount + 1);
                 break;
             case '-':
-                Pattern.RandomAmount = SprayMath.Max(0f, Pattern.RandomAmount - 0.05f);
+                Pattern.Spread = SprayMath.Max(0f, Pattern.Spread - 0.05f);
                 break;
             case '=':
-                Pattern.RandomAmount = SprayMath.Min(5f, Pattern.RandomAmount + 0.05f);
+                Pattern.Spread = SprayMath.Min(5f, Pattern.Spread + 0.05f);
                 break;
         }
     }
@@ -336,7 +334,7 @@ public sealed class SprayEditor : IDisposable
 
         string shape = p.HasCustomShape ? $"{p.Points.Count} drawn points" : "empty (draw a shape)";
         string info =
-            $"Shots: {p.ShotCount}   Random: {p.RandomAmount:F2}   Shape: {shape}";
+            $"Shots: {p.ShotCount}   Spread: {p.Spread:F2}   Shape: {shape}";
         _text.DrawText(info, -0.97f, 0.82f, 0.011f, 0.8f, 0.85f, 0.9f);
 
         string help =

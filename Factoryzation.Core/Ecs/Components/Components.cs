@@ -129,6 +129,16 @@ public record struct CPlayerScale
     public static CPlayerScale Default => new() { Value = 1.0f };
 }
 
+public record struct CHealth
+{
+    public float Current;
+    public float Max;
+    public bool Dead;
+    public float RespawnTimer;
+
+    public static CHealth Default => new() { Current = 100f, Max = 100f, Dead = false, RespawnTimer = 0f };
+}
+
 public record struct CItemTag;
 
 public record struct CItem

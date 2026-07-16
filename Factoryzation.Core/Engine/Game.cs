@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -6,6 +7,7 @@ using System.Numerics;
 using Arch.Core;
 using Arch.Core.Extensions;
 using Factoryzation.Core.Ecs;
+using Factoryzation.Core.Networking;
 using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
 using Factoryzation.Core.Models;
@@ -36,6 +38,7 @@ public class Game : IDisposable
 	private MenuUI? _menu;
 
 	private VoxelWorld? _world;
+	private bool _applyingRemoteBlockChange;
 
 	private WorldFacade? _ecs;
 
@@ -108,8 +111,6 @@ public class Game : IDisposable
 	private const float RecoilSprayFloor = 0.3f;
 
 	private const float RecoilBurstReset = 4f;
-
-	private const float MaxRecoilPitch = 22f;
 
 	private SprayPatternSet? _sprayPatterns;
 	private readonly Random _sprayRng = new();
@@ -190,6 +191,8 @@ public class Game : IDisposable
 
 	private const float MaxDeltaTime = 0.1f;
 
+	private const float FixedStep = 1f / 60f;
+
 	private const float InteractionRange = 6f;
 
 	private const float CreativeInstantMineTime = 0.25f;
@@ -210,7 +213,21 @@ public class Game : IDisposable
 
 	private bool _isFullscreen;
 
+	private float _simAccumulator;
+
 	private GameState _gameState = GameState.MainMenu;
+
+	private MultiplayerPeer? _multiplayer;
+	private bool _isMultiplayer;
+	private bool _isHost;
+	private readonly Dictionary<int, bool> _knownPlayers = new();
+	private readonly ConcurrentQueue<DamagePacket> _incomingDamageLocal = new();
+	private readonly HashSet<int> _pendingRemoteJumps = new();
+	private float _stateSyncTimer;
+	private const float StateSyncInterval = 0.1f;
+	private const float StateSyncLerp = 12f;
+	private readonly Dictionary<int, PlayerStatePacket> _targetStates = new();
+	private bool _pendingLocalJump;
 
 	private DroppedItemRenderer? _droppedItemRenderer;
 
@@ -363,10 +380,17 @@ public class Game : IDisposable
 		}
 		if (_gameState != GameState.Playing)
 		{
-			if (key == Key.Escape && (_gameState == GameState.CreateWorld || _gameState == GameState.WorldSelect))
+			if (key == Key.Escape && (_gameState == GameState.CreateWorld || _gameState == GameState.WorldSelect || _gameState == GameState.MultiplayerConnect))
 			{
 				_gameState = GameState.MainMenu;
 				_menu.State = GameState.MainMenu;
+			}
+			if (_gameState == GameState.MultiplayerConnect && _menu != null && key == Key.Backspace)
+			{
+				if (_menu.ConnectIpFocused && _menu.ConnectIp.Length > 0)
+					_menu.ConnectIp = _menu.ConnectIp.Substring(0, _menu.ConnectIp.Length - 1);
+				else if (_menu.ConnectPortFocused && _menu.ConnectPort.Length > 0)
+					_menu.ConnectPort = _menu.ConnectPort.Substring(0, _menu.ConnectPort.Length - 1);
 			}
 			return;
 		}
@@ -645,6 +669,16 @@ public class Game : IDisposable
 				_chatPlayerTyping = true;
 			}
 		}
+		else if (_gameState == GameState.MultiplayerConnect && _menu != null)
+		{
+			if (c >= ' ' && c != '\uffff')
+			{
+				if (_menu.ConnectIpFocused)
+					_menu.ConnectIp += c;
+				else if (_menu.ConnectPortFocused)
+					_menu.ConnectPort += c;
+			}
+		}
 	}
 
 	private void OnMouseDown(IMouse mouse, MouseButton button)
@@ -667,13 +701,24 @@ public class Game : IDisposable
 				_window.Close();
 				return;
 			}
-			MenuUI? menu2 = _menu;
-			if (menu2 != null && menu2.StartGameRequested)
-			{
-				_menu.StartGameRequested = false;
-				StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
-			}
+		MenuUI? menu2 = _menu;
+		if (menu2 != null && menu2.StartGameRequested)
+		{
+			_menu.StartGameRequested = false;
+			StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
 		}
+		MenuUI? menu3 = _menu;
+		if (menu3 != null && menu3.MultiplayerRequested)
+		{
+			_menu.MultiplayerRequested = false;
+			StartMultiplayer(false, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+		}
+		if (menu3 != null && menu3.HostGameRequested)
+		{
+			_menu.HostGameRequested = false;
+			StartMultiplayer(true, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+		}
+	}
 		else if (_inventoryOpen && button == MouseButton.Left)
 		{
 			Vector2 position2 = mouse.Position;
@@ -798,13 +843,22 @@ public class Game : IDisposable
 		{
 			_renderer?.DestroyChunkBuffer(coord);
 		};
+		_world.BlockChanged += OnWorldBlockChanged;
 		_world.UpdateChunksAroundPlayer(Vector3.Zero);
 		_fallingTree?.Clear();
 		_fallingTree = new FallingTreeManager();
 		_ecs?.Dispose();
 		_ecs = new WorldFacade();
-		Vector3 spawnPosition = FindSpawnPosition();
-		_ecs.CreatePlayer(spawnPosition);
+		_simAccumulator = 0f;
+		_ecs.SetCurrentTick(0);
+		int localId = _isMultiplayer ? (_multiplayer?.LocalPlayerId ?? 0) : 0;
+		Vector3 spawnPosition = GetDeterministicSpawn(localId);
+		_ecs.CreatePlayer(spawnPosition, localId);
+		_ecs.SetLocalPlayer(localId);
+		_knownPlayers.Clear();
+		_knownPlayers[localId] = true;
+		_pendingRemoteJumps.Clear();
+		_pendingLocalJump = false;
 		_yaw = -90f;
 		_pitch = 0f;
 		_inventory = new Inventory(mode);
@@ -870,6 +924,196 @@ public class Game : IDisposable
 			}
 		}
 		return new Vector3(0.5f, 80f, 0.5f);
+	}
+
+	private Vector3 GetDeterministicSpawn(int playerId)
+	{
+		Vector3 baseSpawn = FindSpawnPosition();
+		if (playerId <= 0) return baseSpawn;
+		const float ringStep = 2f;
+		float ring = (float)System.Math.Floor(0.5f * (MathF.Sqrt(8f * playerId + 1f) - 1f));
+		float indexInRing = playerId - ring * (ring + 1f) * 0.5f;
+		float angle = indexInRing / (ring + 1f) * 2f * (float)System.Math.PI;
+		float radius = (ring + 1f) * ringStep;
+		return baseSpawn + new Vector3(MathF.Cos(angle) * radius, 0f, MathF.Sin(angle) * radius);
+	}
+
+	private void TickRespawn(float deltaTime)
+	{
+		if (_ecs == null) return;
+		foreach (var kv in _ecs.Players)
+		{
+			int id = kv.Key;
+			var e = kv.Value;
+			if (!e.IsAlive()) continue;
+			var h = e.Get<CHealth>();
+			if (!h.Dead) continue;
+			h.RespawnTimer -= deltaTime;
+			if (h.RespawnTimer <= 0f)
+			{
+				Vector3 spawn = GetDeterministicSpawn(id);
+				_ecs.RespawnPlayer(id, spawn);
+				_multiplayer.SendRespawn(id, spawn);
+			}
+			else
+			{
+				e.Set(h);
+			}
+		}
+	}
+
+	private void ResolveShots()
+	{
+		if (_ecs == null || _multiplayer == null) return;
+		while (_multiplayer.TryDequeueShot(out var shot))
+		{
+			// Render a tracer for every shot so all observers see incoming fire.
+			Vector3 start = shot.Origin + shot.Direction * 0.6f;
+			Vector3 end = shot.Origin + shot.Direction * 1000f;
+
+			// Authoritative player hit detection (host only).
+			if (_isHost)
+			{
+				if (_ecs.IsPlayerDead(shot.ShooterId))
+					continue;
+				float bestT = float.PositiveInfinity;
+				int hitId = -1;
+				foreach (var kv in _ecs.Players)
+				{
+					if (kv.Key == shot.ShooterId) continue;
+					if (_ecs.IsPlayerDead(kv.Key)) continue;
+					AABB box = _ecs.GetPlayerHitbox(kv.Key);
+					if (box.Min == box.Max) continue;
+					if (box.Raycast(shot.Origin, shot.Direction, 1000f, out float t, out _))
+					{
+						// Walls block shots: ignore players behind solid blocks.
+						if (_world.Raycast(shot.Origin, shot.Direction, t - 0.01f, out _, out _, out _))
+							continue;
+						if (t < bestT)
+						{
+							bestT = t;
+							hitId = kv.Key;
+						}
+					}
+				}
+				if (hitId >= 0)
+				{
+					end = shot.Origin + shot.Direction * bestT;
+					float dmg = ItemRegistry.Get(shot.WeaponId).Damage;
+					bool wasAlive = !_ecs.IsPlayerDead(hitId);
+					_ecs.ApplyPlayerDamage(hitId, dmg);
+					_multiplayer.SendDamage(hitId, dmg, shot.ShooterId);
+					// The host applies damage locally but SendDamage only reaches
+					// remote peers, so enqueue it locally too so the host shows
+					// its own "You were killed by ..." message.
+					if (hitId == _multiplayer.LocalPlayerId)
+						_incomingDamageLocal.Enqueue(new DamagePacket(hitId, dmg, shot.ShooterId));
+					if (wasAlive && _ecs.IsPlayerDead(hitId))
+						_multiplayer.SendDeath(hitId, shot.ShooterId);
+				}
+			}
+
+			// Don't redraw the local shooter's own tracer (already drawn in SpawnShotTracer).
+			int localId = _multiplayer.LocalPlayerId;
+			if (_tracerRenderer != null && shot.ShooterId != localId)
+				_tracerRenderer.Spawn(start, end, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
+		}
+	}
+
+	private static int ParsePort(string port)
+	{
+		if (int.TryParse(port, out int p) && p > 0 && p <= 65535)
+			return p;
+		return 7777;
+	}
+
+	private void OnWorldBlockChanged(int x, int y, int z, BlockId block, ushort variant, bool isMaterial)
+	{
+		if (_applyingRemoteBlockChange) return;
+		if (_isMultiplayer && _multiplayer != null && _isHost)
+		{
+			_multiplayer.SendBlockChange(new BlockChangePacket(x, y, z, block, variant, isMaterial));
+		}
+	}
+
+	private void ApplyRemoteBlockChange(BlockChangePacket block)
+	{
+		if (_world == null) return;
+		_applyingRemoteBlockChange = true;
+		try
+		{
+			if (block.IsMaterial)
+				_world.SetBlockMaterial(block.X, block.Y, block.Z, block.Block);
+			else if (block.Variant != 0 || block.Block == BlockId.Air)
+				_world.SetBlockWithVariant(block.X, block.Y, block.Z, block.Block, block.Variant);
+			else
+				_world.SetBlock(block.X, block.Y, block.Z, block.Block);
+		}
+		finally
+		{
+			_applyingRemoteBlockChange = false;
+		}
+	}
+
+	private static Vector3 PlayerColor(int playerId)
+	{
+		float h = (playerId * 0.37f) % 1f;
+		float r = MathF.Abs(h * 3f - 1.5f) - 0.5f;
+		float g = 1f - MathF.Abs(h * 3f - 1f);
+		float b = 1f - MathF.Abs(h * 3f - 2f);
+		return new Vector3(MathHelper.Clamp(r, 0.2f, 1f), MathHelper.Clamp(g, 0.2f, 1f), MathHelper.Clamp(b, 0.2f, 1f));
+	}
+
+	private void StartMultiplayer(bool host, string ip, int port)
+	{
+		_multiplayer?.Dispose();
+		_isMultiplayer = true;
+		_isHost = host;
+		_knownPlayers.Clear();
+		_knownPlayers[0] = true;
+		_pendingRemoteJumps.Clear();
+		_pendingLocalJump = false;
+		_multiplayer = new MultiplayerPeer(host);
+		_multiplayer.IsPlayerDeadCallback = id => _ecs != null && _ecs.PlayerExists(id) && _ecs.IsPlayerDead(id);
+		if (host)
+		{
+			if (!_multiplayer.StartHost(port))
+			{
+				_menu.MultiplayerStatus = _multiplayer.Status;
+				_isMultiplayer = false;
+				_multiplayer.Dispose();
+				_multiplayer = null;
+				return;
+			}
+		}
+		else
+		{
+			_multiplayer.Connect(ip, port);
+		}
+		StartGame(42, GameMode.Survival);
+	}
+
+	private void ReturnToMenuFromDisconnect()
+	{
+		string status = _multiplayer?.Status ?? "Disconnected from host";
+		_multiplayer?.Dispose();
+		_multiplayer = null;
+		_isMultiplayer = false;
+		_isHost = false;
+		_knownPlayers.Clear();
+		_pendingRemoteJumps.Clear();
+		_pendingLocalJump = false;
+		_gameState = GameState.MainMenu;
+		if (_menu != null)
+		{
+			_menu.State = GameState.MainMenu;
+			_menu.MultiplayerStatus = status;
+		}
+		_mouseCaptured = false;
+		if (_mouse != null)
+		{
+			_mouse.Cursor.CursorMode = CursorMode.Normal;
+		}
 	}
 
 	private static Vector3 ComputeSunDirection(float timeHours)
@@ -967,6 +1211,11 @@ public class Game : IDisposable
 		}
 		try
 		{
+			_multiplayer?.PollEvents();
+			if (_isMultiplayer && _multiplayer != null && _menu != null)
+			{
+				_menu.MultiplayerStatus = _multiplayer.Status;
+			}
 			float num = MathF.Min((float)dt, 0.1f);
 			_totalTime += num;
 			_dayTime += num * (1f / 60f) * _dayTimeMultiplier;
@@ -993,6 +1242,20 @@ public class Game : IDisposable
 				return;
 			}
 			Vector3 zero = Vector3.Zero;
+
+			// A dead local player cannot act: skip movement, jump, shooting and
+			// any outbound command packets. Inbound packets (respawn) are still
+			// processed below so the client revives when the server says so.
+			bool localDead = _isMultiplayer && _multiplayer != null && _ecs.IsPlayerDead();
+			if (localDead)
+			{
+				if (_isMultiplayer && _multiplayer != null)
+				{
+					while (_multiplayer.TryDequeueCommand(out _)) { }
+					while (_multiplayer.TryDequeueJump(out _)) { }
+				}
+			}
+
 			if (!_chat.IsOpen && _keyboard != null)
 			{
 				if (_keyboard.IsKeyPressed(Key.W))
@@ -1046,10 +1309,14 @@ public class Game : IDisposable
 				flyUpHeld = flag;
 				flyDownHeld = flag4;
 			}
+			if (flag2 && !flyHeld && !localDead)
+			{
+				_pendingLocalJump = true;
+			}
 			CMoveInput playerInput = new CMoveInput
 			{
 				MoveDirection = zero,
-				JumpPressed = flag2,
+				JumpPressed = false,
 				SprintHeld = sprintHeld,
 				CrouchHeld = flag4,
 				FlyHeld = flyHeld,
@@ -1058,30 +1325,184 @@ public class Game : IDisposable
 				Yaw = _yaw + _recoilYaw,
 				Pitch = _pitch + _recoilPitch
 			};
-			_ecs.SetPlayerInput(playerInput);
-			Vector2 vector = ((_weather == WeatherType.SuperRain) ? _rainWind : Vector2.Zero);
-			Vector3Int hitBlock;
-			Vector3Int hitNormal;
-			Vector3 hitPoint;
-			if (vector != Vector2.Zero)
+			if (!localDead)
+				_ecs.SetPlayerInput(playerInput);
+			int localId = _isMultiplayer && _multiplayer != null ? _multiplayer.LocalPlayerId : 0;
+			if (_isMultiplayer && _multiplayer != null)
+			{
+				if (!localDead)
+				{
+					if (flag2 && !flyHeld)
+					{
+						_multiplayer.SendJump();
+					}
+					_multiplayer.SendCommand(new PlayerCommand(localId, playerInput));
+				}
+				while (_multiplayer.TryDequeueCommand(out var remoteCmd))
+				{
+					if (!_knownPlayers.ContainsKey(remoteCmd.PlayerId))
+					{
+						Vector3 remoteSpawn = GetDeterministicSpawn(remoteCmd.PlayerId);
+						_ecs.CreatePlayer(remoteSpawn, remoteCmd.PlayerId);
+						_knownPlayers[remoteCmd.PlayerId] = true;
+					}
+					var remoteInput = remoteCmd.Input;
+					remoteInput.JumpPressed = false;
+					if (!_ecs.IsPlayerDead(remoteCmd.PlayerId))
+						_ecs.SetPlayerInput(remoteCmd.PlayerId, remoteInput);
+				}
+				while (_multiplayer.TryDequeueJump(out int jumpPlayerId))
+				{
+					if (jumpPlayerId != localId)
+					{
+						if (!_knownPlayers.ContainsKey(jumpPlayerId))
+						{
+							Vector3 remoteSpawn = GetDeterministicSpawn(jumpPlayerId);
+							_ecs.CreatePlayer(remoteSpawn, jumpPlayerId);
+							_knownPlayers[jumpPlayerId] = true;
+						}
+						_pendingRemoteJumps.Add(jumpPlayerId);
+					}
+				}
+				while (_multiplayer.TryDequeueDisconnectedPlayer(out int leftId))
+				{
+					if (leftId != localId)
+					{
+						_ecs.RemovePlayer(leftId);
+						_knownPlayers.Remove(leftId);
+						_pendingRemoteJumps.Remove(leftId);
+					}
+				}
+				while (_multiplayer.TryDequeueChat(out var chat))
+				{
+					string name = chat.PlayerId == localId ? "You" : "Player" + chat.PlayerId;
+					_chat.AddMessage("<" + name + "> " + chat.Text, new Vector3(0.6f, 0.8f, 1f), _totalTime);
+				}
+				while (_multiplayer.TryDequeueBlockChange(out var blockChange))
+				{
+					ApplyRemoteBlockChange(blockChange);
+				}
+				ResolveShots();
+				while (_multiplayer.TryDequeueDamage(out var dmg) || _incomingDamageLocal.TryDequeue(out dmg))
+				{
+					_ecs.SetPlayerHealth(dmg.TargetId, _ecs.GetPlayerHealth(dmg.TargetId) - dmg.Amount);
+					if (_ecs.IsPlayerDead(dmg.TargetId) && dmg.TargetId == localId)
+					{
+						string killer = dmg.AttackerId == localId ? "yourself" : "Player" + dmg.AttackerId;
+						_chat.AddMessage("You were killed by " + killer, new Vector3(1f, 0.4f, 0.4f), _totalTime);
+					}
+				}
+				while (_multiplayer.TryDequeueDeath(out var death))
+				{
+					if (death.PlayerId == localId) continue;
+					if (_ecs.IsPlayerDead(death.PlayerId)) continue;
+					_ecs.SetPlayerHealth(death.PlayerId, 0f);
+					string victim = death.PlayerId == localId ? "You" : "Player" + death.PlayerId;
+					string killer = death.AttackerId == localId ? "you" : (death.AttackerId == death.PlayerId ? "themselves" : "Player" + death.AttackerId);
+					_chat.AddMessage(victim + " was killed by " + killer, new Vector3(1f, 0.4f, 0.4f), _totalTime);
+				}
+				while (_multiplayer.TryDequeueRespawn(out var respawn))
+				{
+					_ecs.RespawnPlayer(respawn.PlayerId, respawn.Spawn);
+				}
+				while (_multiplayer.TryDequeuePlayerState(out var state))
+				{
+					if (state.PlayerId == localId) continue;
+					_targetStates[state.PlayerId] = state;
+				}
+				_stateSyncTimer += num;
+				if (_stateSyncTimer >= StateSyncInterval)
+				{
+					_stateSyncTimer = 0f;
+					if (_isHost)
+					{
+						foreach (var kv in _ecs.Players)
+							_multiplayer.SendPlayerState(kv.Key, kv.Value.Get<CPosition>().Value, kv.Value.Get<CVelocity>().Value);
+					}
+					else
+					{
+						var localPos = _ecs.GetPlayerPosition();
+						var localVel = _ecs.GetPlayerEntity().Get<CVelocity>().Value;
+						_multiplayer.SendPlayerState(localId, localPos, localVel);
+					}
+				}
+				if (_isHost)
+				{
+					TickRespawn(num);
+				}
+			if (_multiplayer.HostLost)
+			{
+				ReturnToMenuFromDisconnect();
+			}
+
+			if (_isMultiplayer && _multiplayer != null && !_isHost)
+			{
+				float t = 1f - MathF.Exp(-StateSyncLerp * num);
+				foreach (var kv in _targetStates)
+				{
+					int id = kv.Key;
+					if (!_knownPlayers.ContainsKey(id)) continue;
+					var entity = _ecs.GetPlayerEntity(id);
+					if (entity == null || !entity.Value.IsAlive()) continue;
+					var current = entity.Value.Get<CPosition>().Value;
+					var target = kv.Value.Position;
+					entity.Value.Set<CPosition>(new CPosition(Vector3.Lerp(current, target, t)));
+				}
+			}
+		}
+
+			_simAccumulator += num;
+			int maxSteps = 240;
+			int steps = 0;
+
+			// Environment values are derived only from synchronized state
+			// (weather + world), so they are identical on every peer for a
+			// given tick. Compute them once before stepping.
+			Vector2 windVector = ((_weather == WeatherType.SuperRain) ? _rainWind : Vector2.Zero);
+			if (windVector != Vector2.Zero)
 			{
 				CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
-				if (_world.Raycast(playerEyePosition.Value, Vector3.UnitY, 64f, out hitBlock, out hitNormal, out hitPoint))
+				if (_world.Raycast(playerEyePosition.Value, Vector3.UnitY, 64f, out _, out _, out _))
 				{
-					vector = Vector2.Zero;
+					windVector = Vector2.Zero;
 				}
 			}
 			float moveSpeedScale = ((_weather == WeatherType.Thunder) ? 0.8f : 1f);
-			_ecs.UpdateSystems(num, _world, _aspectRatio, vector, moveSpeedScale);
+
+			while (_simAccumulator >= FixedStep && steps < maxSteps)
+			{
+				_simAccumulator -= FixedStep;
+
+				// Buffer jump requests on the exact tick they are consumed so
+				// every peer resolves them deterministically inside the step.
+				if (_pendingLocalJump)
+				{
+					if (!(_isMultiplayer && _multiplayer != null && _ecs.IsPlayerDead()))
+						_ecs.BufferJump(localId);
+					_pendingLocalJump = false;
+				}
+				if (_pendingRemoteJumps.Count > 0)
+				{
+					foreach (int jumpId in _pendingRemoteJumps)
+						_ecs.BufferJump(jumpId);
+					_pendingRemoteJumps.Clear();
+				}
+
+				_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale);
+				steps++;
+			}
 			Vector3 playerPosition = _ecs.GetPlayerPosition();
-			if (num > 0f)
+			Vector3Int hitBlock;
+			Vector3Int hitNormal;
+			Vector3 hitPoint;
+			if (FixedStep > 0f)
 			{
 				float num2 = Vector3.Distance(playerPosition, _lastSpeedPos);
-				float num3 = num2 / num;
+				float num3 = num2 / FixedStep;
 				_playerSpeed = _playerSpeed * 0.9f + num3 * 0.1f;
 			}
 			_lastSpeedPos = playerPosition;
-			_ecs.UpdateItems(num, _world, _ecs.GetPlayerPosition(), _inventory);
+			_ecs.UpdateItems(FixedStep, _world, _ecs.GetPlayerPosition(), _inventory);
 			float x = _yaw * ((float)System.Math.PI / 180f);
 			float x2 = _pitch * ((float)System.Math.PI / 180f);
 			Vector3 vector2 = Vector3.Normalize(new Vector3(MathF.Cos(x2) * MathF.Cos(x), MathF.Sin(x2), MathF.Cos(x2) * MathF.Sin(x)));
@@ -1504,17 +1925,27 @@ public class Game : IDisposable
 			return false;
 		}
 		ItemId item = _inventory.GetItem(_selectedSlot);
-		return ItemRegistry.Get(item).Category == ItemCategory.Weapon;
+		ItemCategory category = ItemRegistry.Get(item).Category;
+		return category == ItemCategory.Weapon || category == ItemCategory.Gun;
 	}
 
-	private float GetHeldWeaponAttackSpeed()
-	{
-		if (_inventory == null || !_inventory.IsItem(_selectedSlot))
-		{
-			return 4f;
-		}
-		return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).AttackSpeed;
-	}
+    private float GetHeldWeaponAttackSpeed()
+    {
+        if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+        {
+            return 4f;
+        }
+        return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).AttackSpeed;
+    }
+
+    private float GetHeldWeaponDamage()
+    {
+        if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+        {
+            return 10f;
+        }
+        return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).Damage;
+    }
 
 	private void HandleWeaponActions(float deltaTime, bool leftDown, bool leftClicked, bool rightDown, bool rightClicked)
 	{
@@ -1525,7 +1956,7 @@ public class Game : IDisposable
 			_isReloading = false;
 		}
 		ItemId heldWeaponId = GetHeldWeaponId();
-		int num = ((heldWeaponId != ItemId.None) ? ItemRegistry.Get(heldWeaponId).MagazineSize : 0);
+		int num = ((heldWeaponId != ItemId.None) ? ItemRegistry.GetMagazineSize(heldWeaponId) : 0);
 		int num2 = ((heldWeaponId != ItemId.None) ? GetAmmo(heldWeaponId) : 0);
 		_fireCooldown -= deltaTime;
 		if (leftDown && !_isReloading)
@@ -1549,6 +1980,8 @@ public class Game : IDisposable
 
 	private void FireWeapon(ItemId weaponId)
 	{
+		if (_isMultiplayer && _multiplayer != null && _ecs.IsPlayerDead())
+			return;
 		WeaponRenderer weaponRenderer = _weaponRenderer;
 		weaponRenderer.TriggerShoot();
 		SetAmmo(weaponId, GetAmmo(weaponId) - 1);
@@ -1562,35 +1995,46 @@ public class Game : IDisposable
 		}
 	}
 
-	private void SpawnShotTracer()
-	{
-		if (_ecs == null || _world == null || _tracerRenderer == null)
-		{
-			return;
-		}
-		CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
-		(Vector3 Forward, Vector3 Right, Vector3 Up) effectiveOrientation = GetEffectiveOrientation();
-		Vector3 item = effectiveOrientation.Forward;
-		Vector3 item2 = effectiveOrientation.Right;
-		Vector3 item3 = effectiveOrientation.Up;
-		Vector3 start = playerEyePosition.Value + item * 0.6f + item2 * 0.22f - item3 * 0.18f;
-		Ray ray = new Ray(playerEyePosition.Value, item, 1000f);
-		Vector3 end;
-		if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal, out var hitPoint))
-		{
-			end = hitPoint;
-			BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-			if (block != BlockId.Air && block != BlockId.Water && block != BlockId.Glass)
+    private void SpawnShotTracer()
+    {
+        if (_ecs == null || _world == null || _tracerRenderer == null)
+        {
+            return;
+        }
+        CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
+        (Vector3 Forward, Vector3 Right, Vector3 Up) effectiveOrientation = GetEffectiveOrientation();
+        Vector3 item = effectiveOrientation.Forward;
+        Vector3 item2 = effectiveOrientation.Right;
+        Vector3 item3 = effectiveOrientation.Up;
+        Vector3 start = playerEyePosition.Value + item * 0.6f + item2 * 0.22f - item3 * 0.18f;
+        Ray ray = new Ray(playerEyePosition.Value, item, 1000f);
+        Vector3 end;
+
+        // Client-side block raycast is only used for the local visual tracer and
+        // bullet holes. Player hit detection is done authoritatively on the host.
+        if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal, out var hitPoint))
+        {
+            end = hitPoint;
+            BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+            if (block != BlockId.Air && block != BlockId.Water && block != BlockId.Glass)
+            {
+                BulletHoles.Add(normal: new Vector3(hitNormal.X, hitNormal.Y, hitNormal.Z), position: hitPoint);
+            }
+        }
+        else
+        {
+            end = playerEyePosition.Value + item * 1000f;
+        }
+
+        _tracerRenderer.Spawn(start, end, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
+
+        // Send the shot to the server so it can resolve player hits authoritatively.
+			if (_isMultiplayer && _multiplayer != null)
 			{
-				BulletHoles.Add(normal: new Vector3(hitNormal.X, hitNormal.Y, hitNormal.Z), position: hitPoint);
+				int shooterId = _multiplayer.LocalPlayerId;
+				_multiplayer.SendShot(new ShotPacket(shooterId, ray.Origin, ray.Direction, GetHeldWeaponId()));
 			}
-		}
-		else
-		{
-			end = playerEyePosition.Value + item * 1000f;
-		}
-		_tracerRenderer.Spawn(start, end, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
-	}
+    }
 
 	private void StartReload()
 	{
@@ -1601,7 +2045,7 @@ public class Game : IDisposable
 		ItemId heldWeaponId = GetHeldWeaponId();
 		if (heldWeaponId != ItemId.None)
 		{
-			int magazineSize = ItemRegistry.Get(heldWeaponId).MagazineSize;
+			int magazineSize = ItemRegistry.GetMagazineSize(heldWeaponId);
 			if (magazineSize > 0 && GetAmmo(heldWeaponId) < magazineSize)
 			{
 				_isReloading = true;
@@ -1624,7 +2068,7 @@ public class Game : IDisposable
 				_isReloading = false;
 				if (_reloadWeaponId != ItemId.None)
 				{
-					int magazineSize = ItemRegistry.Get(_reloadWeaponId).MagazineSize;
+					int magazineSize = ItemRegistry.GetMagazineSize(_reloadWeaponId);
 					if (magazineSize > 0)
 					{
 						SetAmmo(_reloadWeaponId, magazineSize);
@@ -1668,21 +2112,13 @@ public class Game : IDisposable
 
 		SprayPattern sprayPattern = GetSprayPattern(GetHeldWeaponId());
 		int recoilShots = _recoilShots;
-		float num = (CameraSyncSystem.AimActive ? (RecoilAimKick / RecoilKick) : 1f) * sprayFactor;
+		float num = (CameraSyncSystem.AimActive ? (RecoilAimKick / RecoilKick) : 1f) * sprayFactor * sprayPattern.RecoilScale;
 		Vector2 vector = sprayPattern.GetShotOffset(recoilShots, _sprayRng);
-		_recoilPitch = MathF.Max(-MaxRecoilPitch, MathF.Min(MaxRecoilPitch, vector.Y * num));
+		_recoilPitch = vector.Y * num;
 		_recoilYaw = vector.X * num;
 		_recoilShots++;
 		_recoilHold = RecoilHoldTime;
 		_timeSinceLastShot = 0f;
-		if (_recoilPitch > MaxRecoilPitch)
-		{
-			_recoilPitch = MaxRecoilPitch;
-		}
-		else if (_recoilPitch < -MaxRecoilPitch)
-		{
-			_recoilPitch = -MaxRecoilPitch;
-		}
 	}
 
 	private SprayPattern GetSprayPattern(ItemId id)
@@ -1698,7 +2134,7 @@ public class Game : IDisposable
 	{
 		if (!_magAmmo.TryGetValue(id, out var value))
 		{
-			value = ItemRegistry.Get(id).MagazineSize;
+			value = ItemRegistry.GetMagazineSize(id);
 			_magAmmo[id] = value;
 		}
 		return value;
@@ -1716,7 +2152,8 @@ public class Game : IDisposable
 			return ItemId.None;
 		}
 		ItemId item = _inventory.GetItem(_selectedSlot);
-		return (ItemRegistry.Get(item).Category == ItemCategory.Weapon) ? item : ItemId.None;
+		ItemCategory category = ItemRegistry.Get(item).Category;
+		return (category == ItemCategory.Weapon || category == ItemCategory.Gun) ? item : ItemId.None;
 	}
 
 	private (Vector3 Forward, Vector3 Right, Vector3 Up) GetEffectiveOrientation()
@@ -2441,6 +2878,8 @@ public class Game : IDisposable
 		if (!text.StartsWith('/'))
 		{
 			_chat.AddMessage(text, color2, totalTime);
+			if (_isMultiplayer && _multiplayer != null)
+				_multiplayer.SendChat(text, _multiplayer.LocalPlayerId);
 			return;
 		}
 		_chat.AddMessage(text, color, totalTime);
@@ -2758,7 +3197,29 @@ public class Game : IDisposable
 				{
 					_renderer.RenderBlockHighlight(playerMatrices.View, playerMatrices.Projection, new Vector3(_targetedBlock.Value.X, _targetedBlock.Value.Y, _targetedBlock.Value.Z), _targetedWireframe);
 				}
+				if (_isMultiplayer && _ecs != null)
+				{
+					int localId = _multiplayer?.LocalPlayerId ?? 0;
+					foreach (var kv in _ecs.Players)
+					{
+						if (kv.Key == localId) continue;
+						if (_ecs.IsPlayerDead(kv.Key)) continue;
+						float height = kv.Value.Get<CMoveInput>().CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight;
+						float width = CollisionSystem.DefaultWidth;
+						Vector3 pos = kv.Value.Get<CPosition>().Value;
+						float healthFrac = MathHelper.Clamp(_ecs.GetPlayerHealth(kv.Key) / 100f, 0f, 1f);
+						Vector3 color = PlayerColor(kv.Key);
+						color = new Vector3(color.X * (0.4f + 0.6f * healthFrac), color.Y * (0.4f + 0.6f * healthFrac), color.Z * (0.4f + 0.6f * healthFrac));
+						_renderer.RenderPlayer(playerMatrices.View, playerMatrices.Projection,
+							new Vector3(pos.X, pos.Y + height * 0.5f, pos.Z),
+							new Vector3(width, height, width), color);
+					}
+				}
 				_renderer.RenderCrosshair();
+				if (_isMultiplayer && _ecs != null && _ecs.IsPlayerDead())
+				{
+					_renderer.RenderDeathVignette(0.55f);
+				}
 				_tracerRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
 				_weaponRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
 				float miningTime = 0f;

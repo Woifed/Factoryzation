@@ -5,5 +5,6 @@ public enum GameState
     MainMenu,
     WorldSelect,
     CreateWorld,
+    MultiplayerConnect,
     Playing
 }
