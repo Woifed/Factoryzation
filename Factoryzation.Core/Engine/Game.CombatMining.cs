@@ -1,0 +1,446 @@
+using System.Numerics;
+using Factoryzation.Core.Ecs;
+using Factoryzation.Core.Items;
+using Factoryzation.Core.Math;
+using Factoryzation.Core.Models;
+using Factoryzation.Core.Networking;
+using Factoryzation.Core.World;
+using Silk.NET.Input;
+using Silk.NET.Maths;
+
+namespace Factoryzation.Core.Engine;
+
+public partial class Game
+{
+
+	private bool IsHoldingWeapon()
+	{
+		if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+		{
+			return false;
+		}
+		ItemId item = _inventory.GetItem(_selectedSlot);
+		ItemCategory category = ItemRegistry.Get(item).Category;
+		return category == ItemCategory.Weapon || category == ItemCategory.Gun;
+	}
+
+    private float GetHeldWeaponAttackSpeed()
+    {
+        if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+        {
+            return 4f;
+        }
+        return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).AttackSpeed;
+    }
+
+    private float GetHeldWeaponDamage()
+    {
+        if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+        {
+            return 10f;
+        }
+        return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).Damage;
+    }
+
+	private void HandleWeaponActions(float deltaTime, bool leftDown, bool leftClicked, bool rightDown, bool rightClicked)
+	{
+		WeaponRenderer weaponRenderer = _weaponRenderer;
+		weaponRenderer.TriggerAim(rightDown);
+		if (_isReloading && GetHeldWeaponId() != _reloadWeaponId)
+		{
+			_isReloading = false;
+		}
+		ItemId heldWeaponId = GetHeldWeaponId();
+		int num = ((heldWeaponId != ItemId.None) ? ItemRegistry.GetMagazineSize(heldWeaponId) : 0);
+		int num2 = ((heldWeaponId != ItemId.None) ? GetAmmo(heldWeaponId) : 0);
+		_fireCooldown -= deltaTime;
+		if (leftDown && !_isReloading)
+		{
+			if (num > 0 && num2 <= 0)
+			{
+				StartReload();
+			}
+			else if (num > 0 && _fireCooldown <= 0f && num2 > 0)
+			{
+				FireWeapon(heldWeaponId);
+			}
+			else if (num == 0 && _fireCooldown <= 0f)
+			{
+				weaponRenderer.TriggerShoot();
+				float heldWeaponAttackSpeed = GetHeldWeaponAttackSpeed();
+				_fireCooldown = ((heldWeaponAttackSpeed > 0f) ? (1f / heldWeaponAttackSpeed) : 0.25f);
+			}
+		}
+	}
+
+	private void FireWeapon(ItemId weaponId)
+	{
+		if (_isMultiplayer && _multiplayer != null && _ecs.IsPlayerDead())
+			return;
+		WeaponRenderer weaponRenderer = _weaponRenderer;
+		weaponRenderer.TriggerShoot();
+		SetAmmo(weaponId, GetAmmo(weaponId) - 1);
+		ApplyRecoil();
+		SpawnShotTracer();
+		float heldWeaponAttackSpeed = GetHeldWeaponAttackSpeed();
+		_fireCooldown = ((heldWeaponAttackSpeed > 0f) ? (1f / heldWeaponAttackSpeed) : 0.25f);
+		if (GetAmmo(weaponId) <= 0)
+		{
+			StartReload();
+		}
+	}
+
+    private void SpawnShotTracer()
+    {
+        if (_ecs == null || _world == null || _tracerRenderer == null)
+        {
+            return;
+        }
+        CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
+        (Vector3 Forward, Vector3 Right, Vector3 Up) effectiveOrientation = GetEffectiveOrientation();
+        Vector3 item = effectiveOrientation.Forward;
+        Vector3 item2 = effectiveOrientation.Right;
+        Vector3 item3 = effectiveOrientation.Up;
+        Vector3 start = playerEyePosition.Value + item * 0.6f + item2 * 0.22f - item3 * 0.18f;
+        Ray ray = new Ray(playerEyePosition.Value, item, 1000f);
+        Vector3 end;
+
+        // Client-side block raycast is only used for the local visual tracer and
+        // bullet holes. Player hit detection is done authoritatively on the host.
+        if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var hitNormal, out var hitPoint))
+        {
+            end = hitPoint;
+            BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+            if (block != BlockId.Air && block != BlockId.Water && block != BlockId.Glass)
+            {
+                BulletHoles.Add(normal: new Vector3(hitNormal.X, hitNormal.Y, hitNormal.Z), position: hitPoint);
+            }
+        }
+        else
+        {
+            end = playerEyePosition.Value + item * 1000f;
+        }
+
+        _tracerRenderer.Spawn(start, end, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
+
+        // Send the shot to the server so it can resolve player hits authoritatively.
+			if (_isMultiplayer && _multiplayer != null)
+			{
+				int shooterId = _multiplayer.LocalPlayerId;
+				_multiplayer.SendShot(new ShotPacket(shooterId, ray.Origin, ray.Direction, GetHeldWeaponId()));
+			}
+    }
+
+	private void StartReload()
+	{
+		if (_isReloading)
+		{
+			return;
+		}
+		ItemId heldWeaponId = GetHeldWeaponId();
+		if (heldWeaponId != ItemId.None)
+		{
+			int magazineSize = ItemRegistry.GetMagazineSize(heldWeaponId);
+			if (magazineSize > 0 && GetAmmo(heldWeaponId) < magazineSize)
+			{
+				_isReloading = true;
+				_reloadTimer = 2.5f;
+				_reloadWeaponId = heldWeaponId;
+				_recoilShots = 0;
+				_weaponRenderer?.TriggerReload();
+			}
+		}
+	}
+
+	private void UpdateCombatState(float deltaTime)
+	{
+		_timeSinceLastShot += deltaTime;
+		if (_isReloading)
+		{
+			_reloadTimer -= deltaTime;
+			if (_reloadTimer <= 0f)
+			{
+				_isReloading = false;
+				if (_reloadWeaponId != ItemId.None)
+				{
+					int magazineSize = ItemRegistry.GetMagazineSize(_reloadWeaponId);
+					if (magazineSize > 0)
+					{
+						SetAmmo(_reloadWeaponId, magazineSize);
+					}
+				}
+			}
+		}
+		if (_recoilHold > 0f)
+		{
+			_recoilHold -= deltaTime;
+		}
+		else if (_recoilPitch != 0f || _recoilYaw != 0f)
+		{
+			float t = 1f - MathF.Exp(-9f * deltaTime);
+			_recoilPitch = MathHelper.Lerp(_recoilPitch, 0f, t);
+			_recoilYaw = MathHelper.Lerp(_recoilYaw, 0f, t);
+			if (MathF.Abs(_recoilPitch) < 0.01f && MathF.Abs(_recoilYaw) < 0.01f)
+			{
+				_recoilPitch = 0f;
+				_recoilYaw = 0f;
+				_recoilShots = 0;
+			}
+		}
+		_tracerRenderer?.Update(deltaTime);
+	}
+
+	private void ApplyRecoil()
+	{
+		float attackSpeed = GetHeldWeaponAttackSpeed();
+		float autoInterval = (attackSpeed > 0f) ? (1f / attackSpeed) : 0.25f;
+		// The longer the pause since the previous shot, the less the spray pattern
+		// applies. Continuous (full-auto) fire stays at full strength; slow
+		// (semi-auto) clicks are scaled down but still kick. Only a very long
+		// pause fully recovers the muzzle and restarts the pattern from the top.
+		if (_timeSinceLastShot > autoInterval * RecoilBurstReset)
+		{
+			_recoilShots = 0;
+		}
+		float over = MathF.Max(0f, _timeSinceLastShot - autoInterval);
+		float sprayFactor = RecoilSprayFloor + (1f - RecoilSprayFloor) * MathF.Exp(-over / (autoInterval * 1.5f));
+
+		SprayPattern sprayPattern = GetSprayPattern(GetHeldWeaponId());
+		int recoilShots = _recoilShots;
+		float num = (CameraSyncSystem.AimActive ? (RecoilAimKick / RecoilKick) : 1f) * sprayFactor * sprayPattern.RecoilScale;
+		Vector2 vector = sprayPattern.GetShotOffset(recoilShots, _sprayRng);
+		_recoilPitch = vector.Y * num;
+		_recoilYaw = vector.X * num;
+		_recoilShots++;
+		_recoilHold = RecoilHoldTime;
+		_timeSinceLastShot = 0f;
+	}
+
+	private SprayPattern GetSprayPattern(ItemId id)
+	{
+		if (_sprayPatterns != null && _sprayPatterns.Weapons.TryGetValue(id.ToString(), out var value))
+		{
+			return value;
+		}
+		return SprayPattern.Default;
+	}
+
+	private int GetAmmo(ItemId id)
+	{
+		if (!_magAmmo.TryGetValue(id, out var value))
+		{
+			value = ItemRegistry.GetMagazineSize(id);
+			_magAmmo[id] = value;
+		}
+		return value;
+	}
+
+	private void SetAmmo(ItemId id, int value)
+	{
+		_magAmmo[id] = value;
+	}
+
+	private ItemId GetHeldWeaponId()
+	{
+		if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+		{
+			return ItemId.None;
+		}
+		ItemId item = _inventory.GetItem(_selectedSlot);
+		ItemCategory category = ItemRegistry.Get(item).Category;
+		return (category == ItemCategory.Weapon || category == ItemCategory.Gun) ? item : ItemId.None;
+	}
+
+	private (Vector3 Forward, Vector3 Right, Vector3 Up) GetEffectiveOrientation()
+	{
+		float yaw = _yaw + _recoilYaw;
+		float pitch = _pitch + _recoilPitch;
+		return CameraSyncSystem.GetOrientation(new CMoveInput
+		{
+			Yaw = yaw,
+			Pitch = pitch
+		});
+	}
+
+	private void BreakBlockWithTreeFall(int x, int y, int z)
+	{
+		BlockId block = _world.GetBlock(x, y, z);
+		if (BlockClassifier.IsDoor(block))
+		{
+			_world.SetBlock(x, y, z, BlockId.Air);
+			BlockId blockId = ((block == BlockId.DoorDown) ? BlockId.DoorUp : BlockId.DoorDown);
+			int wy = ((block == BlockId.DoorDown) ? (y + 1) : (y - 1));
+			if (_world.GetBlock(x, wy, z) == blockId)
+			{
+				_world.SetBlock(x, wy, z, BlockId.Air);
+			}
+		}
+		else if (BlockClassifier.IsRoot(block))
+		{
+			_world.SetBlock(x, y, z, BlockId.Air);
+		}
+		else if (!BlockClassifier.IsTreeWood(block) || !HasAdjacentRoots(x, y, z))
+		{
+			if (BlockClassifier.IsTreeWood(block))
+			{
+				_fallingTree.TriggerTreeFall(x, y, z, _world);
+			}
+			else
+			{
+				_world.SetBlock(x, y, z, BlockId.Air);
+			}
+		}
+	}
+
+	private void SpawnItemDrop(BlockId block, Vector3 center, int count)
+	{
+		if (block != BlockId.Air && _ecs != null)
+		{
+			float x = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
+			float z = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
+			float y = 3f + (float)Random.Shared.NextDouble() * 1.5f;
+			SpawnDroppedItem(center, block, ItemId.None, count, new Vector3(x, y, z));
+		}
+	}
+
+	private void SpawnDroppedItem(Vector3 position, BlockId block, ItemId item, int count, Vector3 velocity)
+	{
+		if (_ecs != null && count > 0)
+		{
+			if (block != BlockId.Air)
+			{
+				_ecs.CreateItem(position, block, count, velocity);
+			}
+			else if (item != ItemId.None)
+			{
+				_ecs.CreateItem(position, item, count, velocity);
+			}
+		}
+	}
+
+	private void HandleDropKey()
+	{
+		if (_inventory == null || _ecs == null)
+		{
+			return;
+		}
+		bool flag = _keyboard != null && (_keyboard.IsKeyPressed(Key.ControlLeft) || _keyboard.IsKeyPressed(Key.ControlRight));
+		if (_inventoryOpen)
+		{
+			if (TryGetInventorySlotAt(_lastMousePos.X, _lastMousePos.Y, _window.Size.X, _window.Size.Y, out Storage storage, out int slot) && storage != null && storage.HasContent(slot))
+			{
+				int count = storage.GetCount(slot);
+				int count2 = ((!flag) ? 1 : count);
+				(BlockId, ItemId, int) tuple = storage.RemoveFromSlot(slot, count2);
+				DropToWorld(tuple.Item1, tuple.Item2, tuple.Item3);
+			}
+			else
+			{
+				int count3 = ((!flag) ? 1 : _inventory.HeldCount);
+				var (block, item, count4) = _inventory.TakeFromHeld(count3);
+				DropToWorld(block, item, count4);
+			}
+		}
+		else
+		{
+			int selectedSlot = _selectedSlot;
+			if (_inventory.HasContent(selectedSlot))
+			{
+				int count5 = _inventory.GetCount(selectedSlot);
+				int count6 = ((!flag) ? 1 : count5);
+				(BlockId, ItemId, int) tuple3 = _inventory.Grid.RemoveFromSlot(selectedSlot, count6);
+				DropToWorld(tuple3.Item1, tuple3.Item2, tuple3.Item3);
+			}
+		}
+	}
+
+	private void DropToWorld(BlockId block, ItemId item, int count)
+	{
+		if (count > 0 && _ecs != null && (block != BlockId.Air || item != ItemId.None))
+		{
+			Vector3 value = _ecs.GetPlayerEyePosition().Value;
+			Vector3 playerForward = GetPlayerForward();
+			Vector3 position = value + playerForward * 0.8f;
+			float x = playerForward.X * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
+			float z = playerForward.Z * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
+			float y = 3.5f;
+			Vector3 velocity = new Vector3(x, y, z);
+			SpawnDroppedItem(position, block, item, count, velocity);
+		}
+	}
+
+	private Vector3 GetPlayerForward()
+	{
+		if (_ecs == null)
+		{
+			return new Vector3(0f, 0f, -1f);
+		}
+		CMoveInput playerInput = _ecs.GetPlayerInput();
+		Vector3 item = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		return Vector3.Normalize(item);
+	}
+
+	private bool HasAdjacentRoots(int x, int y, int z)
+	{
+		for (int i = -1; i <= 1; i++)
+		{
+			for (int j = -1; j <= 1; j++)
+			{
+				if (i != 0 || j != 0)
+				{
+					BlockId block = _world.GetBlock(x + i, y, z + j);
+					if (BlockClassifier.IsRoot(block))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private void UpdateTargetedBlock()
+	{
+		if (_ecs == null || _world == null)
+		{
+			_targetedBlock = null;
+			return;
+		}
+		CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
+		CMoveInput playerInput = _ecs.GetPlayerInput();
+		Vector3 item = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		Ray ray = new Ray(playerEyePosition.Value, item, 6f);
+		if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var _, out var _))
+		{
+			_targetedBlock = hitBlock;
+			_targetedBlockId = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+			_targetedBlockVariant = _world.GetVariant(hitBlock.X, hitBlock.Y, hitBlock.Z);
+			BlockHitbox hitbox = BlockRegistry.GetHitbox(_targetedBlockId);
+			Vector3[] wireframeVertices = hitbox.GetWireframeVertices(_world.GetBlock, hitBlock.X, hitBlock.Y, hitBlock.Z, _targetedBlockVariant);
+			_targetedWireframe = wireframeVertices.ToArray();
+		}
+		else
+		{
+			_targetedBlock = null;
+			_targetedWireframe = Array.Empty<Vector3>();
+		}
+	}
+
+	private void UpdateWeapon(float deltaTime)
+	{
+		if (_inventory != null && _weaponRenderer != null)
+		{
+			if (_inventory.IsItem(_selectedSlot))
+			{
+				ItemId item = _inventory.GetItem(_selectedSlot);
+				_weaponRenderer.SetCurrentWeapon(item);
+			}
+			else
+			{
+				_weaponRenderer.SetCurrentWeapon(ItemId.None);
+			}
+			_weaponRenderer.SetCameraRotation(_yaw + _recoilYaw, _pitch + _recoilPitch);
+			_weaponRenderer.Update(deltaTime);
+		}
+	}
+}

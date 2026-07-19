@@ -1,0 +1,515 @@
+using System.Numerics;
+using Factoryzation.Core.Ecs;
+using Factoryzation.Core.Items;
+using Factoryzation.Core.Math;
+using Factoryzation.Core.Models;
+using Factoryzation.Core.World;
+using Silk.NET.Input;
+using Silk.NET.Maths;
+using Silk.NET.Windowing;
+
+namespace Factoryzation.Core.Engine;
+
+public partial class Game
+{
+
+	private void OnKeyDown(IKeyboard keyboard, Key key, int code)
+	{
+		if (_menu != null)
+		{
+			_gameState = _menu.State;
+		}
+		if (key == Key.F9)
+		{
+			if (_profiler.Enabled)
+			{
+				_profiler.Disable();
+				Console.WriteLine("[Profiler] disabled.");
+			}
+			else
+			{
+				_profiler.Enable();
+				Console.WriteLine("[Profiler] enabled.");
+			}
+		}
+		if (_gameState != GameState.Playing)
+		{
+			if (key == Key.Escape && (_gameState == GameState.CreateWorld || _gameState == GameState.WorldSelect || _gameState == GameState.MultiplayerConnect))
+			{
+				_gameState = GameState.MainMenu;
+				_menu.State = GameState.MainMenu;
+			}
+			if (_gameState == GameState.MultiplayerConnect && _menu != null && key == Key.Backspace)
+			{
+				if (_menu.ConnectIpFocused && _menu.ConnectIp.Length > 0)
+					_menu.ConnectIp = _menu.ConnectIp.Substring(0, _menu.ConnectIp.Length - 1);
+				else if (_menu.ConnectPortFocused && _menu.ConnectPort.Length > 0)
+					_menu.ConnectPort = _menu.ConnectPort.Substring(0, _menu.ConnectPort.Length - 1);
+			}
+			return;
+		}
+		if (_chat != null && _chat.IsOpen)
+		{
+			switch (key)
+			{
+			case Key.Escape:
+				_chat.Close();
+				_mouseCaptured = true;
+				if (_mouse != null)
+				{
+					_lastMousePos = _mouse.Position;
+					_mouse.Cursor.CursorMode = CursorMode.Disabled;
+				}
+				break;
+			default:
+				if (key != Key.KeypadEnter)
+				{
+					switch (key)
+					{
+					case Key.Backspace:
+						_chat.Backspace();
+						_chatSuggestionIndex = 0;
+						break;
+					case Key.Tab:
+						InsertSelectedSuggestion();
+						break;
+					case Key.Up:
+					{
+						if (!_chatPlayerTyping)
+						{
+							if (_chatHistory.Count > 0)
+							{
+								if (_chatHistoryIndex == -1)
+								{
+									_chatHistoryDraft = _chat.Input;
+									_chatHistoryIndex = _chatHistory.Count - 1;
+								}
+								else if (_chatHistoryIndex > 0)
+								{
+									_chatHistoryIndex--;
+								}
+								_chat.SetInput(_chatHistory[_chatHistoryIndex]);
+								_chatPlayerTyping = false;
+							}
+							break;
+						}
+						string[] suggestions2 = ChatCommands.GetSuggestions(_chat.Input);
+						if (suggestions2.Length != 0)
+						{
+							_chatSuggestionIndex--;
+							if (_chatSuggestionIndex < 0)
+							{
+								_chatSuggestionIndex = suggestions2.Length - 1;
+							}
+						}
+						break;
+					}
+					case Key.Down:
+					{
+						if (!_chatPlayerTyping)
+						{
+							if (_chatHistoryIndex != -1)
+							{
+								if (_chatHistoryIndex < _chatHistory.Count - 1)
+								{
+									_chatHistoryIndex++;
+									_chat.SetInput(_chatHistory[_chatHistoryIndex]);
+								}
+								else
+								{
+									_chatHistoryIndex = -1;
+									_chat.SetInput(_chatHistoryDraft);
+								}
+								_chatPlayerTyping = false;
+							}
+							break;
+						}
+						string[] suggestions = ChatCommands.GetSuggestions(_chat.Input);
+						if (suggestions.Length != 0)
+						{
+							_chatSuggestionIndex++;
+							if (_chatSuggestionIndex >= suggestions.Length)
+							{
+								_chatSuggestionIndex = 0;
+							}
+						}
+						break;
+					}
+					}
+					break;
+				}
+				goto case Key.Enter;
+			case Key.Enter:
+			{
+				string text = _chat.Submit();
+				_mouseCaptured = true;
+				if (_mouse != null)
+				{
+					_lastMousePos = _mouse.Position;
+					_mouse.Cursor.CursorMode = CursorMode.Disabled;
+				}
+				if (!string.IsNullOrWhiteSpace(text))
+				{
+					AddChatHistory(text);
+					ExecuteChatCommand(text);
+				}
+				_chatHistoryIndex = -1;
+				break;
+			}
+			}
+			return;
+		}
+		switch (key)
+		{
+		case Key.Escape:
+			if (_inventoryOpen)
+			{
+				CancelDrag();
+				_inventory?.DropHeld();
+				_inventoryOpen = false;
+				_mouseCaptured = true;
+				if (_mouse != null)
+				{
+					_lastMousePos = _mouse.Position;
+					_mouse.Cursor.CursorMode = CursorMode.Disabled;
+				}
+			}
+			else
+			{
+				_gameState = GameState.MainMenu;
+				_menu.State = GameState.MainMenu;
+				_mouseCaptured = false;
+				if (_mouse != null)
+				{
+					_mouse.Cursor.CursorMode = CursorMode.Normal;
+				}
+			}
+			return;
+		case Key.E:
+			_inventoryOpen = !_inventoryOpen;
+			if (_inventoryOpen)
+			{
+				_mouseCaptured = false;
+				if (_mouse != null)
+				{
+					_mouse.Cursor.CursorMode = CursorMode.Normal;
+				}
+				return;
+			}
+			CancelDrag();
+			_inventory?.DropHeld();
+			_mouseCaptured = true;
+			if (_mouse != null)
+			{
+				_lastMousePos = _mouse.Position;
+				_mouse.Cursor.CursorMode = CursorMode.Disabled;
+			}
+			return;
+		case Key.Q:
+			HandleDropKey();
+			return;
+		}
+		if (_inventoryOpen)
+		{
+			return;
+		}
+		if (key == Key.F1)
+		{
+			_mouseCaptured = !_mouseCaptured;
+			if (_mouse != null)
+			{
+				if (_mouseCaptured)
+				{
+					_lastMousePos = _mouse.Position;
+				}
+				_mouse.Cursor.CursorMode = (_mouseCaptured ? CursorMode.Disabled : CursorMode.Normal);
+			}
+		}
+		if (key == Key.F11)
+		{
+			ToggleFullscreen();
+		}
+		switch (key)
+		{
+		case Key.F3:
+			if (_keyboard.IsKeyPressed(Key.V))
+			{
+				_wireframeMode = !_wireframeMode;
+				_renderer?.SetWireframeMode(_wireframeMode);
+				WeaponRenderer? weaponRenderer2 = _weaponRenderer;
+				if (weaponRenderer2 != null)
+				{
+					weaponRenderer2.WireframeMode = _wireframeMode;
+				}
+			}
+			else
+			{
+				_showFps = !_showFps;
+			}
+			break;
+		case Key.V:
+			if (_keyboard.IsKeyPressed(Key.F3))
+			{
+				_wireframeMode = !_wireframeMode;
+				_renderer?.SetWireframeMode(_wireframeMode);
+				WeaponRenderer? weaponRenderer = _weaponRenderer;
+				if (weaponRenderer != null)
+				{
+					weaponRenderer.WireframeMode = _wireframeMode;
+				}
+			}
+			break;
+		}
+		if (1 == 0)
+		{
+		}
+		int num = key switch
+		{
+			Key.Number1 => 0, 
+			Key.Number2 => 1, 
+			Key.Number3 => 2, 
+			Key.Number4 => 3, 
+			Key.Number5 => 4, 
+			Key.Number6 => 5, 
+			Key.Number7 => 6, 
+			Key.Number8 => 7, 
+			Key.Number9 => 8, 
+			_ => -1, 
+		};
+		if (1 == 0)
+		{
+		}
+		int num2 = num;
+		if (num2 >= 0)
+		{
+			_selectedSlot = num2;
+		}
+		if (key == Key.R && IsHoldingWeapon())
+		{
+			StartReload();
+		}
+		if (key == Key.F && IsHoldingWeapon())
+		{
+			_weaponRenderer?.TriggerInspect();
+		}
+		if (key == Key.T)
+		{
+			_chat.Open();
+			_chatSuggestionIndex = 0;
+			_chatHistoryIndex = -1;
+			_chatPlayerTyping = false;
+			_chatSuppressNextChar = true;
+			_mouseCaptured = false;
+			if (_mouse != null)
+			{
+				_mouse.Cursor.CursorMode = CursorMode.Normal;
+			}
+		}
+	}
+
+	private void OnKeyChar(IKeyboard keyboard, char c)
+	{
+		if (_gameState == GameState.Playing && _chat != null && _chat.IsOpen)
+		{
+			if (_chatSuppressNextChar)
+			{
+				_chatSuppressNextChar = false;
+			}
+			else if (c >= ' ' && c != '\uffff')
+			{
+				_chat.AppendChar(c);
+				_chatSuggestionIndex = 0;
+				_chatHistoryIndex = -1;
+				_chatPlayerTyping = true;
+			}
+		}
+		else if (_gameState == GameState.MultiplayerConnect && _menu != null)
+		{
+			if (c >= ' ' && c != '\uffff')
+			{
+				if (_menu.ConnectIpFocused)
+					_menu.ConnectIp += c;
+				else if (_menu.ConnectPortFocused)
+					_menu.ConnectPort += c;
+			}
+		}
+	}
+
+	private void OnMouseDown(IMouse mouse, MouseButton button)
+	{
+		if (_menu != null)
+		{
+			_gameState = _menu.State;
+		}
+		if (_gameState != GameState.Playing)
+		{
+			if (button != MouseButton.Left)
+			{
+				return;
+			}
+			Vector2 position = mouse.Position;
+			_menu?.HandleMouseDown(position.X, position.Y, _window.Size.X, _window.Size.Y);
+			MenuUI? menu = _menu;
+			if (menu != null && menu.QuitRequested)
+			{
+				_window.Close();
+				return;
+			}
+		MenuUI? menu2 = _menu;
+		if (menu2 != null && menu2.StartGameRequested)
+		{
+			_menu.StartGameRequested = false;
+			StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
+		}
+		MenuUI? menu3 = _menu;
+		if (menu3 != null && menu3.MultiplayerRequested)
+		{
+			_menu.MultiplayerRequested = false;
+			StartMultiplayer(false, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+		}
+		if (menu3 != null && menu3.HostGameRequested)
+		{
+			_menu.HostGameRequested = false;
+			StartMultiplayer(true, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+		}
+	}
+		else if (_inventoryOpen && button == MouseButton.Left)
+		{
+			Vector2 position2 = mouse.Position;
+			bool lastClickStartedEmptyHanded = _inventory != null && !_inventory.HasHeldItem;
+			bool flag = _lastInventoryClickTime >= 0f && _totalTime - _lastInventoryClickTime <= 0.25f && _lastClickStartedEmptyHanded;
+			_lastInventoryClickTime = _totalTime;
+			_lastClickStartedEmptyHanded = lastClickStartedEmptyHanded;
+			Storage storage;
+			int slot;
+			if (flag && _inventory.HasHeldItem)
+			{
+				_inventory.GatherHeld();
+				if (_openStorage != null)
+				{
+					_inventory.GatherFromOther(_openStorage);
+				}
+			}
+			else if (_inventory != null && _inventory.HasHeldItem && TryGetInventorySlotAt(position2.X, position2.Y, _window.Size.X, _window.Size.Y, out storage, out slot) && storage != null && storage.CanAccept(slot, _inventory.HeldBlock, _inventory.HeldItem))
+			{
+				_isDragging = true;
+				_dragStorage = storage;
+				_dragSlots.Clear();
+				_dragSlots.Add(slot);
+			}
+			else
+			{
+				HandleInventoryClick(position2.X, position2.Y, _window.Size.X, _window.Size.Y, rightClick: false, flag);
+			}
+		}
+		else if (_inventoryOpen && button == MouseButton.Right)
+		{
+			Vector2 position3 = mouse.Position;
+			HandleInventoryClick(position3.X, position3.Y, _window.Size.X, _window.Size.Y, rightClick: true);
+		}
+	}
+
+	private void OnMouseUp(IMouse mouse, MouseButton button)
+	{
+		if (_menu != null)
+		{
+			_gameState = _menu.State;
+		}
+		if (_gameState != GameState.Playing)
+		{
+			_menu?.HandleMouseUp();
+		}
+		else if (_isDragging && button == MouseButton.Left && _inventory != null && _dragStorage != null)
+		{
+			FinalizeDrag();
+		}
+	}
+
+	private void OnMouseMove(IMouse mouse, Vector2 position)
+	{
+		if (_menu != null)
+		{
+			_gameState = _menu.State;
+		}
+		if (_gameState != GameState.Playing)
+		{
+			_menu?.HandleMouseMove(position.X, position.Y, _window.Size.X, _window.Size.Y);
+			return;
+		}
+		if (_mouseCaptured)
+		{
+			float num = position.X - _lastMousePos.X;
+			float num2 = position.Y - _lastMousePos.Y;
+			_yaw += num * 0.2f;
+			_pitch -= num2 * 0.2f;
+			_pitch = MathHelper.Clamp(_pitch, -89f, 89f);
+		}
+		_lastMousePos = position;
+		if (_isDragging && _inventory != null && _dragStorage != null && _inventory.HasHeldItem && TryGetInventorySlotAt(position.X, position.Y, _window.Size.X, _window.Size.Y, out Storage storage, out int slot) && storage == _dragStorage && _dragStorage.CanAccept(slot, _inventory.HeldBlock, _inventory.HeldItem) && !_dragSlots.Contains(slot))
+		{
+			_dragSlots.Add(slot);
+		}
+	}
+
+	private void OnMouseScroll(IMouse mouse, ScrollWheel scroll)
+	{
+		if (_menu != null)
+		{
+			_gameState = _menu.State;
+		}
+		if (_gameState != GameState.Playing)
+		{
+			_menu?.HandleScroll(scroll.Y);
+		}
+		else
+		{
+			if (_chat != null && _chat.IsOpen)
+			{
+				return;
+			}
+			if (_inventoryOpen && _openStorage != null)
+			{
+				int num = ((scroll.Y > 0f) ? (-1) : ((scroll.Y < 0f) ? 1 : 0));
+				_openScrollOffset += num;
+				if (_openScrollOffset < 0)
+				{
+					_openScrollOffset = 0;
+				}
+			}
+			else
+			{
+				int num2 = ((scroll.Y > 0f) ? 1 : ((scroll.Y < 0f) ? (-1) : 0));
+				if (num2 != 0)
+				{
+					_selectedSlot = ((_selectedSlot - num2) % 9 + 9) % 9;
+				}
+			}
+		}
+	}
+
+	private void ToggleFullscreen()
+	{
+		_isFullscreen = !_isFullscreen;
+		_window.WindowState = (_isFullscreen ? WindowState.Fullscreen : WindowState.Normal);
+		UpdateViewport();
+	}
+
+	private void OnResize(Vector2D<int> size)
+	{
+		UpdateViewport();
+	}
+
+	private void UpdateViewport()
+	{
+		if (_gl != null)
+		{
+			Vector2D<int> size = _window.Size;
+			_gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
+			if (size.Y > 0)
+			{
+				_aspectRatio = (float)size.X / (float)size.Y;
+			}
+			_renderer?.Resize(size.X, size.Y);
+		}
+	}
+}
