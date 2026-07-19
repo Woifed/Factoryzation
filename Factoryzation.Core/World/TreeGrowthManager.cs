@@ -467,9 +467,12 @@ public class TreeGrowthManager
         chunk.SetVoxel(lx, ly, lz, block);
     }
 
-    public bool Update(float deltaTime, Func<int, int, int, BlockId> getBlock, Action<int, int, int, BlockId> setBlock)
+    public bool Update(float deltaTime, Func<int, int, int, BlockId> getBlock, Action<int, int, int, BlockId> setBlock, Vector3 playerPos, int simulationDistance)
     {
         _dirtyChunks.Clear();
+
+        int simSq = simulationDistance * simulationDistance;
+        Vector3Int playerChunk = playerPos.ToChunkCoords(Chunk.Size);
 
         for (int i = _saplings.Count - 1; i >= 0; i--)
         {
@@ -481,6 +484,16 @@ public class TreeGrowthManager
                 _saplings.RemoveAt(i);
                 continue;
             }
+
+            Vector3Int saplingChunk = new Vector3Int(
+                (int)MathF.Floor((float)sapling.Position.X / Chunk.Size),
+                (int)MathF.Floor((float)sapling.Position.Y / Chunk.Size),
+                (int)MathF.Floor((float)sapling.Position.Z / Chunk.Size));
+
+            int dx = saplingChunk.X - playerChunk.X;
+            int dz = saplingChunk.Z - playerChunk.Z;
+            if (dx * dx + dz * dz > simSq)
+                continue;
 
             sapling.GrowTimer += deltaTime;
 

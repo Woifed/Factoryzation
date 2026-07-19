@@ -58,7 +58,9 @@ void main()
     vWorldPos = worldPos;
 
     vec4 viewPos = uView * vec4(worldPos, 1.0);
-    vDist = -viewPos.z;
+    // Distance is measured in world space from the camera centre so rain fade
+    // depends only on where the player stands, never on where they look.
+    vDist = length(worldPos - uCamCenter);
 
     gl_Position = uProjection * viewPos;
 }

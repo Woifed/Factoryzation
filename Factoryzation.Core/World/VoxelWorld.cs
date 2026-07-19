@@ -5,6 +5,8 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using System.Diagnostics;
+using Factoryzation.Core.Engine;
 using Factoryzation.Core.Math;
 
 namespace Factoryzation.Core.World;
@@ -13,8 +15,18 @@ public class VoxelWorld : IDisposable
 {
     public const int ChunkSize = Chunk.Size;
 
+    // Мир заполнен блоками только от y=0 вверх (поверхность ~8..72,
+    // деревья до ~87). Ниже этой границы чанки пустые — их не генерируем.
+    // Один чанк запаса вниз, чтобы дно мира корректно отрисовывалось.
+    public const int MinChunkY = -1;
+    public const int MaxChunkY = 3;
+
     private readonly ConcurrentDictionary<Vector3Int, Chunk> _chunks = new();
     private readonly HashSet<Vector3Int> _meshQueueSet = new();
+    // Чанки, помеченные dirty, но не попавшие в очередь мешей из-за
+    // backpressure-лимита. Доставляются RequeueDirtyChunks без полного
+    // перебора _chunks каждый кадр.
+    private readonly HashSet<Vector3Int> _dirtyPending = new();
     private readonly HashSet<Vector3Int> _genQueueSet = new();
     private readonly HashSet<(int X, int Y, int Z)> _exposedLogTops = new();
     private readonly object _exposedLogTopsLock = new();
@@ -31,9 +43,70 @@ public class VoxelWorld : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private volatile bool _meshesUpdated;
     private readonly ConcurrentQueue<(Vector3Int Coord, ChunkMeshData Mesh)> _updatedMeshes = new();
+    private readonly Profiler? _profiler;
 
-    public int RenderDistance { get; set; } = 4;
+    public int RenderDistance
+    {
+        get => _renderDistance;
+        set
+        {
+            if (_renderDistance != value)
+            {
+                _renderDistance = value;
+                _ringCache = null;
+                _ringCacheMaxR = -1;
+                _fullyLoadedR = -1;
+            }
+        }
+    }
+    private int _renderDistance = 64;
     public int LoadedChunkCount => _chunks.Count;
+
+    public int PendingGenCount
+    {
+        get
+        {
+            lock (_genQueueSet) return _genQueueSet.Count;
+        }
+    }
+
+    public int PendingMeshCount
+    {
+        get
+        {
+            lock (_meshQueueSet) return _meshQueueSet.Count;
+        }
+    }
+
+    public int SimulationDistance { get; set; } = 8;
+
+    public int MaxLodLevel { get; set; } = 2;
+
+    private readonly Dictionary<Vector3Int, int> _chunkLod = new();
+
+    private Vector3Int _genCursorCenter;
+
+    // Кэш геометрии колец: для каждого радиуса r — список (ox,oz) внутри
+    // RenderDistance. Строится один раз при изменении RenderDistance, чтобы
+    // UpdateChunksAroundPlayer не пересчитывал SquareRingCoord каждый кадр.
+    private List<(int ox, int oz)>[]? _ringCache;
+    private int _ringCacheMaxR = -1;
+    // Радиус, до которого все кольца уже полностью загружены (их можно
+    // пропускать каждый кадр без перепроверки).
+    private int _fullyLoadedR = -1;
+
+    private int LodForDistance(int distSq)
+    {
+        int sim = SimulationDistance;
+        int simSq = sim * sim;
+        if (distSq <= simSq) return 0;
+        int render = RenderDistance;
+        int d = distSq - simSq;
+        int span = render * render - simSq;
+        if (span <= 0) return 0;
+        if (d <= span / 2) return 1;
+        return 2;
+    }
 
     public event Action<int, int, int, BlockId, ushort, bool>? BlockChanged;
 
@@ -47,12 +120,9 @@ public class VoxelWorld : IDisposable
         return false;
     }
 
-    public VoxelWorld(int seed = 42) : this(new WorldGeneratorSettings { Seed = seed })
+    public VoxelWorld(WorldGeneratorSettings settings, Profiler? profiler = null)
     {
-    }
-
-    public VoxelWorld(WorldGeneratorSettings settings)
-    {
+        _profiler = profiler;
         _generator = new WorldGenerator(settings);
         _treeGrowth = new TreeGrowthManager(settings.Seed);
 
@@ -69,7 +139,7 @@ public class VoxelWorld : IDisposable
             _meshThreads[i].Start();
         }
 
-        int genThreadCount = System.Math.Min(System.Environment.ProcessorCount, 4);
+        int genThreadCount = System.Math.Max(2, System.Math.Min(System.Environment.ProcessorCount, 8));
         _genThreads = new Thread[genThreadCount];
         for (int i = 0; i < genThreadCount; i++)
         {
@@ -111,7 +181,10 @@ public class VoxelWorld : IDisposable
                     }
                     else
                     {
+                        var sw = Stopwatch.StartNew();
                         var mesh = GenerateChunkMesh(chunk);
+                        sw.Stop();
+                        _profiler?.AddBackground("Mesh", sw.Elapsed.TotalMilliseconds);
                         lock (_meshLock)
                         {
                             _chunkMeshes[chunk.ChunkCoord] = mesh;
@@ -149,12 +222,37 @@ public class VoxelWorld : IDisposable
 
                     if (!_chunks.ContainsKey(coord))
                     {
-                        var chunk = _generator.GenerateChunk(coord);
-                        _chunks[coord] = chunk;
-                        GrowWorldTrees(chunk, coord);
-                        EnqueueMesh(chunk);
-                        RemeshNeighbors(coord);
-                        didWork = true;
+                        try
+                        {
+                            var sw = Stopwatch.StartNew();
+                            var chunk = _generator.GenerateChunk(coord);
+                            sw.Stop();
+                            _profiler?.AddBackground("Gen", sw.Elapsed.TotalMilliseconds);
+                            _chunks[coord] = chunk;
+                            lock (_chunkLod)
+                            {
+                                _chunkLod.TryAdd(coord, 0);
+                            }
+                            GrowWorldTrees(chunk, coord);
+                            // При первичной генерации соседей НЕ трогаем: они
+                            // сгенерируются и пометят себя dirty сами. RemeshNeighbors
+                            // раздул бы очередь мешей в ~6 раз (pending mesh 6862+).
+                            EnqueueMesh(chunk);
+                            didWork = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine($"[VoxelWorld] chunk gen failed {coord}: {ex}");
+                        }
+                    }
+                    else
+                    {
+                        // Already loaded (e.g. requested concurrently). Drop the
+                        // duplicate offer so the backpressure counter stays honest.
+                        lock (_genQueueSet)
+                        {
+                            _genQueueSet.Remove(coord);
+                        }
                     }
                 }
 
@@ -364,35 +462,266 @@ public class VoxelWorld : IDisposable
         }
     }
 
+    // Мягкий backpressure для очереди мешей: при сильном превышении
+    // лимита чанк не ставится в канал повторно, но Chunk.IsDirty
+    // сохраняется. Перекачка пропущенных (RequeueDirtyChunks) вызывается
+    // из UpdateChunksAroundPlayer каждый кадр и доставляет их, когда
+    // очередь спадает ниже лимита. Так pending mesh не растёт до тысяч.
+    private const int MeshQueueLimit = 1024;
+
     private void EnqueueMesh(Chunk chunk)
     {
+        // Лимит защищает только размер _meshQueueSet (дедуп-множества),
+        // но НЕ должен блокировать запись в канал: иначе чанк оказывается
+        // в множестве, но не в канале, и меш-воркер его никогда не заберёт
+        // ("призрачный" pending, из-за которого Thread.Mesh простаивает, а
+        // миры перестают появляться). Поэтому при превышении лимита чанк
+        // НЕ добавляем в множество, а кладём в _dirtyPending — он остаётся
+        // dirty и будет доставлен RequeueDirtyChunks, когда очередь спадёт.
         bool added;
         lock (_meshQueueSet)
         {
+            if (_meshQueueSet.Count >= MeshQueueLimit)
+            {
+                lock (_dirtyPending) _dirtyPending.Add(chunk.ChunkCoord);
+                return;
+            }
             added = _meshQueueSet.Add(chunk.ChunkCoord);
         }
         if (added)
             _meshChannel.Writer.TryWrite(chunk);
     }
 
+    private void RequeueDirtyChunks()
+    {
+        int count;
+        lock (_meshQueueSet) count = _meshQueueSet.Count;
+        if (count >= MeshQueueLimit) return;
+
+        // Доставляем только пропущенные из-за backpressure dirty-чанки,
+        // без полного перебора _chunks каждый кадр (O(1) по числу
+        // пропущенных вместо O(всех загруженных чанков)).
+        List<Vector3Int>? toRequeue = null;
+        lock (_dirtyPending)
+        {
+            if (_dirtyPending.Count > 0)
+                toRequeue = new List<Vector3Int>(_dirtyPending);
+        }
+        if (toRequeue == null) return;
+
+        foreach (var coord in toRequeue)
+        {
+            lock (_meshQueueSet) count = _meshQueueSet.Count;
+            if (count >= MeshQueueLimit) break;
+
+            Chunk? chunk = null;
+            if (!_chunks.TryGetValue(coord, out chunk) || !chunk.IsDirty)
+            {
+                lock (_dirtyPending) _dirtyPending.Remove(coord);
+                continue;
+            }
+            bool added;
+            lock (_meshQueueSet)
+            {
+                added = _meshQueueSet.Add(coord);
+            }
+            if (added)
+            {
+                lock (_dirtyPending) _dirtyPending.Remove(coord);
+                _meshChannel.Writer.TryWrite(chunk);
+            }
+        }
+    }
+
     public void UpdateChunksAroundPlayer(Vector3 playerPos)
+        => UpdateChunksAroundPlayer(playerPos, Vector3.Zero);
+
+    public void UpdateChunksAroundPlayer(Vector3 playerPos, Vector3 lookDir)
     {
         Vector3Int playerChunk = playerPos.ToChunkCoords(ChunkSize);
 
+        bool movedChunk = _genCursorCenter != playerChunk;
+        if (movedChunk)
+        {
+            _genCursorCenter = playerChunk;
+            // Смена чанка может изменить набор валидных колец (радиус
+            // ограничен RenderDistance), поэтому сбрасываем кэш признака
+            // "кольцо уже загружено", чтобы оно перепроверилось.
+            _fullyLoadedR = -1;
+        }
+
+        Vector2 lookFlat = new Vector2(lookDir.X, lookDir.Z);
+        float lookLen = lookFlat.Length();
+        if (lookLen > 1e-4f) lookFlat /= lookLen;
+        bool hasLook = lookLen > 1e-4f;
+
+        // Backpressure: ставим в очередь генерации, пока в ней не больше лимита.
+        // Лимит подобран так, чтобы рабочие потоки не простаивали, но очередь
+        // (и потребление памяти) не росла бесконечно.
+        int genQueueLimit = 512;
+
+        // Чанки вокруг игрока генерируются равномерно (без "пустого сектора"
+        // позади): ближайшие к взгляду получают лишь небольшой бонус
+        // приоритета, но не исключаются. Проход по возрастанию радиуса.
+        int maxR = RenderDistance;
+        EnsureRingCache(maxR);
+        // Буфер приоритетного кольца переиспользуется между радиусами, чтобы
+        // не делать stackalloc внутри цикла (CA2014).
+        Span<(int ox, int oz, float pri)> ring = stackalloc (int, int, float)[8 * RenderDistance];
+        for (int r = 1; r <= maxR; r++)
+        {
+            int queued;
+            lock (_genQueueSet) queued = _genQueueSet.Count;
+            if (queued >= genQueueLimit) break;
+
+            var ringCoords = _ringCache[r];
+            int coordsCount = ringCoords.Count;
+            if (coordsCount == 0) continue;
+
+            // Если всё кольцо уже загружено, пропускаем построение/сортировку
+            // ring и вызовы ProcessChunkColumn целиком — это убирает почти всю
+            // работу UpdateChunksAroundPlayer, когда мир вокруг загружен.
+            if (r <= _fullyLoadedR)
+                continue;
+
+            int count = 0;
+            for (int i = 0; i < coordsCount; i++)
+            {
+                var rc = ringCoords[i];
+                float lookBonus = hasLook ? (rc.ox * lookFlat.X + rc.oz * lookFlat.Y) * 0.5f : 0f;
+                float pri = -r + lookBonus;
+                ring[count++] = (rc.ox, rc.oz, pri);
+            }
+            // Сортировка по убыванию приоритета (ближайшие/перед взглядом — первые).
+            ring.Slice(0, count).Sort(RingPriorityComparer.Instance);
+            // Важно: кольцо обрабатывается ЦЕЛИКОМ (все направления радиуса r),
+            // иначе при заполнении очереди в неё попадут только чанки из начала
+            // отсортированного списка (перед взглядом), а позади образуется
+            // стабильная "дыра", которая никогда не сгенерируется.
+            bool ringTouched = false;
+            for (int i = 0; i < count; i++)
+            {
+                var c = ring[i];
+                if (ProcessChunkColumn(playerChunk, c.ox, c.oz))
+                    ringTouched = true;
+            }
+
+            // Если кольцо целиком уже было загружено (ни одного нового
+            // чанка не добавлено), запоминаем, что все кольца <= r загружены.
+            if (!ringTouched && r == _fullyLoadedR + 1)
+                _fullyLoadedR = r;
+
+            // Лимит проверяем ПОСЛЕ полного кольца: так все направления радиуса r
+            // попадают в очередь, и позади не образуется стабильная "дыра".
+            lock (_genQueueSet) queued = _genQueueSet.Count;
+            if (queued >= genQueueLimit) break;
+        }
+
+        // LOD и выгрузка зависят только от позиции чанка игрока, поэтому их
+        // достаточно пересчитывать только при смене чанка, а не каждый кадр.
+        if (movedChunk)
+        {
+            UpdateChunkLod(playerChunk);
+            UnloadDistantChunks(playerChunk);
+        }
+
+        // Доставляем чанки, пропущенные из-за backpressure очереди мешей.
+        RequeueDirtyChunks();
+    }
+
+    private static (int, int) SquareRingCoord(int r, int i)
+    {
+        int side = i / (2 * r);
+        int k = i % (2 * r);
+        return side switch
+        {
+            0 => (k - r, -r),
+            1 => (r, k - r),
+            2 => (r - k, r),
+            _ => (-r, r - k)
+        };
+    }
+
+    private sealed class RingPriorityComparer : IComparer<(int ox, int oz, float pri)>
+    {
+        public static readonly RingPriorityComparer Instance = new();
+        public int Compare((int ox, int oz, float pri) a, (int ox, int oz, float pri) b)
+            => b.pri.CompareTo(a.pri);
+    }
+
+    private bool ProcessChunkColumn(Vector3Int playerChunk, int ox, int oz)
+    {
+        int minY = System.Math.Max(MinChunkY, playerChunk.Y - 2);
+        int maxY = System.Math.Min(MaxChunkY, playerChunk.Y + 2);
+        bool addedAny = false;
+        for (int y = minY; y <= maxY; y++)
+        {
+            var coord = new Vector3Int(playerChunk.X + ox, playerChunk.Y + y, playerChunk.Z + oz);
+            if (!_chunks.ContainsKey(coord))
+            {
+                EnqueueGeneration(coord);
+                addedAny = true;
+            }
+        }
+        return addedAny;
+    }
+
+    private void EnsureRingCache(int maxR)
+    {
+        if (_ringCache != null && _ringCacheMaxR == maxR) return;
+        _ringCache = new List<(int ox, int oz)>[maxR + 1];
+        int r2 = maxR * maxR;
+        for (int r = 0; r <= maxR; r++)
+        {
+            var list = new List<(int ox, int oz)>();
+            int circumference = 8 * r;
+            for (int i = 0; i < circumference; i++)
+            {
+                var (ox, oz) = SquareRingCoord(r, i);
+                if (ox * ox + oz * oz > r2) continue;
+                list.Add((ox, oz));
+            }
+            _ringCache[r] = list;
+        }
+        _ringCacheMaxR = maxR;
+    }
+
+    private void UpdateChunkLod(Vector3Int playerChunk)
+    {
+        int minY = System.Math.Max(MinChunkY, playerChunk.Y - 2);
+        int maxY = System.Math.Min(MaxChunkY, playerChunk.Y + 2);
         for (int x = -RenderDistance; x <= RenderDistance; x++)
-        for (int y = -2; y <= 2; y++)
+        for (int y = minY; y <= maxY; y++)
         for (int z = -RenderDistance; z <= RenderDistance; z++)
         {
             if (x * x + z * z > RenderDistance * RenderDistance) continue;
 
             var coord = new Vector3Int(playerChunk.X + x, playerChunk.Y + y, playerChunk.Z + z);
-            if (!_chunks.ContainsKey(coord))
+            if (!_chunks.ContainsKey(coord)) continue;
+
+            int distSq = x * x + z * z;
+            int desiredLod = LodForDistance(distSq);
+            if (desiredLod > MaxLodLevel) desiredLod = MaxLodLevel;
+
+            int currentLod;
+            lock (_chunkLod)
             {
-                EnqueueGeneration(coord);
+                _chunkLod.TryGetValue(coord, out currentLod);
+            }
+
+            if (currentLod != desiredLod)
+            {
+                lock (_chunkLod)
+                {
+                    _chunkLod[coord] = desiredLod;
+                }
+                if (_chunks.TryGetValue(coord, out var existing))
+                {
+                    existing.IsDirty = true;
+                    EnqueueMesh(existing);
+                }
             }
         }
-
-        UnloadDistantChunks(playerChunk);
     }
 
     private void EnqueueGeneration(Vector3Int coord)
@@ -415,6 +744,8 @@ public class VoxelWorld : IDisposable
 
     private void RemeshNeighbors(Vector3Int coord)
     {
+        // Соседи, которым нужен ремеш, помечаются dirty и ставятся в
+        // очередь через EnqueueMesh (с единым лимитом/дедупом).
         for (int i = 0; i < NeighborOffsets.Length; i++)
         {
             var neighbor = coord + NeighborOffsets[i];
@@ -441,27 +772,43 @@ public class VoxelWorld : IDisposable
             if (dx * dx + dz * dz > unloadDistSq)
             {
                 _unloadBuffer.Add(key);
+                continue;
+            }
+
+            // Выгружаем чанки вне вертикальных границ мира (под "дном" или
+            // выше максимальной высоты) — они пустые и не нужны.
+            if (key.Y < MinChunkY || key.Y > MaxChunkY)
+            {
+                _unloadBuffer.Add(key);
             }
         }
 
         foreach (var key in _unloadBuffer)
         {
-            if (_chunks.TryRemove(key, out _))
-            {
-                lock (_meshLock)
-                {
-                    _chunkMeshes.Remove(key);
-                }
-                lock (_meshQueueSet)
-                {
-                    _meshQueueSet.Remove(key);
-                }
-                lock (_genQueueSet)
-                {
-                    _genQueueSet.Remove(key);
-                }
-                OnChunkUnloaded?.Invoke(key);
-            }
+                    if (_chunks.TryRemove(key, out _))
+                    {
+                        lock (_meshLock)
+                        {
+                            _chunkMeshes.Remove(key);
+                        }
+                        lock (_meshQueueSet)
+                        {
+                            _meshQueueSet.Remove(key);
+                        }
+                        lock (_dirtyPending)
+                        {
+                            _dirtyPending.Remove(key);
+                        }
+                        lock (_genQueueSet)
+                        {
+                            _genQueueSet.Remove(key);
+                        }
+                        lock (_chunkLod)
+                        {
+                            _chunkLod.Remove(key);
+                        }
+                        OnChunkUnloaded?.Invoke(key);
+                    }
         }
     }
 
@@ -474,7 +821,29 @@ public class VoxelWorld : IDisposable
         {
             snapshot = new HashSet<(int, int, int)>(_exposedLogTops);
         }
-        return ChunkMesher.GenerateMesh(chunk, GetBlock, snapshot);
+        int lod = GetLod(chunk.ChunkCoord);
+        int ox = (int)chunk.WorldOrigin.X;
+        int oy = (int)chunk.WorldOrigin.Y;
+        int oz = (int)chunk.WorldOrigin.Z;
+        // Быстрый резолвер: локальные соседи чанка берутся из массива
+        // вокселей напрямую (O(1), без ConcurrentDictionary), межчанковые
+        // границы — через GetBlock. Снижает нагрузку мешера в разы.
+        BlockId LocalGet(int wx, int wy, int wz)
+        {
+            int lx = wx - ox, ly = wy - oy, lz = wz - oz;
+            if ((uint)lx < Chunk.Size && (uint)ly < Chunk.Size && (uint)lz < Chunk.Size)
+                return chunk.GetVoxel(lx, ly, lz);
+            return GetBlock(wx, wy, wz);
+        }
+        return ChunkMesher.GenerateMesh(chunk, LocalGet, snapshot, lod);
+    }
+
+    private int GetLod(Vector3Int coord)
+    {
+        lock (_chunkLod)
+        {
+            return _chunkLod.TryGetValue(coord, out int lod) ? lod : 0;
+        }
     }
 
     public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> result)
@@ -539,11 +908,11 @@ public class VoxelWorld : IDisposable
         }
     }
 
-    public void UpdateTreeGrowth(float deltaTime)
+    public void UpdateTreeGrowth(float deltaTime, Vector3 playerPos)
     {
         if (!_treeGrowth.HasPendingGrowth) return;
 
-        bool changed = _treeGrowth.Update(deltaTime, GetBlock, SetBlock);
+        bool changed = _treeGrowth.Update(deltaTime, GetBlock, SetBlock, playerPos, SimulationDistance);
 
         if (changed)
         {

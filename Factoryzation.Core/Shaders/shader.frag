@@ -12,6 +12,7 @@ uniform mat4 uProjection;
 uniform vec4 uLightDir;
 uniform vec4 uFogColor;
 uniform float uFogDistance;
+uniform vec3 uCameraPos;
 uniform sampler2D uAtlas;
 uniform int uIsOpaque;
 uniform float uTime;
@@ -132,9 +133,16 @@ void main() {
         color = applyBulletHoles(color, fragWorldPos, normal, lightDir);
 
     vec3 viewPos = (uView * vec4(fragWorldPos, 1.0)).xyz;
-    float dist = length(viewPos);
-    float fogFactor = clamp(dist / uFogDistance, 0.0, 1.0);
-    fogFactor = fogFactor * fogFactor;
+    // Fog distance is measured in world space from the camera position (passed
+    // in as a uniform) so it depends only on where the player stands, never on
+    // where they look.
+    float dist = length(fragWorldPos - uCameraPos);
+    // Exponential-squared fog in world space: starts fading gently, reaches
+    // full strength a bit before uFogDistance (well inside the render radius)
+    // so distant chunks dissolve smoothly into the sky with no visible seam.
+    float k = 4.5 / max(uFogDistance, 1.0);
+    float fogFactor = 1.0 - exp(-pow(dist * k, 2.0));
+    fogFactor = clamp(fogFactor, 0.0, 1.0);
 
     // Super-rain haze: distant objects are progressively blurred by mixing
     // them into the fog color, with depth-scaled animated mist that smears
@@ -148,8 +156,14 @@ void main() {
         fogFactor = max(fogFactor, blur * 0.92);
     }
 
-    color = mix(color, uFogColor.rgb, fogFactor);
-    color = pow(color, vec3(1.0 / 2.2));
+    // Fog may only lighten the scene toward the sky tint, never darken it.
+    // Blend in gamma space so daytime fog brightens rather than crushes the
+    // already-lit world. Clamp the fog target to never be darker than the
+    // current lit color on any channel.
+    vec3 litGamma = pow(color, vec3(1.0 / 2.2));
+    vec3 fogGamma = pow(uFogColor.rgb, vec3(1.0 / 2.2));
+    fogGamma = max(fogGamma, litGamma);
+    color = mix(litGamma, fogGamma, fogFactor);
 
     bool isWater = fragColor.b > 0.8 && fragColor.r < 0.3 && fragColor.g < 0.5;
 
@@ -246,8 +260,9 @@ void main() {
         finalColor += (specSharp + specWide + specGlitter) * lighting * (1.0 - waterDepth * 0.5);
         finalColor = mix(finalColor, foamColor * lighting, totalFoam * 0.7);
 
-        finalColor = mix(finalColor, uFogColor.rgb, fogFactor);
-        finalColor = pow(finalColor, vec3(1.0 / 2.2));
+        vec3 waterGamma = pow(finalColor, vec3(1.0 / 2.2));
+        vec3 waterFogGamma = max(pow(uFogColor.rgb, vec3(1.0 / 2.2)), waterGamma);
+        finalColor = mix(waterGamma, waterFogGamma, fogFactor);
 
         float shallowAlpha = 0.35 + fresnel * 0.3;
         float deepAlpha = 0.93;

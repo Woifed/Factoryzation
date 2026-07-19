@@ -189,6 +189,12 @@ public sealed class WorldFacade : IDisposable
         return _playerEntity.Get<CEyePosition>();
     }
 
+    public CEyePosition GetPlayerEyePosition(int playerId)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return new CEyePosition();
+        return e.Get<CEyePosition>();
+    }
+
 	public CMoveInput GetPlayerInput()
 	{
 		if (!_playerEntity.IsAlive()) return new CMoveInput();
@@ -330,6 +336,16 @@ public sealed class WorldFacade : IDisposable
         float height = (moveInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
         float width = CollisionSystem.DefaultWidth * s;
         return CollisionSystem.GetBoundingBox(pos.Value, width, height);
+    }
+
+    public static Vector3 GetAimDirection(float yaw, float pitch)
+    {
+        float yawRad = yaw * MathHelper.Deg2Rad;
+        float pitchRad = pitch * MathHelper.Deg2Rad;
+        return new Vector3(
+            MathF.Cos(pitchRad) * MathF.Cos(yawRad),
+            MathF.Sin(pitchRad),
+            MathF.Cos(pitchRad) * MathF.Sin(yawRad));
     }
 
     public AABB GetPlayerHitbox(int playerId)

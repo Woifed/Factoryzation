@@ -35,6 +35,7 @@ public sealed class GLRenderer : IDisposable
     private int _lightDirLoc;
     private int _fogColorLoc;
     private int _fogDistLoc;
+    private int _cameraPosLoc;
     private int _atlasLoc;
     private int _isOpaqueLoc;
     private int _timeLoc;
@@ -197,6 +198,7 @@ public sealed class GLRenderer : IDisposable
         _lightDirLoc = _gl.GetUniformLocation(_shaderProgram, "uLightDir");
         _fogColorLoc = _gl.GetUniformLocation(_shaderProgram, "uFogColor");
         _fogDistLoc = _gl.GetUniformLocation(_shaderProgram, "uFogDistance");
+        _cameraPosLoc = _gl.GetUniformLocation(_shaderProgram, "uCameraPos");
         _atlasLoc = _gl.GetUniformLocation(_shaderProgram, "uAtlas");
         _isOpaqueLoc = _gl.GetUniformLocation(_shaderProgram, "uIsOpaque");
         _timeLoc = _gl.GetUniformLocation(_shaderProgram, "uTime");
@@ -479,6 +481,8 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform3(_lightDirLoc, lightDir);
         _gl.Uniform3(_fogColorLoc, fogColor);
         _gl.Uniform1(_fogDistLoc, fogDistance);
+        Matrix4x4.Invert(view, out var invViewMain);
+        _gl.Uniform3(_cameraPosLoc, invViewMain.Translation);
         _gl.Uniform1(_atlasLoc, 0);
         _gl.Uniform1(_timeLoc, time);
         _gl.Uniform1(_ambientLoc, ambient);
@@ -567,6 +571,8 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform3(_lightDirLoc, lightDir);
         _gl.Uniform3(_fogColorLoc, fogColor);
         _gl.Uniform1(_fogDistLoc, fogDistance);
+        Matrix4x4.Invert(view, out var invViewFalling);
+        _gl.Uniform3(_cameraPosLoc, invViewFalling.Translation);
         _gl.Uniform1(_atlasLoc, 0);
         _gl.Uniform1(_timeLoc, time);
         _gl.Uniform1(_isOpaqueLoc, 1);
@@ -730,6 +736,8 @@ public sealed class GLRenderer : IDisposable
         _gl.Uniform3(_lightDirLoc, lightDir);
         _gl.Uniform3(_fogColorLoc, fogColor);
         _gl.Uniform1(_fogDistLoc, fogDistance);
+        Matrix4x4.Invert(view, out var invViewDropped);
+        _gl.Uniform3(_cameraPosLoc, invViewDropped.Translation);
         _gl.Uniform1(_atlasLoc, 0);
         _gl.Uniform1(_timeLoc, time);
         _gl.Uniform1(_isOpaqueLoc, 1);

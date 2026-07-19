@@ -77,7 +77,9 @@ public static class Program
             return;
         }
 
-        var game = new Game();
+        bool enableProfiler = args.Contains("--profile");
+
+        var game = new Game(enableProfiler);
         game.Run();
     }
 }

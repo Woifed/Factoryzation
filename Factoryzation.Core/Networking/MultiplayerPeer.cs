@@ -17,6 +17,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
     private readonly bool _isHost;
     private NetPeer? _hostPeer;
     private readonly Dictionary<NetPeer, int> _peerIds = new();
+    private readonly Dictionary<int, int> _playerRtt = new();
     private int _nextId = 1;
 
     public int LocalPlayerId { get; private set; }
@@ -230,6 +231,16 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
     public bool TryDequeueRespawn(out RespawnPacket respawn) => _incomingRespawns.TryDequeue(out respawn);
 
     public bool TryDequeueShot(out ShotPacket shot) => _incomingShots.TryDequeue(out shot);
+
+    /// <summary>
+    /// Round-trip time (ms) to the given player, or 0 for the local/host player.
+    /// Used by the host for shot lag compensation.
+    /// </summary>
+    public int GetRtt(int playerId)
+    {
+        _playerRtt.TryGetValue(playerId, out int rtt);
+        return rtt;
+    }
 
     public void SendShot(ShotPacket shot)
     {
@@ -517,6 +528,10 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
                     {
                         return;
                     }
+                    // Capture the shooter's RTT so the host can rewind victim
+                    // positions to match what the shooter saw (lag compensation).
+                    if (_playerRtt.TryGetValue(assignedId, out int rtt))
+                        shot = new ShotPacket(shot.ShooterId, shot.Origin, shot.Direction, shot.WeaponId, rtt);
                     // Server resolves the hit authoritatively and rebroadcasts
                     // the resulting damage to every client (including the shooter).
                     _incomingShots.Enqueue(shot);
@@ -600,6 +615,8 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 
     public void OnNetworkLatencyUpdate(NetPeer peer, int latency)
     {
+        if (_peerIds.TryGetValue(peer, out int id))
+            _playerRtt[id] = latency;
     }
 
     public void OnConnectionRequest(ConnectionRequest request)

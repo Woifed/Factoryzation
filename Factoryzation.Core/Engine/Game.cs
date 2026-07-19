@@ -37,6 +37,8 @@ public class Game : IDisposable
 
 	private MenuUI? _menu;
 
+	private readonly Profiler _profiler = new Profiler();
+
 	private VoxelWorld? _world;
 	private bool _applyingRemoteBlockChange;
 
@@ -229,6 +231,12 @@ public class Game : IDisposable
 	private readonly Dictionary<int, PlayerStatePacket> _targetStates = new();
 	private bool _pendingLocalJump;
 
+	// Server-side position history for shot lag compensation. Each snapshot
+	// records a player's feet position and bounding-box size at a given host
+	// time so the host can rewind victims to where the shooter saw them.
+	private readonly Dictionary<int, List<(float Time, Vector3 Pos, float Height, float Width)>> _playerHistory = new();
+	private const float MaxHistorySeconds = 1.0f;
+
 	private DroppedItemRenderer? _droppedItemRenderer;
 
 	private FallingTreeManager? _fallingTree;
@@ -294,6 +302,15 @@ public class Game : IDisposable
 	};
 
 	private const float PlayerBaseHeightCm = 180f;
+
+	public Game(bool enableProfiler = false)
+	{
+		if (enableProfiler)
+		{
+			_profiler.Enable();
+			Console.WriteLine("[Profiler] enabled. Press F9 to toggle. Reports print every 1s.");
+		}
+	}
 
 	public void Run()
 	{
@@ -377,6 +394,19 @@ public class Game : IDisposable
 		if (_menu != null)
 		{
 			_gameState = _menu.State;
+		}
+		if (key == Key.F9)
+		{
+			if (_profiler.Enabled)
+			{
+				_profiler.Disable();
+				Console.WriteLine("[Profiler] disabled.");
+			}
+			else
+			{
+				_profiler.Enable();
+				Console.WriteLine("[Profiler] enabled.");
+			}
 		}
 		if (_gameState != GameState.Playing)
 		{
@@ -837,8 +867,7 @@ public class Game : IDisposable
 	{
 		_gameMode = mode;
 		_world?.Dispose();
-		_world = new VoxelWorld(seed);
-		_world.RenderDistance = 4;
+		_world = new VoxelWorld(new WorldGeneratorSettings { Seed = seed }, _profiler);
 		_world.OnChunkUnloaded += delegate(Vector3Int coord)
 		{
 			_renderer?.DestroyChunkBuffer(coord);
@@ -962,27 +991,92 @@ public class Game : IDisposable
 		}
 	}
 
+	private void RecordPlayerHistory(float time)
+	{
+		if (_ecs == null) return;
+		foreach (var kv in _ecs.Players)
+		{
+			if (_ecs.IsPlayerDead(kv.Key)) continue;
+			var pos = kv.Value.Get<CPosition>().Value;
+			var input = kv.Value.Get<CMoveInput>();
+			var scale = kv.Value.Get<CPlayerScale>();
+			float s = scale.Value;
+			float height = (input.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
+			float width = CollisionSystem.DefaultWidth * s;
+			if (!_playerHistory.TryGetValue(kv.Key, out var list))
+			{
+				list = new List<(float, Vector3, float, float)>();
+				_playerHistory[kv.Key] = list;
+			}
+			list.Add((time, pos, height, width));
+			// Drop snapshots older than the rewind window.
+			while (list.Count > 0 && time - list[0].Time > MaxHistorySeconds)
+				list.RemoveAt(0);
+		}
+	}
+
+	// Reconstruct a victim's AABB as it was at `time` using the recorded
+	// server-side history, so hits are tested against the position the shooter
+	// actually saw (lag compensation) rather than the live, desynced box.
+	private AABB GetHistoricalHitbox(int playerId, float time)
+	{
+		if (_playerHistory.TryGetValue(playerId, out var list) && list.Count > 0)
+		{
+			(float t, Vector3 pos, float height, float width) best = list[0];
+			foreach (var snap in list)
+			{
+				if (snap.Time <= time)
+					best = snap;
+				else
+					break;
+			}
+			return CollisionSystem.GetBoundingBox(best.pos, best.width, best.height);
+		}
+		return _ecs!.GetPlayerHitbox(playerId);
+	}
+
 	private void ResolveShots()
 	{
 		if (_ecs == null || _multiplayer == null) return;
 		while (_multiplayer.TryDequeueShot(out var shot))
 		{
-			// Render a tracer for every shot so all observers see incoming fire.
-			Vector3 start = shot.Origin + shot.Direction * 0.6f;
-			Vector3 end = shot.Origin + shot.Direction * 1000f;
-
 			// Authoritative player hit detection (host only).
 			if (_isHost)
 			{
 				if (_ecs.IsPlayerDead(shot.ShooterId))
 					continue;
+
+				// Server-authoritative ray: ignore the client-supplied origin and
+				// direction entirely and rebuild the shot from the server's own
+				// state of the shooter (eye position + aim). This guarantees hits
+				// are resolved against server hitboxes, never the client's local
+				// (interpolated / desynced) view of other players.
+				CEyePosition shooterEye = _ecs.GetPlayerEyePosition(shot.ShooterId);
+				CMoveInput shooterInput = _ecs.GetPlayerInput(shot.ShooterId);
+				Vector3 serverOrigin = shooterEye.Value;
+				Vector3 serverDir = WorldFacade.GetAimDirection(shooterInput.Yaw, shooterInput.Pitch);
+				shot = new ShotPacket(shot.ShooterId, serverOrigin, serverDir, shot.WeaponId, shot.Rtt);
+			}
+
+			// Render a tracer for every shot so all observers see incoming fire.
+			Vector3 start = shot.Origin + shot.Direction * 0.6f;
+			Vector3 end = shot.Origin + shot.Direction * 1000f;
+
+			if (_isHost)
+			{
+				// Rewind victims to the moment the shooter fired. The shooter's
+				// render time is the current host time minus half their RTT
+				// (time for the shot to travel to the server).
+				float shotTime = _totalTime - (shot.Rtt * 0.0005f);
+				if (shotTime < 0f) shotTime = 0f;
+
 				float bestT = float.PositiveInfinity;
 				int hitId = -1;
 				foreach (var kv in _ecs.Players)
 				{
 					if (kv.Key == shot.ShooterId) continue;
 					if (_ecs.IsPlayerDead(kv.Key)) continue;
-					AABB box = _ecs.GetPlayerHitbox(kv.Key);
+					AABB box = GetHistoricalHitbox(kv.Key, shotTime);
 					if (box.Min == box.Max) continue;
 					if (box.Raycast(shot.Origin, shot.Direction, 1000f, out float t, out _))
 					{
@@ -1209,6 +1303,7 @@ public class Game : IDisposable
 		{
 			return;
 		}
+		_profiler.BeginFrame();
 		try
 		{
 			_multiplayer?.PollEvents();
@@ -1216,6 +1311,7 @@ public class Game : IDisposable
 			{
 				_menu.MultiplayerStatus = _multiplayer.Status;
 			}
+			_profiler.Mark("Update.PollEvents");
 			float num = MathF.Min((float)dt, 0.1f);
 			_totalTime += num;
 			_dayTime += num * (1f / 60f) * _dayTimeMultiplier;
@@ -1237,8 +1333,10 @@ public class Game : IDisposable
 			{
 				_gameState = _menu.State;
 			}
+			_profiler.Mark("Update.PreGame");
 			if (_gameState != GameState.Playing || _ecs == null || _world == null)
 			{
+				_profiler.EndFrame();
 				return;
 			}
 			Vector3 zero = Vector3.Zero;
@@ -1426,29 +1524,29 @@ public class Game : IDisposable
 						_multiplayer.SendPlayerState(localId, localPos, localVel);
 					}
 				}
-				if (_isHost)
-				{
-					TickRespawn(num);
-				}
+			if (_isHost)
+			{
+				TickRespawn(num);
+			}
 			if (_multiplayer.HostLost)
 			{
 				ReturnToMenuFromDisconnect();
 			}
 
-			if (_isMultiplayer && _multiplayer != null && !_isHost)
+		{
+			float t = 1f - MathF.Exp(-StateSyncLerp * num);
+			foreach (var kv in _targetStates)
 			{
-				float t = 1f - MathF.Exp(-StateSyncLerp * num);
-				foreach (var kv in _targetStates)
-				{
-					int id = kv.Key;
-					if (!_knownPlayers.ContainsKey(id)) continue;
-					var entity = _ecs.GetPlayerEntity(id);
-					if (entity == null || !entity.Value.IsAlive()) continue;
-					var current = entity.Value.Get<CPosition>().Value;
-					var target = kv.Value.Position;
-					entity.Value.Set<CPosition>(new CPosition(Vector3.Lerp(current, target, t)));
-				}
+				int id = kv.Key;
+				if (id == localId) continue;
+				if (!_knownPlayers.ContainsKey(id)) continue;
+				var entity = _ecs.GetPlayerEntity(id);
+				if (entity == null || !entity.Value.IsAlive()) continue;
+				var current = entity.Value.Get<CPosition>().Value;
+				var target = kv.Value.Position;
+				entity.Value.Set<CPosition>(new CPosition(Vector3.Lerp(current, target, t)));
 			}
+		}
 		}
 
 			_simAccumulator += num;
@@ -1488,10 +1586,13 @@ public class Game : IDisposable
 					_pendingRemoteJumps.Clear();
 				}
 
-				_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale);
-				steps++;
-			}
-			Vector3 playerPosition = _ecs.GetPlayerPosition();
+			_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale);
+			if (_isHost)
+				RecordPlayerHistory(_totalTime);
+			steps++;
+		}
+		_profiler.Mark("Update.SimSteps(" + steps + ")");
+		Vector3 playerPosition = _ecs.GetPlayerPosition();
 			Vector3Int hitBlock;
 			Vector3Int hitNormal;
 			Vector3 hitPoint;
@@ -1502,7 +1603,8 @@ public class Game : IDisposable
 				_playerSpeed = _playerSpeed * 0.9f + num3 * 0.1f;
 			}
 			_lastSpeedPos = playerPosition;
-			_ecs.UpdateItems(FixedStep, _world, _ecs.GetPlayerPosition(), _inventory);
+			_ecs.UpdateItems(num, _world, _ecs.GetPlayerPosition(), _inventory);
+		_profiler.Mark("Update.Items");
 			float x = _yaw * ((float)System.Math.PI / 180f);
 			float x2 = _pitch * ((float)System.Math.PI / 180f);
 			Vector3 vector2 = Vector3.Normalize(new Vector3(MathF.Cos(x2) * MathF.Cos(x), MathF.Sin(x2), MathF.Cos(x2) * MathF.Sin(x)));
@@ -1534,8 +1636,9 @@ public class Game : IDisposable
 			{
 				_sunExposure *= MathF.Exp(-0.04f * num);
 			}
-			_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition());
-			_world.UpdateTreeGrowth(num);
+		_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition(), vector2);
+		_world.UpdateTreeGrowth(num, _ecs.GetPlayerPosition());
+		_profiler.Mark($"Update.WorldChunks(pending gen {_world.PendingGenCount}, mesh {_world.PendingMeshCount})");
 			int num7 = _fallingTree?.ActiveCount ?? 0;
 			_fallingTree?.Update(num, _world);
 			if (num7 > 0 && (_fallingTree == null || _fallingTree.ActiveCount == 0) && _gameMode == GameMode.Survival)
@@ -1557,11 +1660,13 @@ public class Game : IDisposable
 			UpdateTargetedBlock();
 			UpdateWeapon(num);
 			UpdateCombatState(num);
+			_profiler.Mark("Update.MiningWeaponCombat");
 		}
 		catch (Exception ex)
 		{
 			Console.Error.WriteLine("[Game] Update error: " + ex.Message);
 		}
+		_profiler.EndFrame();
 	}
 
 	private void ProcessMining(float deltaTime)
@@ -3092,12 +3197,12 @@ public class Game : IDisposable
 		}
 		try
 		{
-			if (_menu != null)
-			{
-				_gameState = _menu.State;
-			}
-			if (_gameState != GameState.Playing)
-			{
+		if (_menu != null)
+		{
+			_gameState = _menu.State;
+		}
+		if (_gameState != GameState.Playing)
+		{
 				_gl.Clear(ClearBufferMask.DepthBufferBit | ClearBufferMask.ColorBufferBit);
 				_menu?.Render(_totalTime);
 			}
@@ -3107,6 +3212,7 @@ public class Game : IDisposable
 				{
 					return;
 				}
+				_profiler.Mark("Render.PrePass");
 				if (_world.ConsumeMeshesUpdated() && _world.ConsumeUpdatedMeshes(_meshUpdateBuffer))
 				{
 					foreach (var (coord, mesh) in _meshUpdateBuffer)
@@ -3120,6 +3226,11 @@ public class Game : IDisposable
 							_renderer.DestroyChunkBuffer(coord);
 						}
 					}
+					_profiler.Mark($"Render.UploadMeshes(x{_meshUpdateBuffer.Count},pending {_world.PendingMeshCount})");
+				}
+				else
+				{
+					_profiler.Mark($"Render.NoMeshUpload(pending {_world.PendingMeshCount})");
 				}
 				CCameraMatrices playerMatrices = _ecs.GetPlayerMatrices();
 				CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
@@ -3166,6 +3277,7 @@ public class Game : IDisposable
 				float num4 = ((_weather == WeatherType.SuperRain) ? 1f : 0f);
 				_superRainBlur += (num4 - _superRainBlur) * (1f - MathF.Exp((0f - (float)dt) * 2f));
 				_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, vector4, num, _totalTime, num2, num3, vector, vector2, vector3, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur);
+				_profiler.Mark("Render.World");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
 				if (_weather != WeatherType.Clear && _rainRenderer != null)
 				{
@@ -3230,6 +3342,7 @@ public class Game : IDisposable
 					miningProgress = _miningProgress;
 				}
 				_renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[9], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems(), _inventoryOpen ? _lastMousePos.X : (-1f), _inventoryOpen ? _lastMousePos.Y : (-1f), _window.Size.X, _window.Size.Y);
+				_profiler.Mark("Render.Hud");
 				if (flag)
 				{
 					_renderer.RenderWaterOverlay(0.35f);

@@ -12,7 +12,7 @@ public static class CameraSyncSystem
     public const float BaseFov = 70f;
     public static bool AimActive;
     public const float NearPlane = 0.1f;
-    public const float FarPlane = 500f;
+    public const float FarPlane = 2000f;
     public const float DefaultAspectRatio = 16f / 9f;
     public const float Sensitivity = 0.2f;
     private const float SprintFovBoost = 10f;

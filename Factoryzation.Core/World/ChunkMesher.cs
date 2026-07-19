@@ -234,7 +234,8 @@ public static class ChunkMesher
     public static ChunkMeshData GenerateMesh(
         Chunk chunk,
         Func<int, int, int, BlockId> getWorldBlock,
-        HashSet<(int X, int Y, int Z)> exposedLogTops)
+        HashSet<(int X, int Y, int Z)> exposedLogTops,
+        int lodLevel = 0)
     {
         var verts = _vertBuf ??= new List<Vertex>(4096);
         var inds = _idxBuf ??= new List<uint>(8192);
@@ -245,6 +246,9 @@ public static class ChunkMesher
         int originX = (int)worldOrigin.X;
         int originY = (int)worldOrigin.Y;
         int originZ = (int)worldOrigin.Z;
+
+        if (lodLevel > 0)
+            return GenerateLodMesh(chunk, getWorldBlock, exposedLogTops, lodLevel);
 
         for (int z = 0; z < Chunk.Size; z++)
         for (int y = 0; y < Chunk.Size; y++)
@@ -417,6 +421,155 @@ public static class ChunkMesher
                     verts.Add(new Vertex(
                         worldOrigin + new Vector3(x, y, z) + scaledVert,
                         normal, color, ao, new Vector2(uvU, uvV)));
+                }
+
+                inds.Add(baseIndex);
+                inds.Add(baseIndex + 1);
+                inds.Add(baseIndex + 3);
+                inds.Add(baseIndex + 1);
+                inds.Add(baseIndex + 2);
+                inds.Add(baseIndex + 3);
+            }
+        }
+
+        return new ChunkMeshData
+        {
+            Vertices = verts.Count > 0 ? verts.ToArray() : [],
+            Indices = inds.Count > 0 ? inds.ToArray() : [],
+            VertexCount = verts.Count,
+            IndexCount = inds.Count
+        };
+    }
+
+    private static ChunkMeshData GenerateLodMesh(
+        Chunk chunk,
+        Func<int, int, int, BlockId> getWorldBlock,
+        HashSet<(int X, int Y, int Z)> exposedLogTops,
+        int lodLevel)
+    {
+        int step = 1 << lodLevel;
+        int cells = Chunk.Size / step;
+        if (cells * step != Chunk.Size)
+            step = 1;
+
+        Vector3 worldOrigin = chunk.WorldOrigin;
+        int originX = (int)worldOrigin.X;
+        int originY = (int)worldOrigin.Y;
+        int originZ = (int)worldOrigin.Z;
+
+        Span<uint> dominant = stackalloc uint[cells * cells * cells];
+        Span<bool> anyAir = stackalloc bool[cells * cells * cells];
+
+        int cellIndex = 0;
+        for (int cz = 0; cz < cells; cz++)
+        for (int cy = 0; cy < cells; cy++)
+        for (int cx = 0; cx < cells; cx++)
+        {
+            Dictionary<BlockId, int> counts = new();
+            bool airFound = false;
+            for (int lz = 0; lz < step; lz++)
+            for (int ly = 0; ly < step; ly++)
+            for (int lx = 0; lx < step; lx++)
+            {
+                BlockId b = chunk.GetVoxel(cx * step + lx, cy * step + ly, cz * step + lz);
+                if (b == BlockId.Air || b == BlockId.Water)
+                {
+                    airFound = true;
+                    continue;
+                }
+                counts.TryGetValue(b, out int c);
+                counts[b] = c + 1;
+            }
+
+            BlockId best = BlockId.Air;
+            int bestCount = 0;
+            foreach (var kv in counts)
+            {
+                if (kv.Value > bestCount)
+                {
+                    bestCount = kv.Value;
+                    best = kv.Key;
+                }
+            }
+
+            dominant[cellIndex] = (uint)best;
+            anyAir[cellIndex] = airFound;
+            cellIndex++;
+        }
+
+        var verts = _vertBuf ??= new List<Vertex>(4096);
+        var inds = _idxBuf ??= new List<uint>(8192);
+        verts.Clear();
+        inds.Clear();
+
+        float cellWorld = step;
+        for (int cz = 0; cz < cells; cz++)
+        for (int cy = 0; cy < cells; cy++)
+        for (int cx = 0; cx < cells; cx++)
+        {
+            int idx = cx + cy * cells + cz * cells * cells;
+            BlockId block = (BlockId)dominant[idx];
+            if (block == BlockId.Air) continue;
+
+            Vector3 color = BlockRegistry.GetColor(block);
+            Vector3 cellOrigin = new Vector3(
+                originX + cx * step,
+                originY + cy * step,
+                originZ + cz * step);
+
+            for (int face = 0; face < 6; face++)
+            {
+                var (nx, ny, nz) = NeighborOffsets[face];
+                int lx = cx + nx, ly = cy + ny, lz = cz + nz;
+
+                BlockId neighbor;
+                bool neighborHasAir;
+                if (lx < 0 || ly < 0 || lz < 0 || lx >= cells || ly >= cells || lz >= cells)
+                {
+                    neighbor = getWorldBlock(
+                        originX + lx * step + step / 2,
+                        originY + ly * step + step / 2,
+                        originZ + lz * step + step / 2);
+                    neighborHasAir = false;
+                }
+                else
+                {
+                    int nIdx = lx + ly * cells + lz * cells * cells;
+                    neighbor = (BlockId)dominant[nIdx];
+                    neighborHasAir = anyAir[nIdx];
+                }
+
+                if (neighbor != BlockId.Air && !neighborHasAir) continue;
+                if (block == BlockId.Water && neighbor == BlockId.Water && !neighborHasAir) continue;
+
+                uint baseIndex = (uint)verts.Count;
+                Vector3[] faceVerts = FaceVertices[face];
+                Vector3 normal = FaceNormals[face];
+
+                int texIdx = BlockRegistry.GetTextureIndex(block, face);
+                if (face == 2 && exposedLogTops.Contains((originX + cx * step, originY + cy * step, originZ + cz * step)))
+                    texIdx = LogTopTexIndex;
+                int texCol = texIdx % AtlasConfig.Columns;
+                int texRow = texIdx / AtlasConfig.Columns;
+                float uMin = (float)texCol / AtlasConfig.Columns;
+                float uMax = (float)(texCol + 1) / AtlasConfig.Columns;
+                float vMin = (float)texRow / AtlasConfig.Rows;
+                float vMax = (float)(texRow + 1) / AtlasConfig.Rows;
+                (float u, float v)[] faceUV = FaceUVs[face];
+
+                for (int v = 0; v < 4; v++)
+                {
+                    float uvU = uMin + faceUV[v].u * (uMax - uMin);
+                    float uvV = vMin + faceUV[v].v * (vMax - vMin);
+
+                    Vector3 scaledVert = new Vector3(
+                        faceVerts[v].X * cellWorld,
+                        faceVerts[v].Y * cellWorld,
+                        faceVerts[v].Z * cellWorld);
+
+                    verts.Add(new Vertex(
+                        cellOrigin + scaledVert,
+                        normal, color, 1.0f, new Vector2(uvU, uvV)));
                 }
 
                 inds.Add(baseIndex);

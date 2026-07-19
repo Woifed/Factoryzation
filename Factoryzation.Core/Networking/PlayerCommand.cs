@@ -24,13 +24,15 @@ public readonly struct ShotPacket
     public readonly Vector3 Origin;
     public readonly Vector3 Direction;
     public readonly ItemId WeaponId;
+    public readonly int Rtt;
 
-    public ShotPacket(int shooterId, Vector3 origin, Vector3 direction, ItemId weaponId)
+    public ShotPacket(int shooterId, Vector3 origin, Vector3 direction, ItemId weaponId, int rtt = 0)
     {
         ShooterId = shooterId;
         Origin = origin;
         Direction = direction;
         WeaponId = weaponId;
+        Rtt = rtt;
     }
 
     public void Serialize(BinaryWriter writer)
@@ -43,6 +45,7 @@ public readonly struct ShotPacket
         writer.Write(Direction.Y);
         writer.Write(Direction.Z);
         writer.Write((ushort)WeaponId);
+        writer.Write(Rtt);
     }
 
     public static ShotPacket Deserialize(BinaryReader reader)
@@ -51,7 +54,8 @@ public readonly struct ShotPacket
         var origin = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         var dir = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         var weapon = (ItemId)reader.ReadUInt16();
-        return new ShotPacket(id, origin, dir, weapon);
+        int rtt = reader.ReadInt32();
+        return new ShotPacket(id, origin, dir, weapon, rtt);
     }
 }
 
