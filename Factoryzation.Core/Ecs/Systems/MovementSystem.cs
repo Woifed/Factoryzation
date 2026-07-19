@@ -34,7 +34,7 @@ public static class MovementSystem
     // units/sec for the particle field, so it is scaled down for movement).
     private const float WindMoveFactor = 0.08f;
 
-    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector2 wind, float moveSpeedScale)
+    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector2 wind, float moveSpeedScale, float speedScale = 1f)
     {
         world.Query(in PlayerQuery, (ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, ref CArmor armor, ref CPlayerScale scale) =>
         {
@@ -50,7 +50,7 @@ public static class MovementSystem
 
             vel.Value = new Vector3(horizontalVelocity.X, vel.Value.Y, horizontalVelocity.Z);
 
-            HandleJump(ref pos, ref input, ref vel, ref phys, ref parkour, voxelWorld, scale.Value);
+            HandleJump(ref pos, ref input, ref vel, ref phys, ref parkour, voxelWorld, scale.Value, speedScale);
         });
     }
 
@@ -267,12 +267,12 @@ public static class MovementSystem
         return result;
     }
 
-    private static void HandleJump(ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, VoxelWorld voxelWorld, float scale)
+    private static void HandleJump(ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, VoxelWorld voxelWorld, float scale, float speedScale = 1f)
     {
-        float jumpForce = JumpForce * scale;
-        float wallRunJumpForce = WallRunJumpForce * scale;
+        float jumpForce = JumpForce * scale * speedScale;
+        float wallRunJumpForce = WallRunJumpForce * scale * speedScale;
         float wallRunKickForce = WallRunKickForce * scale;
-        float flySpeed = FlySpeed * scale;
+        float flySpeed = FlySpeed * scale * speedScale;
         float wallRunSpeed = WallRunSpeed * scale;
 
         if (parkour.State == PlayerMovementState.Flying)

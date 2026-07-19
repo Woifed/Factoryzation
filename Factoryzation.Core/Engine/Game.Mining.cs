@@ -18,6 +18,12 @@ public partial class Game
 		{
 			return;
 		}
+		if (_gameMode == GameMode.Spectator)
+		{
+			_miningTarget = null;
+			_miningProgress = 0f;
+			return;
+		}
 		bool flag = _mouse.IsButtonPressed(MouseButton.Left);
 		bool flag2 = flag && !_lastLeftButton;
 		_lastLeftButton = flag;

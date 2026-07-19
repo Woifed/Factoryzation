@@ -18,7 +18,7 @@ public class VoxelWorld : IDisposable
     // Мир заполнен блоками только от y=0 вверх (поверхность ~8..72,
     // деревья до ~87). Ниже этой границы чанки пустые — их не генерируем.
     // Один чанк запаса вниз, чтобы дно мира корректно отрисовывалось.
-    public const int MinChunkY = -1;
+    public const int MinChunkY = -2;
     public const int MaxChunkY = 3;
 
     private readonly ConcurrentDictionary<Vector3Int, Chunk> _chunks = new();
@@ -59,14 +59,48 @@ public class VoxelWorld : IDisposable
             }
         }
     }
-    private int _renderDistance = 64;
+    private int _renderDistance = 8;
     public int LoadedChunkCount => _chunks.Count;
 
     public int PendingGenCount
     {
         get
         {
-            lock (_genQueueSet) return _genQueueSet.Count;
+            int inSet;
+            int inChannel;
+            int inChunksCount;
+            string? sample = null;
+            lock (_genQueueSet)
+            {
+                inSet = _genQueueSet.Count;
+                // Split pending into two groups to pinpoint the stall:
+                //  - NOT in _chunks -> worker never picked it up (channel bug?)
+                //  - already in _chunks -> worker read it but failed to remove from set
+                int taken = 0, takenIn = 0;
+                var sbOut = new System.Text.StringBuilder();
+                var sbIn = new System.Text.StringBuilder();
+                foreach (var c in _genQueueSet)
+                {
+                    bool inChunks = _chunks.ContainsKey(c);
+                    if (!inChunks && taken < 8)
+                    {
+                        sbOut.Append($"({c.X},{c.Y},{c.Z}) ");
+                        taken++;
+                    }
+                    else if (inChunks && takenIn < 8)
+                    {
+                        sbIn.Append($"({c.X},{c.Y},{c.Z}) ");
+                        takenIn++;
+                    }
+                }
+                sample = "NOT-in-_chunks: " + (taken == 0 ? "(none)" : sbOut.ToString())
+                      + " | ALREADY-in-_chunks: " + (takenIn == 0 ? "(none)" : sbIn.ToString());
+            }
+            inChunksCount = _chunks.Count;
+            try { inChannel = _genChannel.Reader.Count; }
+            catch { inChannel = -1; }
+            _profiler?.SetGenQueueStats(inSet, inChannel, sample, inChunksCount);
+            return inSet;
         }
     }
 
@@ -220,6 +254,13 @@ public class VoxelWorld : IDisposable
                         _genQueueSet.Remove(coord);
                     }
 
+                    // If another path (GetOrCreateChunk for a spawn column,
+                    // SetBlock, etc.) already generated this coord while it
+                    // was still buffered, just drop it. Skipping this let
+                    // the coord linger in _genQueueSet forever.
+                    if (_chunks.ContainsKey(coord))
+                        continue;
+
                     if (!_chunks.ContainsKey(coord))
                     {
                         try
@@ -228,32 +269,45 @@ public class VoxelWorld : IDisposable
                             var chunk = _generator.GenerateChunk(coord);
                             sw.Stop();
                             _profiler?.AddBackground("Gen", sw.Elapsed.TotalMilliseconds);
+                            _profiler?.AddGenTotal();
                             _chunks[coord] = chunk;
                             lock (_chunkLod)
                             {
                                 _chunkLod.TryAdd(coord, 0);
                             }
                             GrowWorldTrees(chunk, coord);
-                            // При первичной генерации соседей НЕ трогаем: они
-                            // сгенерируются и пометят себя dirty сами. RemeshNeighbors
-                            // раздул бы очередь мешей в ~6 раз (pending mesh 6862+).
                             EnqueueMesh(chunk);
+                            // Помечаем уже загруженных соседей dirty, чтобы они
+                            // перестроили грани на границе: иначе на стыке чанков
+                            // остаются лишние грани (сосед при мешинге этого чанка
+                            // ещё не был сгенерирован и вернул Air).
+                            for (int i = 0; i < NeighborOffsets.Length; i++)
+                            {
+                                var neighbor = coord + NeighborOffsets[i];
+                                if (_chunks.TryGetValue(neighbor, out var nChunk))
+                                {
+                                    nChunk.IsDirty = true;
+                                    EnqueueMesh(nChunk);
+                                }
+                            }
                             didWork = true;
                         }
                         catch (Exception ex)
                         {
+                            _profiler?.AddGenFailed();
                             Console.Error.WriteLine($"[VoxelWorld] chunk gen failed {coord}: {ex}");
                         }
                     }
-                    else
-                    {
-                        // Already loaded (e.g. requested concurrently). Drop the
-                        // duplicate offer so the backpressure counter stays honest.
-                        lock (_genQueueSet)
-                        {
-                            _genQueueSet.Remove(coord);
-                        }
-                    }
+        else
+        {
+            // Already loaded (e.g. requested concurrently). Drop the
+            // duplicate offer so the backpressure counter stays honest.
+            _profiler?.AddGenDuplicate();
+            lock (_genQueueSet)
+            {
+                _genQueueSet.Remove(coord);
+            }
+        }
                 }
 
                 if (didWork)
@@ -560,6 +614,20 @@ public class VoxelWorld : IDisposable
         // (и потребление памяти) не росла бесконечно.
         int genQueueLimit = 512;
 
+        // Когда все кольца вокруг уже загружены (movedChunk сбрасывает этот
+        // флаг при смене чанка) и игрок не перемещался — НЕ запускаем генерацию
+        // вообще. Без этого UpdateChunksAroundPlayer каждый кадр доливал бы
+        // координаты, пока очередь не заполнится, создавая бесконечную
+        // "догонялку": gen-воркеры крутятся на пределе (2.5+ ядра) вечно,
+        // хотя вокруг всё уже сгенерировано. Это и было причиной 80% CPU.
+        if (!movedChunk && _fullyLoadedR >= RenderDistance)
+        {
+            // Всё ещё доставляем пропущенные из-за backpressure грязные чанки,
+            // но новую генерацию не инициируем.
+            RequeueDirtyChunks();
+            return;
+        }
+
         // Чанки вокруг игрока генерируются равномерно (без "пустого сектора"
         // позади): ближайшие к взгляду получают лишь небольшой бонус
         // приоритета, но не исключаются. Проход по возрастанию радиуса.
@@ -570,10 +638,6 @@ public class VoxelWorld : IDisposable
         Span<(int ox, int oz, float pri)> ring = stackalloc (int, int, float)[8 * RenderDistance];
         for (int r = 1; r <= maxR; r++)
         {
-            int queued;
-            lock (_genQueueSet) queued = _genQueueSet.Count;
-            if (queued >= genQueueLimit) break;
-
             var ringCoords = _ringCache[r];
             int coordsCount = ringCoords.Count;
             if (coordsCount == 0) continue;
@@ -582,7 +646,16 @@ public class VoxelWorld : IDisposable
             // ring и вызовы ProcessChunkColumn целиком — это убирает почти всю
             // работу UpdateChunksAroundPlayer, когда мир вокруг загружен.
             if (r <= _fullyLoadedR)
+            {
+                // Всё кольцо уже загружено: помечаем следующее как загруженное,
+                // чтобы цепочка _fullyLoadedR росла даже если очередь заполнена
+                // и мы прервёмся по лимиту ниже (раньше здесь стоял break, из-за
+                // которого внешние кольца никогда не помечались и генерация
+                // циклилась бесконечно).
+                if (r == _fullyLoadedR + 1)
+                    _fullyLoadedR = r;
                 continue;
+            }
 
             int count = 0;
             for (int i = 0; i < coordsCount; i++)
@@ -613,6 +686,9 @@ public class VoxelWorld : IDisposable
 
             // Лимит проверяем ПОСЛЕ полного кольца: так все направления радиуса r
             // попадают в очередь, и позади не образуется стабильная "дыра".
+            // Break здесь НЕ мешает пометке _fullyLoadedR выше, т.к. она уже
+            // выполнена для этого и всех внутренних колец.
+            int queued;
             lock (_genQueueSet) queued = _genQueueSet.Count;
             if (queued >= genQueueLimit) break;
         }
@@ -664,6 +740,23 @@ public class VoxelWorld : IDisposable
             }
         }
         return addedAny;
+    }
+
+    /// <summary>
+    /// Синхронно генерирует ту же вертикальную колонну чанков, что
+    /// ProcessChunkColumn для данного базового чанка (тот же диапазон Y:
+    /// MinChunkY..MaxChunkY, с ограничением ±2 от playerChunk.Y). Используется
+    /// спавном, чтобы столбик игрока генерировался тем же методом/набором
+    /// чанков, что и остальной мир (иначе он визуально отличался бы).
+    /// </summary>
+    public void GenerateColumnSync(Vector3Int baseCoord)
+    {
+        int minY = System.Math.Max(MinChunkY, baseCoord.Y - 2);
+        int maxY = System.Math.Min(MaxChunkY, baseCoord.Y + 2);
+        for (int y = minY; y <= maxY; y++)
+        {
+            GetOrCreateChunk(new Vector3Int(baseCoord.X, y, baseCoord.Z));
+        }
     }
 
     private void EnsureRingCache(int maxR)
@@ -726,13 +819,24 @@ public class VoxelWorld : IDisposable
 
     private void EnqueueGeneration(Vector3Int coord)
     {
+        // Guard against a coord that is ALREADY generated (e.g. created
+        // synchronously by GetOrCreateChunk for a spawn column). Without
+        // this, ProcessChunkColumn can re-offer such a coord every frame
+        // for the far ring, and the worker drops it in the "already
+        // loaded" branch -> it never leaves the dedup set -> pending gen
+        // never drains -> infinite gen spin at 2.5+ cores.
+        if (_chunks.ContainsKey(coord))
+            return;
         bool added;
         lock (_genQueueSet)
         {
             added = _genQueueSet.Add(coord);
         }
         if (added)
+        {
+            _profiler?.AddGenEnqueue();
             _genChannel.Writer.TryWrite(coord);
+        }
     }
 
     private static readonly Vector3Int[] NeighborOffsets =
@@ -962,7 +1066,7 @@ public class VoxelWorld : IDisposable
         while (distance < maxDistance)
         {
             BlockId blockId = GetBlock(x, y, z);
-            if (blockId != BlockId.Air && blockId != BlockId.Water)
+            if (blockId != BlockId.Air && !BlockClassifier.IsFluid(blockId))
             {
                 var hitbox = BlockRegistry.GetHitbox(blockId);
                 ushort variant = GetVariant(x, y, z);

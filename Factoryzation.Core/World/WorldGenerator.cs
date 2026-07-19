@@ -1,6 +1,6 @@
 using System;
 using System.Numerics;
-using Factoryzation.Core.Math;
+using Vector3Int = Factoryzation.Core.Math.Vector3Int;
 
 namespace Factoryzation.Core.World;
 
@@ -9,8 +9,6 @@ public class WorldGeneratorSettings
     public int Seed { get; set; } = 42;
     public double TerrainFrequency { get; set; } = 0.005;
     public double TerrainHeight { get; set; } = 64;
-    public double CaveFrequency { get; set; } = 0.02;
-    public double CaveThreshold { get; set; } = 0.62;
     public int _seaLevel { get; set; } = 32;
     public int Octaves { get; set; } = 6;
     public double Persistence { get; set; } = 0.5;
@@ -24,12 +22,13 @@ public class WorldGenerator
 
     private readonly double _terrainFrequency;
     private readonly double _terrainHeight;
-    private readonly double _caveFrequency;
-    private readonly double _caveThreshold;
     private readonly int _seaLevel;
     private readonly int _octaves;
     private readonly double _persistence;
     private readonly double _lacunarity;
+
+    private readonly CaveGenerator _caveGenerator;
+    private readonly OreGenerator _oreGenerator;
 
     public WorldGenerator(int seed) : this(new WorldGeneratorSettings { Seed = seed })
     {
@@ -41,40 +40,13 @@ public class WorldGenerator
         _rng = new Random(settings.Seed);
         _terrainFrequency = settings.TerrainFrequency;
         _terrainHeight = settings.TerrainHeight;
-        _caveFrequency = settings.CaveFrequency;
-        _caveThreshold = settings.CaveThreshold;
         _seaLevel = settings._seaLevel;
         _octaves = settings.Octaves;
         _persistence = settings.Persistence;
         _lacunarity = settings.Lacunarity;
-    }
 
-    public Chunk GenerateChunk(Vector3Int coord)
-    {
-        var chunk = new Chunk(coord);
-
-        for (int z = 0; z < Chunk.Size; z++)
-        for (int x = 0; x < Chunk.Size; x++)
-        {
-            int worldX = coord.X * Chunk.Size + x;
-            int worldZ = coord.Z * Chunk.Size + z;
-
-            int surfaceHeight = GetSurfaceHeight(worldX, worldZ);
-
-            for (int y = 0; y < Chunk.Size; y++)
-            {
-                int worldY = coord.Y * Chunk.Size + y;
-
-                BlockId block = GenerateBlock(worldX, worldY, worldZ, surfaceHeight);
-                chunk.SetVoxel(x, y, z, block);
-            }
-        }
-
-        GenerateTrees(chunk, coord);
-
-        chunk.RecalculateEmpty();
-        chunk.IsDirty = true;
-        return chunk;
+        _caveGenerator = new CaveGenerator(settings.Seed, settings._seaLevel);
+        _oreGenerator = new OreGenerator(settings.Seed);
     }
 
     private int GetSurfaceHeight(int x, int z)
@@ -88,7 +60,51 @@ public class WorldGenerator
         return (int)(height * _terrainHeight) + 8;
     }
 
-    private BlockId GenerateBlock(int x, int y, int z, int surfaceHeight)
+    /// <summary>
+    /// Генерация чанка: ландшафт (камень/земля/трава) + вода на уровне моря.
+    /// </summary>
+    public Chunk GenerateChunk(Vector3Int coord)
+    {
+        var chunk = new Chunk(coord);
+
+        // Фаза 1: ландшафт + камень.
+        for (int z = 0; z < Chunk.Size; z++)
+        for (int x = 0; x < Chunk.Size; x++)
+        {
+            int worldX = coord.X * Chunk.Size + x;
+            int worldZ = coord.Z * Chunk.Size + z;
+
+            int surfaceHeight = GetSurfaceHeight(worldX, worldZ);
+
+            for (int y = 0; y < Chunk.Size; y++)
+            {
+                int worldY = coord.Y * Chunk.Size + y;
+                BlockId block = GenerateBaseBlock(worldX, worldY, worldZ, surfaceHeight);
+
+                if (block == BlockId.Dustone)
+                {
+                    if (_caveGenerator.IsCaveCarved(worldX, worldY, worldZ, surfaceHeight))
+                    {
+                        block = BlockId.Air;
+                    }
+                    else
+                    {
+                        block = _oreGenerator.GetOre(worldX, worldY, worldZ);
+                    }
+                }
+
+                chunk.SetVoxel(x, y, z, block);
+            }
+        }
+
+        GenerateTrees(chunk, coord);
+
+        chunk.RecalculateEmpty();
+        chunk.IsDirty = true;
+        return chunk;
+    }
+
+    private BlockId GenerateBaseBlock(int x, int y, int z, int surfaceHeight)
     {
         // Temporary parallel stone walls for testing wall-run
         if (z >= 0 && z < 100 && y >= 1 && y <= 120)
@@ -117,25 +133,7 @@ public class WorldGenerator
 
         if (y <= 2) return BlockId.Dustone;
 
-        if (y < surfaceHeight - 2)
-        {
-            double nx = (x + _seed) * _caveFrequency;
-            double ny = (y + _seed) * _caveFrequency;
-            double nz = (z + _seed) * _caveFrequency;
-
-            double caveNoise = Noise.Simplex3D(nx, ny, nz);
-            if (MathF.Abs((float)caveNoise) > _caveThreshold)
-                return BlockId.Air;
-        }
-
-        double oreNoise = Noise.Simplex3D(
-            x * 0.1 + 1000,
-            y * 0.1 + 1000,
-            z * 0.05);
-
-        if (oreNoise > 0.7) return BlockId.IronOre;
-        if (oreNoise > 0.6) return BlockId.CopperOre;
-        if (oreNoise < -0.7) return BlockId.CoalOre;
+        if (y <= -64) return BlockId.Air;
 
         return BlockId.Dustone;
     }

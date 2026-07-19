@@ -165,6 +165,11 @@ public sealed class MenuUI : IDisposable
                 SelectedGameMode = GameMode.Creative;
                 return true;
             }
+            if (HitTest(nx, ny, 0.37f, 0.58f, 0.32f, 0.06f))
+            {
+                SelectedGameMode = GameMode.Spectator;
+                return true;
+            }
 
             if (HitTest(nx, ny, -0.35f, -0.7f, 0.25f, 0.07f))
             {
@@ -448,6 +453,8 @@ public sealed class MenuUI : IDisposable
             SelectedGameMode == GameMode.Survival, time);
         DrawModeButton("CREATIVE", 0.01f, 0.58f, 0.32f, 0.06f,
             SelectedGameMode == GameMode.Creative, time);
+        DrawModeButton("SPECTATE", 0.37f, 0.58f, 0.32f, 0.06f,
+            SelectedGameMode == GameMode.Spectator, time);
 
         string seedText = "SEED: " + WorldSeed;
         float seedScale = 0.012f;

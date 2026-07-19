@@ -86,9 +86,12 @@ public partial class Game
 			case "/gm":
 				HandleGmCommand(array, okColor, vector, totalTime);
 				break;
-			case "/scale":
-				HandleScaleCommand(array, okColor, vector, totalTime);
-				break;
+		case "/scale":
+			HandleScaleCommand(array, okColor, vector, totalTime);
+			break;
+		case "/speed":
+			HandleSpeedCommand(array, okColor, vector, totalTime);
+			break;
 			default:
 				_chat.AddMessage("Unknown command: " + text2, vector, totalTime);
 				break;
@@ -178,7 +181,7 @@ public partial class Game
 	{
 		if (parts.Length < 2)
 		{
-			_chat.AddMessage("Usage: /gm <0|1>", errColor, time);
+			_chat.AddMessage("Usage: /gm <0|1|2>", errColor, time);
 			return;
 		}
 		string text = parts[1].ToLowerInvariant();
@@ -191,6 +194,11 @@ public partial class Game
 		{
 			SetGameMode(GameMode.Survival);
 			_chat.AddMessage("Game mode set to survival", okColor, time);
+		}
+		else if (text == "2" || text == "spectator" || text == "spec")
+		{
+			SetGameMode(GameMode.Spectator);
+			_chat.AddMessage("Game mode set to spectator", okColor, time);
 		}
 		else
 		{
@@ -225,6 +233,10 @@ public partial class Game
 			{
 				_openStorage = null;
 			}
+			if (mode == GameMode.Spectator && _ecs != null)
+				_ecs.SetPlayerFlying(true);
+			else if (mode != GameMode.Spectator && _ecs != null)
+				_ecs.SetPlayerFlying(false);
 		}
 	}
 
@@ -266,5 +278,37 @@ public partial class Game
 			entity.Set<CPlayerScale>(component);
 			_chat.AddMessage($"Scale set to {num:F2}x ({num * 180f:F0} cm)", okColor, time);
 		}
+	}
+
+	private void HandleSpeedCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+	{
+		if (parts.Length < 2)
+		{
+			_chat.AddMessage("Usage: /speed <value>  (e.g. /speed 2  |  /speed 2x  |  /speed 0.5)", errColor, time);
+			return;
+		}
+		string text = parts[1];
+		float num;
+		if (text.EndsWith("x", StringComparison.OrdinalIgnoreCase))
+		{
+			string s = text.Substring(0, text.Length - 1);
+			if (!float.TryParse(s, CultureInfo.InvariantCulture, out var result) || result <= 0f)
+			{
+				_chat.AddMessage("Invalid multiplier. Use e.g. /speed 2x", errColor, time);
+				return;
+			}
+			num = result;
+		}
+		else
+		{
+			if (!float.TryParse(text, CultureInfo.InvariantCulture, out var result2) || result2 <= 0f)
+			{
+				_chat.AddMessage("Invalid speed. Use a positive number, e.g. /speed 2", errColor, time);
+				return;
+			}
+			num = result2;
+		}
+		_playerSpeedMultiplier = num;
+		_chat.AddMessage($"Player speed multiplier set to {num:F2}x", okColor, time);
 	}
 }

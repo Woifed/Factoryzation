@@ -111,7 +111,7 @@ public partial class Game
         {
             end = hitPoint;
             BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-            if (block != BlockId.Air && block != BlockId.Water && block != BlockId.Glass)
+            if (block != BlockId.Air && !BlockClassifier.IsFluid(block) && block != BlockId.Glass)
             {
                 BulletHoles.Add(normal: new Vector3(hitNormal.X, hitNormal.Y, hitNormal.Z), position: hitPoint);
             }

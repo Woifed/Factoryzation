@@ -267,6 +267,14 @@ public static class CollisionSystem
         }
     }
 
+    public static void UpdateNoClip(ArchWorld world, float dt)
+    {
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel) =>
+        {
+            pos.Value += vel.Value * dt;
+        });
+    }
+
     public static AABB GetBoundingBox(Vector3 position, float width, float height)
     {
         return new AABB(

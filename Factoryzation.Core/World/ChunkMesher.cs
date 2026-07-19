@@ -297,7 +297,7 @@ public static class ChunkMesher
             }
             else
             {
-                if (block == BlockId.Water)
+                if (BlockClassifier.IsFluid(block))
                 {
                     sizeX = 1.0f;
                     sizeY = blockSize;
@@ -350,7 +350,7 @@ public static class ChunkMesher
 
                 BlockId neighbor = getWorldBlock(wx, wy, wz);
 
-                if (block == BlockId.Water && neighbor == BlockId.Water) continue;
+                if (BlockClassifier.IsFluid(block) && BlockClassifier.IsFluid(neighbor)) continue;
 
                 float neighborAxisSize = GetAxisSize(neighbor, face);
 
@@ -388,22 +388,22 @@ public static class ChunkMesher
                 for (int v = 0; v < 4; v++)
                 {
                     float ao;
-                    if (block == BlockId.Water)
-                        ao = ComputeWaterDepth(getWorldBlock, originX + x, originY + y, originZ + z);
+                    if (BlockClassifier.IsFluid(block))
+                        ao = ComputeFluidDepth(getWorldBlock, originX + x, originY + y, originZ + z);
                     else
                         ao = ComputeVertexAO(getWorldBlock, originX + x, originY + y, originZ + z, face, v);
 
                     float uvU, uvV;
-                    if (block == BlockId.Water && face == 2)
+                    if (BlockClassifier.IsFluid(block) && face == 2)
                     {
-                        var edgeUV = ComputeWaterTopFaceEdgeUV(getWorldBlock, originX + x, originY + y, originZ + z, v);
-                        uvU = edgeUV.u;
-                        uvV = edgeUV.v;
+                        var edgeUV = ComputeFluidTopFaceEdgeUV(getWorldBlock, originX + x, originY + y, originZ + z, v);
+                        uvU = uMin + edgeUV.u * (uMax - uMin);
+                        uvV = vMin + edgeUV.v * (vMax - vMin);
                     }
-                    else if (block == BlockId.Water)
+                    else if (BlockClassifier.IsFluid(block))
                     {
-                        uvU = 0f;
-                        uvV = 0f;
+                        uvU = uMin + faceUV[v].u * (uMax - uMin);
+                        uvV = vMin + faceUV[v].v * (vMax - vMin);
                     }
                     else
                     {
@@ -472,7 +472,7 @@ public static class ChunkMesher
             for (int lx = 0; lx < step; lx++)
             {
                 BlockId b = chunk.GetVoxel(cx * step + lx, cy * step + ly, cz * step + lz);
-                if (b == BlockId.Air || b == BlockId.Water)
+                if (b == BlockId.Air || BlockClassifier.IsFluid(b))
                 {
                     airFound = true;
                     continue;
@@ -540,7 +540,7 @@ public static class ChunkMesher
                 }
 
                 if (neighbor != BlockId.Air && !neighborHasAir) continue;
-                if (block == BlockId.Water && neighbor == BlockId.Water && !neighborHasAir) continue;
+                if (BlockClassifier.IsFluid(block) && BlockClassifier.IsFluid(neighbor) && !neighborHasAir) continue;
 
                 uint baseIndex = (uint)verts.Count;
                 Vector3[] faceVerts = FaceVertices[face];
@@ -624,14 +624,14 @@ public static class ChunkMesher
         return id != BlockId.Air && BlockRegistry.IsSolid(id);
     }
 
-    private static float ComputeWaterDepth(
+    private static float ComputeFluidDepth(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz)
     {
         int depth = 0;
         for (int y = wy; y < wy + 8; y++)
         {
-            if (getWorldBlock(wx, y, wz) == BlockId.Water)
+            if (BlockClassifier.IsFluid(getWorldBlock(wx, y, wz)))
                 depth++;
             else
                 break;
@@ -640,7 +640,7 @@ public static class ChunkMesher
         return t < 0f ? 0f : (t > 1f ? 1f : t);
     }
 
-    private static (float u, float v) ComputeWaterTopFaceEdgeUV(
+    private static (float u, float v) ComputeFluidTopFaceEdgeUV(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz, int vertex)
     {

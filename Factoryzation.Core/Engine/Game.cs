@@ -38,6 +38,7 @@ public partial class Game : IDisposable
 	private MenuUI? _menu;
 
 	private readonly Profiler _profiler = new Profiler();
+	private bool _renderFrameOpen;
 
 	private VoxelWorld? _world;
 	private bool _applyingRemoteBlockChange;
@@ -140,6 +141,12 @@ public partial class Game : IDisposable
 	private Vector3 _lastSpeedPos;
 
 	private float _playerSpeed;
+
+	private readonly float[] _speedBuffer = new float[30];
+	private int _speedBufferIndex;
+	private bool _speedBufferFilled;
+
+	private float _playerSpeedMultiplier = 1f;
 
 	private const int HotbarSize = 9;
 
@@ -449,6 +456,10 @@ public partial class Game : IDisposable
 		{
 			_inventory.SetHotbarBlocks(new BlockId[9]);
 		}
+		if (mode == GameMode.Spectator && _ecs != null)
+		{
+			_ecs.SetPlayerFlying(true);
+		}
 		_selectedSlot = 0;
 		_gameState = GameState.Playing;
 		_menu.State = GameState.Playing;
@@ -464,12 +475,11 @@ public partial class Game : IDisposable
 	{
 		int x = (int)MathF.Floor(0f);
 		int z = (int)MathF.Floor(0f);
+		_world.GenerateColumnSync(new Vector3Int(x, 0, z));
 		for (int num = 128; num >= 0; num--)
 		{
-			int y = (int)MathF.Floor((float)num / 32f);
-			_world.GetOrCreateChunk(new Vector3Int(x, y, z));
 			BlockId block = _world.GetBlock(0, num, 0);
-			if (block != BlockId.Air && block != BlockId.Water)
+			if (block != BlockId.Air && !BlockClassifier.IsFluid(block))
 			{
 				return new Vector3(0.5f, (float)num + 2f, 0.5f);
 			}
@@ -533,6 +543,7 @@ public partial class Game : IDisposable
 				_profiler.EndFrame();
 				return;
 			}
+			_renderFrameOpen = true;
 			Vector3 zero = Vector3.Zero;
 
 			// A dead local player cannot act: skip movement, jump, shooting and
@@ -571,9 +582,16 @@ public partial class Game : IDisposable
 			bool flag2 = flag && !_lastSpaceState;
 			_lastSpaceState = flag;
 			bool flyHeld = false;
-			if (_gameMode == GameMode.Creative && _ecs != null)
+			bool isSpectator = _gameMode == GameMode.Spectator;
+			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null)
 			{
-				if (flag2)
+				if (isSpectator)
+				{
+					if (!_ecs.IsPlayerFlying())
+						_ecs.SetPlayerFlying(true);
+					flyHeld = true;
+				}
+				else if (flag2)
 				{
 					if (_doubleSpaceTimer > 0f)
 					{
@@ -586,7 +604,8 @@ public partial class Game : IDisposable
 						_doubleSpaceTimer = 0.3f;
 					}
 				}
-				_doubleSpaceTimer = MathF.Max(0f, _doubleSpaceTimer - num);
+				if (!isSpectator)
+					_doubleSpaceTimer = MathF.Max(0f, _doubleSpaceTimer - num);
 				if (_ecs.IsPlayerFlying())
 				{
 					flyHeld = true;
@@ -596,7 +615,7 @@ public partial class Game : IDisposable
 			bool flag4 = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
 			bool flyUpHeld = false;
 			bool flyDownHeld = false;
-			if (_gameMode == GameMode.Creative && _ecs != null && _ecs.IsPlayerFlying())
+			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null && _ecs.IsPlayerFlying())
 			{
 				flyUpHeld = flag;
 				flyDownHeld = flag4;
@@ -759,7 +778,7 @@ public partial class Game : IDisposable
 					windVector = Vector2.Zero;
 				}
 			}
-			float moveSpeedScale = ((_weather == WeatherType.Thunder) ? 0.8f : 1f);
+			float moveSpeedScale = ((_weather == WeatherType.Thunder) ? 0.8f : 1f) * _playerSpeedMultiplier;
 
 			while (_simAccumulator >= FixedStep && steps < maxSteps)
 			{
@@ -780,7 +799,7 @@ public partial class Game : IDisposable
 					_pendingRemoteJumps.Clear();
 				}
 
-			_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale);
+			_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale, _gameMode == GameMode.Spectator, _playerSpeedMultiplier);
 			if (_isHost)
 				RecordPlayerHistory(_totalTime);
 			steps++;
@@ -790,12 +809,21 @@ public partial class Game : IDisposable
 			Vector3Int hitBlock;
 			Vector3Int hitNormal;
 			Vector3 hitPoint;
-			if (FixedStep > 0f)
+			float num2 = Vector3.Distance(playerPosition, _lastSpeedPos);
+			float num3 = (steps > 0) ? (num2 / (FixedStep * steps)) : _playerSpeed;
+			_speedBuffer[_speedBufferIndex] = num3;
+			_speedBufferIndex = (_speedBufferIndex + 1) % _speedBuffer.Length;
+			if (_speedBufferIndex == 0)
 			{
-				float num2 = Vector3.Distance(playerPosition, _lastSpeedPos);
-				float num3 = num2 / FixedStep;
-				_playerSpeed = _playerSpeed * 0.9f + num3 * 0.1f;
+				_speedBufferFilled = true;
 			}
+			int count = _speedBufferFilled ? _speedBuffer.Length : _speedBufferIndex;
+			float speedSum = 0f;
+			for (int i = 0; i < count; i++)
+			{
+				speedSum += _speedBuffer[i];
+			}
+			_playerSpeed = speedSum / count;
 			_lastSpeedPos = playerPosition;
 			_ecs.UpdateItems(num, _world, _ecs.GetPlayerPosition(), _inventory);
 		_profiler.Mark("Update.Items");
@@ -804,7 +832,7 @@ public partial class Game : IDisposable
 			Vector3 vector2 = Vector3.Normalize(new Vector3(MathF.Cos(x2) * MathF.Cos(x), MathF.Sin(x2), MathF.Cos(x2) * MathF.Sin(x)));
 			float num4 = Vector3.Dot(vector2, _sunDir);
 			CEyePosition playerEyePosition2 = _ecs.GetPlayerEyePosition();
-			bool flag5 = _world.GetBlock((int)MathF.Floor(playerEyePosition2.Value.X), (int)MathF.Floor(playerEyePosition2.Value.Y), (int)MathF.Floor(playerEyePosition2.Value.Z)) == BlockId.Water;
+			bool flag5 = BlockClassifier.IsFluid(_world.GetBlock((int)MathF.Floor(playerEyePosition2.Value.X), (int)MathF.Floor(playerEyePosition2.Value.Y), (int)MathF.Floor(playerEyePosition2.Value.Z)));
 			bool flag6 = _world.Raycast(playerEyePosition2.Value, _sunDir, 200f, out hitNormal, out hitBlock, out hitPoint);
 			bool flag7 = _sunDir.Y > 0.05f;
 			if (num4 > 0.995f && !flag5 && !flag6 && flag7)
@@ -860,7 +888,13 @@ public partial class Game : IDisposable
 		{
 			Console.Error.WriteLine("[Game] Update error: " + ex.Message);
 		}
-		_profiler.EndFrame();
+		// Frame is finalized in OnRender (EndRenderFrame) so that the
+		// "Render.*" sections are included in the same per-frame breakdown.
+		if (!_renderFrameOpen)
+		{
+			_profiler.EndFrame();
+		}
+		_renderFrameOpen = false;
 	}
 
 	private void OnClose()

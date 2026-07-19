@@ -158,6 +158,7 @@ public sealed class GLRenderer : IDisposable
         _atlas = new TextureAtlas();
 
         byte[] waterData = WaterTexture.Generate(16);
+        byte[] lavaData = LavaTexture.Generate(16);
 
         _atlas.Load(_gl, [
             "Textures/dustone.png",
@@ -171,9 +172,12 @@ public sealed class GLRenderer : IDisposable
             "Textures/doordown.png",
             "Textures/doorup.png",
             "Textures/planks.png",
-            "Textures/frame.png"
+            "Textures/frame.png",
+            "Textures/coalore.png",
+            "Textures/copperore.png"
         ], 3, [
-            (waterData, 16)
+            (waterData, 16),
+            (lavaData, 16)
         ]);
         AtlasConfig.Init(_atlas!);
     }

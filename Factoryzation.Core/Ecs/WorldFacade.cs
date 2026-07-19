@@ -360,7 +360,7 @@ public sealed class WorldFacade : IDisposable
         return CollisionSystem.GetBoundingBox(pos.Value, width, height);
     }
 
-    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio, Vector2 wind, float moveSpeedScale)
+    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio, Vector2 wind, float moveSpeedScale, bool noClip = false, float speedScale = 1f)
     {
         // Apply jump events that were buffered for THIS exact simulation tick,
         // then run the deterministic system pipeline, and finally clear the
@@ -369,9 +369,12 @@ public sealed class WorldFacade : IDisposable
 
         PlayerInputSystem.Update(ArchWorld, dt);
         JumpSystem.Update(ArchWorld, dt);
-        GravitySystem.Update(ArchWorld, dt);
-        MovementSystem.Update(ArchWorld, dt, voxelWorld, wind, moveSpeedScale);
-        CollisionSystem.Update(ArchWorld, dt, voxelWorld);
+        GravitySystem.Update(ArchWorld, dt, speedScale);
+        MovementSystem.Update(ArchWorld, dt, voxelWorld, wind, moveSpeedScale, speedScale);
+        if (!noClip)
+            CollisionSystem.Update(ArchWorld, dt, voxelWorld);
+        else
+            CollisionSystem.UpdateNoClip(ArchWorld, dt);
         CameraSyncSystem.Update(ArchWorld, dt, aspectRatio);
 
         ClearAllJumpPressed();

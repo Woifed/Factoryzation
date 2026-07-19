@@ -51,7 +51,7 @@ public static class BlockClassifier
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsFluid(BlockId id)
-        => id == BlockId.Water;
+        => id == BlockId.Water || id == BlockId.Lava;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsReplaceable(BlockId id)
@@ -68,7 +68,7 @@ public static class BlockClassifier
         if (id == BlockId.Air || id == BlockId.Water || id == BlockId.Sapling ||
             id == BlockId.Wire || id == BlockId.Frame) return false;
         if (IsDoor(id) || IsBranchOrRoot(id) || IsTrunk(id)) return false;
-        if (id == BlockId.ConveyorBelt || id == BlockId.Assembler || id == BlockId.Bed) return false;
+        if (id == BlockId.ConveyorBelt || id == BlockId.Assembler) return false;
         if (IsCoverTarget(id)) return false;
         return BlockRegistry.IsSolid(id);
     }

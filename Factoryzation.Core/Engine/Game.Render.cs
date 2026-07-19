@@ -36,8 +36,10 @@ public partial class Game
 			}
 			else
 			{
+				_profiler.BeginRender();
 				if (_ecs == null || _renderer == null || _world == null)
 				{
+					_profiler.EndFrame();
 					return;
 				}
 				_profiler.Mark("Render.PrePass");
@@ -65,7 +67,8 @@ public partial class Game
 				int wx = (int)MathF.Floor(playerEyePosition.Value.X);
 				int wy = (int)MathF.Floor(playerEyePosition.Value.Y);
 				int wz = (int)MathF.Floor(playerEyePosition.Value.Z);
-				bool flag = _world.GetBlock(wx, wy, wz) == BlockId.Water;
+				bool flag = BlockClassifier.IsFluid(_world.GetBlock(wx, wy, wz));
+				bool inLava = _world.GetBlock(wx, wy, wz) == BlockId.Lava;
 				float dayFactor = SkyMath.ComputeDayFactor(_sunDir.Y);
 				Vector3 vector = SkyMath.ComputeSkyColor(dayFactor);
 				Vector3 vector2 = SkyMath.ComputeSunsetColor(dayFactor);
@@ -76,8 +79,16 @@ public partial class Game
 				float num3 = SkyMath.ComputeDiffuse(dayFactor);
 				if (flag)
 				{
-					vector4 = new Vector3(0.15f, 0.35f, 0.6f);
-					num = 80f;
+					if (inLava)
+					{
+						vector4 = new Vector3(0.5f, 0.12f, 0.04f);
+						num = 60f;
+					}
+					else
+					{
+						vector4 = new Vector3(0.15f, 0.35f, 0.6f);
+						num = 80f;
+					}
 				}
 				if (_weather != WeatherType.Clear)
 				{
@@ -171,7 +182,7 @@ public partial class Game
 				}
 				_renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[9], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems(), _inventoryOpen ? _lastMousePos.X : (-1f), _inventoryOpen ? _lastMousePos.Y : (-1f), _window.Size.X, _window.Size.Y);
 				_profiler.Mark("Render.Hud");
-				if (flag)
+				if (flag && !inLava)
 				{
 					_renderer.RenderWaterOverlay(0.35f);
 				}
@@ -198,10 +209,11 @@ public partial class Game
 				{
 					_renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount, _dayTime, _playerSpeed);
 				}
-				string[] array = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
-				int selectedIndex = ((array.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, array.Length - 1) : 0);
-				_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, array, selectedIndex);
+			string[] array = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
+			int selectedIndex = ((array.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, array.Length - 1) : 0);
+			_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, array, selectedIndex);
 			}
+			_profiler.EndRenderFrame();
 		}
 		catch (Exception ex)
 		{

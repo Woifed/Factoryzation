@@ -52,6 +52,25 @@ void main() {
     vec3 normal = inNormal;
 
     bool isWater = inColor.b > 0.8 && inColor.r < 0.3 && inColor.g < 0.5;
+    bool isLava = inColor.r > 0.7f && inColor.g < 0.5f && inColor.b < 0.3f;
+
+    if (isLava) {
+        vec4 worldPosRaw = uModel * vec4(pos, 1.0);
+        vec2 wxz = worldPosRaw.xz;
+
+        float l1 = sin(wxz.x * 2.3 + uTime * 0.9) * 0.02;
+        float l2 = sin(wxz.y * 2.9 - uTime * 0.7) * 0.015;
+        float l3 = fbm(wxz * 1.4 + uTime * 0.25) * 0.03 - 0.015;
+        float displacement = l1 + l2 + l3;
+        displacement = clamp(displacement, -0.04f, 0.06f);
+        pos.y += displacement;
+
+        float dx = cos(wxz.x * 2.3 + uTime * 0.9) * 2.3 * 0.02
+                 + cos(wxz.x * 1.4 + uTime * 0.25) * 1.4 * 0.03;
+        float dz = cos(wxz.y * 2.9 - uTime * 0.7) * 2.9 * 0.015
+                 + cos(wxz.y * 1.4 + uTime * 0.25) * 1.4 * 0.03;
+        normal = normalize(vec3(-dx, 1.0, -dz));
+    }
 
     if (isWater) {
         vec4 worldPosRaw = uModel * vec4(pos, 1.0);

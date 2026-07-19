@@ -4,17 +4,18 @@ using System.Linq;
 
 namespace Factoryzation.Core.Engine;
 
-public static class ChatCommands
-{
-	private static readonly (string Name, string[] Args)[] CommandDefs = new(string, string[])[4]
+	public static class ChatCommands
 	{
-		("/weather", new string[4] { "clear", "rain", "thunder", "superrain" }),
-		("/time", new string[2] { "speed", "set" }),
-		("/gm", new string[2] { "0", "1" }),
-		("/scale", new string[1] { "set" })
-	};
+		private static readonly (string Name, string[] Args)[] CommandDefs = new(string, string[])[5]
+		{
+			("/weather", new string[4] { "clear", "rain", "thunder", "superrain" }),
+			("/time", new string[2] { "speed", "set" }),
+			("/gm", new string[3] { "0", "1", "2" }),
+			("/scale", new string[1] { "set" }),
+			("/speed", new string[4] { "0.5", "1", "2", "3" })
+		};
 
-	public static string[] GetSuggestions(string input)
+		public static string[] GetSuggestions(string input)
 	{
 		int num = input.LastIndexOf(' ');
 		string current = ((num >= 0) ? input.Substring(num + 1) : input);

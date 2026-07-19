@@ -166,6 +166,7 @@ void main() {
     color = mix(litGamma, fogGamma, fogFactor);
 
     bool isWater = fragColor.b > 0.8 && fragColor.r < 0.3 && fragColor.g < 0.5;
+    bool isLava = fragColor.r > 0.7 && fragColor.g < 0.5 && fragColor.b < 0.3;
 
     float alpha;
     if (isWater) {
@@ -272,6 +273,43 @@ void main() {
         alpha = clamp(alpha, 0.0, 1.0);
 
         color = finalColor;
+    } else if (isLava) {
+        vec2 lavaUV = fragWorldPos.xz;
+        float t = uTime;
+
+        // Slow rolling flow built from layered fbm.
+        float flow1 = fbm(lavaUV * 0.6 + vec2(t * 0.05, t * 0.03));
+        float flow2 = fbm(lavaUV * 1.7 - vec2(t * 0.08, t * 0.04));
+        float flow = flow1 * 0.6 + flow2 * 0.4;
+
+        // Hot cracks: bright veins where a high-frequency pattern dips low.
+        float cracks = fbm(lavaUV * 3.1 + vec2(-t * 0.12, t * 0.07));
+        float vein = smoothstep(0.45, 0.62, 1.0 - abs(cracks - 0.5) * 2.0);
+
+        // Crust: darker cooled rock where flow is low, glowing where flow is high.
+        float heat = clamp(flow * 0.7 + vein * 0.6, 0.0, 1.0);
+
+        vec3 coolColor = vec3(0.25, 0.06, 0.02);
+        vec3 hotColor = vec3(1.0, 0.55, 0.12);
+        vec3 emberColor = vec3(1.0, 0.85, 0.35);
+
+        vec3 lavaColor = mix(coolColor, hotColor, heat);
+        lavaColor = mix(lavaColor, emberColor, vein * 0.8);
+
+        // Emissive: lava ignores scene lighting and glows on its own.
+        float glow = 0.6 + heat * 0.9;
+        vec3 finalColor = lavaColor * glow;
+
+        // Slight pulsing.
+        finalColor *= 0.92 + 0.08 * sin(t * 1.3 + fragWorldPos.x * 0.5 + fragWorldPos.z * 0.5);
+
+        // Fog applied in gamma space like the rest of the scene.
+        vec3 lavaGamma = pow(finalColor, vec3(1.0 / 2.2));
+        vec3 lavaFogGamma = max(pow(uFogColor.rgb, vec3(1.0 / 2.2)), lavaGamma);
+        finalColor = mix(lavaGamma, lavaFogGamma, fogFactor);
+
+        color = finalColor;
+        alpha = 1.0;
     } else {
         alpha = texColor.a;
     }

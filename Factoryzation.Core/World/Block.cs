@@ -22,7 +22,6 @@ public enum BlockId : ushort
     FactoryBlock = 11,
     ConveyorBelt = 12,
     Assembler = 13,
-    Bed = 14,
     Glass = 15,
     Branch = 16,
     Sapling = 17,
@@ -45,7 +44,8 @@ public enum BlockId : ushort
     Root4 = 34,
     DoorDown = 35,
     DoorUp = 36,
-    Frame = 37
+    Frame = 37,
+    Lava = 41
 }
 
 public struct BlockData
@@ -122,7 +122,11 @@ public static class BlockRegistry
             Register(block);
         }
 
-        _blockArray = new BlockData[_blocks.Count + 1];
+        ushort maxId = 0;
+        foreach (var id in _blocks.Keys)
+            maxId = System.Math.Max(maxId, (ushort)id);
+
+        _blockArray = new BlockData[maxId + 1];
         foreach (var kvp in _blocks)
             _blockArray[(ushort)kvp.Key] = kvp.Value;
     }

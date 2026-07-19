@@ -266,7 +266,7 @@ public class FallingTreeManager
                     int bz = (int)MathF.Floor(_blocks[i].Position.Z);
 
                     BlockId cell = world.GetBlock(bx, by, bz);
-                    if (cell != BlockId.Air && cell != BlockId.Water)
+                    if (cell != BlockId.Air && !BlockClassifier.IsFluid(cell))
                     {
                         shouldStop = true;
                         break;
