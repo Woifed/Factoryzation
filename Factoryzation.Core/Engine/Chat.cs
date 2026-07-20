@@ -10,9 +10,9 @@ public readonly struct ChatMessage
     public readonly Vector3 Color;
     public readonly float Time;
 
-    public ChatMessage(string text, Vector3 color, float time)
+    public ChatMessage(string messageText, Vector3 color, float time)
     {
-        Text = text;
+        Text = messageText;
         Color = color;
         Time = time;
     }
@@ -58,25 +58,25 @@ public sealed class Chat
             Input = Input.Substring(0, Input.Length - 1);
     }
 
-    public void SetInput(string value)
+    public void SetInput(string newInput)
     {
-        if (value == null) value = "";
-        if (value.Length > MaxInputLength)
-            value = value.Substring(0, MaxInputLength);
-        Input = value;
+        if (newInput == null) newInput = "";
+        if (newInput.Length > MaxInputLength)
+            newInput = newInput.Substring(0, MaxInputLength);
+        Input = newInput;
     }
 
     public string Submit()
     {
-        string text = Input;
+        string submittedText = Input;
         Input = "";
         IsOpen = false;
-        return text;
+        return submittedText;
     }
 
-    public void AddMessage(string text, Vector3 color, float time)
+    public void AddMessage(string messageText, Vector3 color, float time)
     {
-        _messages.Add(new ChatMessage(text, color, time));
+        _messages.Add(new ChatMessage(messageText, color, time));
         if (_messages.Count > MaxMessages)
             _messages.RemoveAt(0);
     }

@@ -103,10 +103,10 @@ public sealed class Chunk
         return _voxels[Index(x, y, z)];
     }
 
-    public void SetVoxelBatch(uint[] data)
+    public void SetVoxelBatch(uint[] voxelData)
     {
-        if (data.Length != Volume) return;
-        Buffer.BlockCopy(data, 0, _voxels, 0, Volume * sizeof(uint));
+        if (voxelData.Length != Volume) return;
+        Buffer.BlockCopy(voxelData, 0, _voxels, 0, Volume * sizeof(uint));
         IsDirty = true;
         RecalculateNonAirCount();
     }
@@ -120,12 +120,12 @@ public sealed class Chunk
 
     private void RecalculateNonAirCount()
     {
-        int count = 0;
+        int nonAirCount = 0;
         for (int i = 0; i < Volume; i++)
         {
-            if (_voxels[i] != 0) count++;
+            if (_voxels[i] != 0) nonAirCount++;
         }
-        _nonAirCount = count;
+        _nonAirCount = nonAirCount;
     }
 
     public static int LocalToWorldIndex(int localX, int localY, int localZ)

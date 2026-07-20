@@ -38,7 +38,7 @@ public sealed class TextRenderer
         _gl.BindVertexArray(_vao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
 
-        float[] v = [
+        float[] quadVertices = [
             x, y, r, g, b, a,
             x + w, y, r, g, b, a,
             x + w, y + h, r, g, b, a,
@@ -46,8 +46,8 @@ public sealed class TextRenderer
             x + w, y + h, r, g, b, a,
             x, y + h, r, g, b, a,
         ];
-        fixed (float* p = v)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(v.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
+        fixed (float* p = quadVertices)
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(quadVertices.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
         _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 24, (void*)0);
         _gl.EnableVertexAttribArray(0);
         _gl.VertexAttribPointer(1, 4, VertexAttribPointerType.Float, false, 24, (void*)8);
@@ -70,7 +70,7 @@ public sealed class TextRenderer
         float baseline = oy - _font.AscentUnits(scale);
         float penX = ox;
 
-        var verts = new List<float>(text.Length * 48);
+        var vertices = new List<float>(text.Length * 48);
         for (int i = 0; i < text.Length; i++)
         {
             char ch = text[i];
@@ -83,12 +83,12 @@ public sealed class TextRenderer
                     float xr = xl + glyph.Width * rs;
                     float yb = yt - glyph.Height * rs;
 
-                    AddVertex(verts, xl, yb, glyph.U0, glyph.V1, r, g, b, a);
-                    AddVertex(verts, xr, yb, glyph.U1, glyph.V1, r, g, b, a);
-                    AddVertex(verts, xr, yt, glyph.U1, glyph.V0, r, g, b, a);
-                    AddVertex(verts, xl, yb, glyph.U0, glyph.V1, r, g, b, a);
-                    AddVertex(verts, xr, yt, glyph.U1, glyph.V0, r, g, b, a);
-                    AddVertex(verts, xl, yt, glyph.U0, glyph.V0, r, g, b, a);
+                    AddVertex(vertices, xl, yb, glyph.U0, glyph.V1, r, g, b, a);
+                    AddVertex(vertices, xr, yb, glyph.U1, glyph.V1, r, g, b, a);
+                    AddVertex(vertices, xr, yt, glyph.U1, glyph.V0, r, g, b, a);
+                    AddVertex(vertices, xl, yb, glyph.U0, glyph.V1, r, g, b, a);
+                    AddVertex(vertices, xr, yt, glyph.U1, glyph.V0, r, g, b, a);
+                    AddVertex(vertices, xl, yt, glyph.U0, glyph.V0, r, g, b, a);
                 }
                 penX += glyph.Advance * rs;
             }
@@ -98,15 +98,15 @@ public sealed class TextRenderer
             }
         }
 
-        if (verts.Count == 0) return;
+        if (vertices.Count == 0) return;
 
         _gl.UseProgram(_textProgram);
         _gl.BindVertexArray(_textVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _textVbo);
 
-        float[] arr = verts.ToArray();
-        fixed (float* p = arr)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(arr.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
+        float[] vertexArray = vertices.ToArray();
+        fixed (float* p = vertexArray)
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(vertexArray.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
 
         _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 32, (void*)0);
         _gl.EnableVertexAttribArray(0);
@@ -119,7 +119,7 @@ public sealed class TextRenderer
         _gl.BindTexture(TextureTarget.Texture2D, _font.Texture);
         _gl.Uniform1(_uFontLoc, 0);
 
-        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(arr.Length / 8));
+        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(vertexArray.Length / 8));
 
         _gl.BindTexture(TextureTarget.Texture2D, 0);
 
@@ -128,10 +128,10 @@ public sealed class TextRenderer
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
     }
 
-    private static void AddVertex(List<float> v, float x, float y, float u, float w, float r, float g, float b, float a)
+    private static void AddVertex(List<float> vertices, float x, float y, float u, float w, float r, float g, float b, float a)
     {
-        v.Add(x); v.Add(y);
-        v.Add(u); v.Add(w);
-        v.Add(r); v.Add(g); v.Add(b); v.Add(a);
+        vertices.Add(x); vertices.Add(y);
+        vertices.Add(u); vertices.Add(w);
+        vertices.Add(r); vertices.Add(g); vertices.Add(b); vertices.Add(a);
     }
 }

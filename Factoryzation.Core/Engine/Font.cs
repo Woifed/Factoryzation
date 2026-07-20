@@ -128,10 +128,10 @@ public sealed class Font
 
     private static List<int> BuildCharset()
     {
-        var list = new List<int>();
-        for (int c = 0x20; c <= 0x7E; c++) list.Add(c);      // basic ASCII
-        for (int c = 0x0400; c <= 0x045F; c++) list.Add(c);  // Cyrillic
-        return list;
+        var codepointList = new List<int>();
+        for (int c = 0x20; c <= 0x7E; c++) codepointList.Add(c);      // basic ASCII
+        for (int c = 0x0400; c <= 0x045F; c++) codepointList.Add(c);  // Cyrillic
+        return codepointList;
     }
 
     public bool TryGetGlyph(char ch, out Glyph glyph)

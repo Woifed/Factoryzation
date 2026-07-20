@@ -93,15 +93,15 @@ public partial class Game
 							}
 							break;
 						}
-						string[] suggestions2 = ChatCommands.GetSuggestions(_chat.Input);
-						if (suggestions2.Length != 0)
+					string[] filteredSuggestions = ChatCommands.GetSuggestions(_chat.Input);
+					if (filteredSuggestions.Length != 0)
+					{
+						_chatSuggestionIndex--;
+						if (_chatSuggestionIndex < 0)
 						{
-							_chatSuggestionIndex--;
-							if (_chatSuggestionIndex < 0)
-							{
-								_chatSuggestionIndex = suggestions2.Length - 1;
-							}
+							_chatSuggestionIndex = filteredSuggestions.Length - 1;
 						}
+					}
 						break;
 					}
 					case Key.Down:
@@ -141,18 +141,18 @@ public partial class Game
 				goto case Key.Enter;
 			case Key.Enter:
 			{
-				string text = _chat.Submit();
-				_mouseCaptured = true;
-				if (_mouse != null)
-				{
-					_lastMousePos = _mouse.Position;
-					_mouse.Cursor.CursorMode = CursorMode.Disabled;
-				}
-				if (!string.IsNullOrWhiteSpace(text))
-				{
-					AddChatHistory(text);
-					ExecuteChatCommand(text);
-				}
+			string submittedText = _chat.Submit();
+			_mouseCaptured = true;
+			if (_mouse != null)
+			{
+				_lastMousePos = _mouse.Position;
+				_mouse.Cursor.CursorMode = CursorMode.Disabled;
+			}
+			if (!string.IsNullOrWhiteSpace(submittedText))
+			{
+				AddChatHistory(submittedText);
+				ExecuteChatCommand(submittedText);
+			}
 				_chatHistoryIndex = -1;
 				break;
 			}
@@ -236,10 +236,10 @@ public partial class Game
 			{
 				_wireframeMode = !_wireframeMode;
 				_renderer?.SetWireframeMode(_wireframeMode);
-				WeaponRenderer? weaponRenderer2 = _weaponRenderer;
-				if (weaponRenderer2 != null)
+				WeaponRenderer? reloadWeaponRenderer = _weaponRenderer;
+				if (reloadWeaponRenderer != null)
 				{
-					weaponRenderer2.WireframeMode = _wireframeMode;
+					reloadWeaponRenderer.WireframeMode = _wireframeMode;
 				}
 			}
 			else
@@ -263,26 +263,26 @@ public partial class Game
 		if (1 == 0)
 		{
 		}
-		int num = key switch
+		int slotFromKey = key switch
 		{
-			Key.Number1 => 0, 
-			Key.Number2 => 1, 
-			Key.Number3 => 2, 
-			Key.Number4 => 3, 
-			Key.Number5 => 4, 
-			Key.Number6 => 5, 
-			Key.Number7 => 6, 
-			Key.Number8 => 7, 
-			Key.Number9 => 8, 
-			_ => -1, 
+			Key.Number1 => 0,
+			Key.Number2 => 1,
+			Key.Number3 => 2,
+			Key.Number4 => 3,
+			Key.Number5 => 4,
+			Key.Number6 => 5,
+			Key.Number7 => 6,
+			Key.Number8 => 7,
+			Key.Number9 => 8,
+			_ => -1,
 		};
 		if (1 == 0)
 		{
 		}
-		int num2 = num;
-		if (num2 >= 0)
+		int selectedSlot = slotFromKey;
+		if (selectedSlot >= 0)
 		{
-			_selectedSlot = num2;
+			_selectedSlot = selectedSlot;
 		}
 		if (key == Key.R && IsHoldingWeapon())
 		{
@@ -355,19 +355,19 @@ public partial class Game
 				_window.Close();
 				return;
 			}
-		MenuUI? menu2 = _menu;
-		if (menu2 != null && menu2.StartGameRequested)
+		MenuUI? startMenu = _menu;
+		if (startMenu != null && startMenu.StartGameRequested)
 		{
 			_menu.StartGameRequested = false;
 			StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
 		}
-		MenuUI? menu3 = _menu;
-		if (menu3 != null && menu3.MultiplayerRequested)
+		MenuUI? multiplayerMenu = _menu;
+		if (multiplayerMenu != null && multiplayerMenu.MultiplayerRequested)
 		{
 			_menu.MultiplayerRequested = false;
 			StartMultiplayer(false, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
 		}
-		if (menu3 != null && menu3.HostGameRequested)
+		if (multiplayerMenu != null && multiplayerMenu.HostGameRequested)
 		{
 			_menu.HostGameRequested = false;
 			StartMultiplayer(true, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
@@ -375,14 +375,14 @@ public partial class Game
 	}
 		else if (_inventoryOpen && button == MouseButton.Left)
 		{
-			Vector2 position2 = mouse.Position;
+			Vector2 mousePos = mouse.Position;
 			bool lastClickStartedEmptyHanded = _inventory != null && !_inventory.HasHeldItem;
-			bool flag = _lastInventoryClickTime >= 0f && _totalTime - _lastInventoryClickTime <= 0.25f && _lastClickStartedEmptyHanded;
+			bool isDoubleClick = _lastInventoryClickTime >= 0f && _totalTime - _lastInventoryClickTime <= 0.25f && _lastClickStartedEmptyHanded;
 			_lastInventoryClickTime = _totalTime;
 			_lastClickStartedEmptyHanded = lastClickStartedEmptyHanded;
 			Storage storage;
 			int slot;
-			if (flag && _inventory.HasHeldItem)
+			if (isDoubleClick && _inventory.HasHeldItem)
 			{
 				_inventory.GatherHeld();
 				if (_openStorage != null)
@@ -390,7 +390,7 @@ public partial class Game
 					_inventory.GatherFromOther(_openStorage);
 				}
 			}
-			else if (_inventory != null && _inventory.HasHeldItem && TryGetInventorySlotAt(position2.X, position2.Y, _window.Size.X, _window.Size.Y, out storage, out slot) && storage != null && storage.CanAccept(slot, _inventory.HeldBlock, _inventory.HeldItem))
+			else if (_inventory != null && _inventory.HasHeldItem && TryGetInventorySlotAt(mousePos.X, mousePos.Y, _window.Size.X, _window.Size.Y, out storage, out slot) && storage != null && storage.CanAccept(slot, _inventory.HeldBlock, _inventory.HeldItem))
 			{
 				_isDragging = true;
 				_dragStorage = storage;
@@ -399,13 +399,13 @@ public partial class Game
 			}
 			else
 			{
-				HandleInventoryClick(position2.X, position2.Y, _window.Size.X, _window.Size.Y, rightClick: false, flag);
+				HandleInventoryClick(mousePos.X, mousePos.Y, _window.Size.X, _window.Size.Y, rightClick: false, isDoubleClick);
 			}
 		}
 		else if (_inventoryOpen && button == MouseButton.Right)
 		{
-			Vector2 position3 = mouse.Position;
-			HandleInventoryClick(position3.X, position3.Y, _window.Size.X, _window.Size.Y, rightClick: true);
+			Vector2 lastMousePosition = mouse.Position;
+			HandleInventoryClick(lastMousePosition.X, lastMousePosition.Y, _window.Size.X, _window.Size.Y, rightClick: true);
 		}
 	}
 
@@ -438,10 +438,10 @@ public partial class Game
 		}
 		if (_mouseCaptured)
 		{
-			float num = position.X - _lastMousePos.X;
-			float num2 = position.Y - _lastMousePos.Y;
-			_yaw += num * 0.2f;
-			_pitch -= num2 * 0.2f;
+			float deltaX = position.X - _lastMousePos.X;
+			float deltaY = position.Y - _lastMousePos.Y;
+			_yaw += deltaX * 0.2f;
+			_pitch -= deltaY * 0.2f;
 			_pitch = MathHelper.Clamp(_pitch, -89f, 89f);
 		}
 		_lastMousePos = position;
@@ -469,8 +469,8 @@ public partial class Game
 			}
 			if (_inventoryOpen && _openStorage != null)
 			{
-				int num = ((scroll.Y > 0f) ? (-1) : ((scroll.Y < 0f) ? 1 : 0));
-				_openScrollOffset += num;
+				int scrollStep = ((scroll.Y > 0f) ? (-1) : ((scroll.Y < 0f) ? 1 : 0));
+				_openScrollOffset += scrollStep;
 				if (_openScrollOffset < 0)
 				{
 					_openScrollOffset = 0;
@@ -478,10 +478,10 @@ public partial class Game
 			}
 			else
 			{
-				int num2 = ((scroll.Y > 0f) ? 1 : ((scroll.Y < 0f) ? (-1) : 0));
-				if (num2 != 0)
+				int slotStep = ((scroll.Y > 0f) ? 1 : ((scroll.Y < 0f) ? (-1) : 0));
+				if (slotStep != 0)
 				{
-					_selectedSlot = ((_selectedSlot - num2) % 9 + 9) % 9;
+					_selectedSlot = ((_selectedSlot - slotStep) % 9 + 9) % 9;
 				}
 			}
 		}

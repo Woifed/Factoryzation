@@ -40,9 +40,9 @@ public class FallingTreeManager
 
     public int ConsumeTrunkDrops()
     {
-        int count = _pendingTrunkDrops;
+        int pendingDrops = _pendingTrunkDrops;
         _pendingTrunkDrops = 0;
-        return count;
+        return pendingDrops;
     }
 
     public void TriggerTreeFall(int wx, int wy, int wz, VoxelWorld world)
@@ -289,9 +289,9 @@ public class FallingTreeManager
                 {
                     if (_blocks[i].IsActive)
                     {
-                        var b = _blocks[i];
-                        b.IsActive = false;
-                        _blocks[i] = b;
+                        var block = _blocks[i];
+                        block.IsActive = false;
+                        _blocks[i] = block;
                     }
                 }
             }

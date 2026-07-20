@@ -128,8 +128,8 @@ public sealed class Storage
         }
     }
 
-    private static bool SameKind(BlockId b1, ItemId i1, BlockId b2, ItemId i2)
-        => b1 == b2 && i1 == i2 && (b1 != BlockId.Air || i1 != ItemId.None);
+	private static bool SameKind(BlockId firstBlock, ItemId firstItem, BlockId secondBlock, ItemId secondItem)
+		=> firstBlock == secondBlock && firstItem == secondItem && (firstBlock != BlockId.Air || firstItem != ItemId.None);
 
     private int MaxStackOf(BlockId block, ItemId item)
     {

@@ -385,9 +385,9 @@ public partial class Game : IDisposable
 			}
 			_initialized = true;
 		}
-		catch (Exception value)
+		catch (Exception initEx)
 		{
-			Console.Error.WriteLine($"[Game] INIT FAILED: {value}");
+			Console.Error.WriteLine($"[Game] INIT FAILED: {initEx}");
 			throw;
 		}
 	}
@@ -476,12 +476,12 @@ public partial class Game : IDisposable
 		int x = (int)MathF.Floor(0f);
 		int z = (int)MathF.Floor(0f);
 		_world.GenerateColumnSync(new Vector3Int(x, 0, z));
-		for (int num = 128; num >= 0; num--)
+		for (int scanY = 128; scanY >= 0; scanY--)
 		{
-			BlockId block = _world.GetBlock(0, num, 0);
+			BlockId block = _world.GetBlock(0, scanY, 0);
 			if (block != BlockId.Air && !BlockClassifier.IsFluid(block))
 			{
-				return new Vector3(0.5f, (float)num + 2f, 0.5f);
+				return new Vector3(0.5f, (float)scanY + 2f, 0.5f);
 			}
 		}
 		return new Vector3(0.5f, 80f, 0.5f);
@@ -516,15 +516,15 @@ public partial class Game : IDisposable
 				_menu.MultiplayerStatus = _multiplayer.Status;
 			}
 			_profiler.Mark("Update.PollEvents");
-			float num = MathF.Min((float)dt, 0.1f);
-			_totalTime += num;
-			_dayTime += num * (1f / 60f) * _dayTimeMultiplier;
+			float frameDt = MathF.Min((float)dt, 0.1f);
+			_totalTime += frameDt;
+			_dayTime += frameDt * (1f / 60f) * _dayTimeMultiplier;
 			if (_dayTime >= 24f)
 			{
 				_dayTime -= 24f;
 			}
 			_sunDir = SkyMath.ComputeSunDirection(_dayTime);
-			_weatherManager.UpdateRainWeather(num);
+			_weatherManager.UpdateRainWeather(frameDt);
 			_frameCount++;
 			_fpsTimer += dt;
 			if (_fpsTimer >= 1.0)
@@ -544,7 +544,7 @@ public partial class Game : IDisposable
 				return;
 			}
 			_renderFrameOpen = true;
-			Vector3 zero = Vector3.Zero;
+			Vector3 moveDir = Vector3.Zero;
 
 			// A dead local player cannot act: skip movement, jump, shooting and
 			// any outbound command packets. Inbound packets (respawn) are still
@@ -563,24 +563,24 @@ public partial class Game : IDisposable
 			{
 				if (_keyboard.IsKeyPressed(Key.W))
 				{
-					zero.Z += 1f;
+					moveDir.Z += 1f;
 				}
 				if (_keyboard.IsKeyPressed(Key.S))
 				{
-					zero.Z -= 1f;
+					moveDir.Z -= 1f;
 				}
 				if (_keyboard.IsKeyPressed(Key.A))
 				{
-					zero.X -= 1f;
+					moveDir.X -= 1f;
 				}
 				if (_keyboard.IsKeyPressed(Key.D))
 				{
-					zero.X += 1f;
+					moveDir.X += 1f;
 				}
 			}
-			bool flag = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.Space) ?? false);
-			bool flag2 = flag && !_lastSpaceState;
-			_lastSpaceState = flag;
+			bool spaceHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.Space) ?? false);
+			bool spacePressed = spaceHeld && !_lastSpaceState;
+			_lastSpaceState = spaceHeld;
 			bool flyHeld = false;
 			bool isSpectator = _gameMode == GameMode.Spectator;
 			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null)
@@ -591,12 +591,12 @@ public partial class Game : IDisposable
 						_ecs.SetPlayerFlying(true);
 					flyHeld = true;
 				}
-				else if (flag2)
+				else if (spacePressed)
 				{
 					if (_doubleSpaceTimer > 0f)
 					{
-						bool flag3 = _ecs.IsPlayerFlying();
-						_ecs.SetPlayerFlying(!flag3);
+						bool wasFlying = _ecs.IsPlayerFlying();
+						_ecs.SetPlayerFlying(!wasFlying);
 						_doubleSpaceTimer = 0f;
 					}
 					else
@@ -605,31 +605,31 @@ public partial class Game : IDisposable
 					}
 				}
 				if (!isSpectator)
-					_doubleSpaceTimer = MathF.Max(0f, _doubleSpaceTimer - num);
+					_doubleSpaceTimer = MathF.Max(0f, _doubleSpaceTimer - frameDt);
 				if (_ecs.IsPlayerFlying())
 				{
 					flyHeld = true;
 				}
 			}
 			bool sprintHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ControlLeft) ?? false);
-			bool flag4 = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
+			bool crouchHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
 			bool flyUpHeld = false;
 			bool flyDownHeld = false;
 			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null && _ecs.IsPlayerFlying())
 			{
-				flyUpHeld = flag;
-				flyDownHeld = flag4;
+				flyUpHeld = spaceHeld;
+				flyDownHeld = crouchHeld;
 			}
-			if (flag2 && !flyHeld && !localDead)
+			if (spacePressed && !flyHeld && !localDead)
 			{
 				_pendingLocalJump = true;
 			}
 			CMoveInput playerInput = new CMoveInput
 			{
-				MoveDirection = zero,
+				MoveDirection = moveDir,
 				JumpPressed = false,
 				SprintHeld = sprintHeld,
-				CrouchHeld = flag4,
+				CrouchHeld = crouchHeld,
 				FlyHeld = flyHeld,
 				FlyUpHeld = flyUpHeld,
 				FlyDownHeld = flyDownHeld,
@@ -643,7 +643,7 @@ public partial class Game : IDisposable
 			{
 				if (!localDead)
 				{
-					if (flag2 && !flyHeld)
+					if (spacePressed && !flyHeld)
 					{
 						_multiplayer.SendJump();
 					}
@@ -721,7 +721,7 @@ public partial class Game : IDisposable
 					if (state.PlayerId == localId) continue;
 					_targetStates[state.PlayerId] = state;
 				}
-				_stateSyncTimer += num;
+				_stateSyncTimer += frameDt;
 				if (_stateSyncTimer >= StateSyncInterval)
 				{
 					_stateSyncTimer = 0f;
@@ -739,7 +739,7 @@ public partial class Game : IDisposable
 				}
 			if (_isHost)
 			{
-				TickRespawn(num);
+				TickRespawn(frameDt);
 			}
 			if (_multiplayer.HostLost)
 			{
@@ -747,7 +747,7 @@ public partial class Game : IDisposable
 			}
 
 		{
-			float t = 1f - MathF.Exp(-StateSyncLerp * num);
+			float t = 1f - MathF.Exp(-StateSyncLerp * frameDt);
 			foreach (var kv in _targetStates)
 			{
 				int id = kv.Key;
@@ -762,7 +762,7 @@ public partial class Game : IDisposable
 		}
 		}
 
-			_simAccumulator += num;
+			_simAccumulator += frameDt;
 			int maxSteps = 240;
 			int steps = 0;
 
@@ -809,9 +809,9 @@ public partial class Game : IDisposable
 			Vector3Int hitBlock;
 			Vector3Int hitNormal;
 			Vector3 hitPoint;
-			float num2 = Vector3.Distance(playerPosition, _lastSpeedPos);
-			float num3 = (steps > 0) ? (num2 / (FixedStep * steps)) : _playerSpeed;
-			_speedBuffer[_speedBufferIndex] = num3;
+			float distanceMoved = Vector3.Distance(playerPosition, _lastSpeedPos);
+			float instantSpeed = (steps > 0) ? (distanceMoved / (FixedStep * steps)) : _playerSpeed;
+			_speedBuffer[_speedBufferIndex] = instantSpeed;
 			_speedBufferIndex = (_speedBufferIndex + 1) % _speedBuffer.Length;
 			if (_speedBufferIndex == 0)
 			{
@@ -825,21 +825,21 @@ public partial class Game : IDisposable
 			}
 			_playerSpeed = speedSum / count;
 			_lastSpeedPos = playerPosition;
-			_ecs.UpdateItems(num, _world, _ecs.GetPlayerPosition(), _inventory);
+			_ecs.UpdateItems(frameDt, _world, _ecs.GetPlayerPosition(), _inventory);
 		_profiler.Mark("Update.Items");
-			float x = _yaw * ((float)System.Math.PI / 180f);
-			float x2 = _pitch * ((float)System.Math.PI / 180f);
-			Vector3 vector2 = Vector3.Normalize(new Vector3(MathF.Cos(x2) * MathF.Cos(x), MathF.Sin(x2), MathF.Cos(x2) * MathF.Sin(x)));
-			float num4 = Vector3.Dot(vector2, _sunDir);
-			CEyePosition playerEyePosition2 = _ecs.GetPlayerEyePosition();
-			bool flag5 = BlockClassifier.IsFluid(_world.GetBlock((int)MathF.Floor(playerEyePosition2.Value.X), (int)MathF.Floor(playerEyePosition2.Value.Y), (int)MathF.Floor(playerEyePosition2.Value.Z)));
-			bool flag6 = _world.Raycast(playerEyePosition2.Value, _sunDir, 200f, out hitNormal, out hitBlock, out hitPoint);
-			bool flag7 = _sunDir.Y > 0.05f;
-			if (num4 > 0.995f && !flag5 && !flag6 && flag7)
+			float yawRad = _yaw * ((float)System.Math.PI / 180f);
+			float pitchRad = _pitch * ((float)System.Math.PI / 180f);
+			Vector3 lookDir = Vector3.Normalize(new Vector3(MathF.Cos(pitchRad) * MathF.Cos(yawRad), MathF.Sin(pitchRad), MathF.Cos(pitchRad) * MathF.Sin(yawRad)));
+			float sunDot = Vector3.Dot(lookDir, _sunDir);
+			CEyePosition cameraEyePosition = _ecs.GetPlayerEyePosition();
+			bool eyeInFluid = BlockClassifier.IsFluid(_world.GetBlock((int)MathF.Floor(cameraEyePosition.Value.X), (int)MathF.Floor(cameraEyePosition.Value.Y), (int)MathF.Floor(cameraEyePosition.Value.Z)));
+			bool sunBlocked = _world.Raycast(cameraEyePosition.Value, _sunDir, 200f, out hitNormal, out hitBlock, out hitPoint);
+			bool sunUp = _sunDir.Y > 0.05f;
+			if (sunDot > 0.995f && !eyeInFluid && !sunBlocked && sunUp)
 			{
-				float num5 = MathHelper.Clamp((_sunDir.Y - 0.05f) / 0.5f, 0f, 1f);
-				_sunExposure = MathF.Min(2.5f * num5, _sunExposure + 0.4f * num5 * num);
-				_totalSunGazeTime += num * num5;
+				float gazeFrac = MathHelper.Clamp((_sunDir.Y - 0.05f) / 0.5f, 0f, 1f);
+				_sunExposure = MathF.Min(2.5f * gazeFrac, _sunExposure + 0.4f * gazeFrac * frameDt);
+				_totalSunGazeTime += frameDt * gazeFrac;
 				if (_totalSunGazeTime < 10f)
 				{
 					_permanentBurnIntensity = 0f;
@@ -850,38 +850,39 @@ public partial class Game : IDisposable
 				}
 				else
 				{
-					float num6 = (_totalSunGazeTime - 10f) / 50f;
-					_permanentBurnIntensity = 0.3f + num6 * 2.2f;
+					float burnProgress = (_totalSunGazeTime - 10f) / 50f;
+					_permanentBurnIntensity = 0.3f + burnProgress * 2.2f;
 				}
 			}
 			else
 			{
-				_sunExposure *= MathF.Exp(-0.04f * num);
+				_sunExposure *= MathF.Exp(-0.04f * frameDt);
 			}
-		_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition(), vector2);
-		_world.UpdateTreeGrowth(num, _ecs.GetPlayerPosition());
+		_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition(), lookDir);
+		_world.UpdateTreeGrowth(frameDt, _ecs.GetPlayerPosition());
 		_profiler.Mark($"Update.WorldChunks(pending gen {_world.PendingGenCount}, mesh {_world.PendingMeshCount})");
-			int num7 = _fallingTree?.ActiveCount ?? 0;
-			_fallingTree?.Update(num, _world);
-			if (num7 > 0 && (_fallingTree == null || _fallingTree.ActiveCount == 0) && _gameMode == GameMode.Survival)
+			int prevFallingCount = _fallingTree?.ActiveCount ?? 0;
+			_fallingTree?.Update(frameDt, _world);
+			if (prevFallingCount > 0 && (_fallingTree == null || _fallingTree.ActiveCount == 0) && _gameMode == GameMode.Survival)
 			{
-				int num8 = _fallingTree?.ConsumeTrunkDrops() ?? 0;
-				if (num8 > 0)
+				int remainingDrops = _fallingTree?.ConsumeTrunkDrops() ?? 0;
+				if (remainingDrops > 0)
 				{
 					Vector3 breakPivot = _fallingTree.BreakPivot;
 					Vector3 center = new Vector3(breakPivot.X, breakPivot.Y, breakPivot.Z);
-					while (num8 > 0)
+					while (remainingDrops > 0)
 					{
-						int num9 = System.Math.Min(num8, 64);
-						SpawnItemDrop(BlockId.Wood, center, num9);
-						num8 -= num9;
+						int batchCount = System.Math.Min(remainingDrops, 64);
+						SpawnItemDrop(BlockId.Wood, center, batchCount);
+						remainingDrops -= batchCount;
 					}
 				}
 			}
-			ProcessMining(num);
+			ProcessMining(frameDt);
 			UpdateTargetedBlock();
-			UpdateWeapon(num);
-			UpdateCombatState(num);
+			UpdateWeapon(frameDt);
+			UpdateCombatState(frameDt);
+			BulletHoles.Update(frameDt);
 			_profiler.Mark("Update.MiningWeaponCombat");
 		}
 		catch (Exception ex)

@@ -20,9 +20,9 @@ public partial class Game
 		foreach (var kv in _ecs.Players)
 		{
 			int id = kv.Key;
-			var e = kv.Value;
-			if (!e.IsAlive()) continue;
-			var h = e.Get<CHealth>();
+			var playerEntity = kv.Value;
+			if (!playerEntity.IsAlive()) continue;
+			var h = playerEntity.Get<CHealth>();
 			if (!h.Dead) continue;
 			h.RespawnTimer -= deltaTime;
 			if (h.RespawnTimer <= 0f)
@@ -33,7 +33,7 @@ public partial class Game
 			}
 			else
 			{
-				e.Set(h);
+				playerEntity.Set(h);
 			}
 		}
 	}
@@ -44,21 +44,21 @@ public partial class Game
 		foreach (var kv in _ecs.Players)
 		{
 			if (_ecs.IsPlayerDead(kv.Key)) continue;
-			var pos = kv.Value.Get<CPosition>().Value;
+			var playerPos = kv.Value.Get<CPosition>().Value;
 			var input = kv.Value.Get<CMoveInput>();
 			var scale = kv.Value.Get<CPlayerScale>();
-			float s = scale.Value;
-			float height = (input.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
-			float width = CollisionSystem.DefaultWidth * s;
-			if (!_playerHistory.TryGetValue(kv.Key, out var list))
+			float scaleFactor = scale.Value;
+			float height = (input.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * scaleFactor;
+			float width = CollisionSystem.DefaultWidth * scaleFactor;
+			if (!_playerHistory.TryGetValue(kv.Key, out var history))
 			{
-				list = new List<(float, Vector3, float, float)>();
-				_playerHistory[kv.Key] = list;
+				history = new List<(float, Vector3, float, float)>();
+				_playerHistory[kv.Key] = history;
 			}
-			list.Add(((float Time, Vector3 Pos, float Height, float Width))(time, pos, height, width));
+			history.Add(((float Time, Vector3 Pos, float Height, float Width))(time, playerPos, height, width));
 			// Drop snapshots older than the rewind window.
-			while (list.Count > 0 && time - list[0].Time > MaxHistorySeconds)
-				list.RemoveAt(0);
+			while (history.Count > 0 && time - history[0].Time > MaxHistorySeconds)
+				history.RemoveAt(0);
 		}
 	}
 
@@ -67,10 +67,10 @@ public partial class Game
 	// actually saw (lag compensation) rather than the live, desynced box.
 	private AABB GetHistoricalHitbox(int playerId, float time)
 	{
-		if (_playerHistory.TryGetValue(playerId, out var list) && list.Count > 0)
+		if (_playerHistory.TryGetValue(playerId, out var history) && history.Count > 0)
 		{
-			(float t, Vector3 pos, float height, float width) best = list[0];
-			foreach (var snap in list)
+			(float t, Vector3 pos, float height, float width) best = history[0];
+			foreach (var snap in history)
 			{
 				if (snap.Time <= time)
 					best = snap;

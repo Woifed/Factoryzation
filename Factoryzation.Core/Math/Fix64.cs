@@ -93,18 +93,18 @@ public readonly struct Fix64 : IEquatable<Fix64>, IComparable<Fix64>
             throw new DivideByZeroException();
 
         bool negative = (a.Raw < 0) ^ (b.Raw < 0);
-        ulong num = (ulong)(a.Raw < 0 ? -a.Raw : a.Raw);
-        ulong den = (ulong)(b.Raw < 0 ? -b.Raw : b.Raw);
+        ulong dividend = (ulong)(a.Raw < 0 ? -a.Raw : a.Raw);
+        ulong divisor = (ulong)(b.Raw < 0 ? -b.Raw : b.Raw);
 
         ulong quotient = 0;
-        ulong remainder = num % den;
-        quotient = (num / den) << FractionalBits;
+        ulong remainder = dividend % divisor;
+        quotient = (dividend / divisor) << FractionalBits;
 
         for (int i = 0; i < FractionalBits && remainder != 0; i++)
         {
             remainder <<= 1;
-            quotient |= (remainder / den) << (FractionalBits - 1 - i);
-            remainder %= den;
+            quotient |= (remainder / divisor) << (FractionalBits - 1 - i);
+            remainder %= divisor;
         }
 
         long signed = (long)quotient;

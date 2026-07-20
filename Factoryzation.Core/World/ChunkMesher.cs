@@ -605,8 +605,8 @@ public static class ChunkMesher
 
         if (side1 && side2) return 0.6f;
 
-        int count = (side1 ? 1 : 0) + (side2 ? 1 : 0) + (corner ? 1 : 0);
-        return count switch
+        int occluderCount = (side1 ? 1 : 0) + (side2 ? 1 : 0) + (corner ? 1 : 0);
+        return occluderCount switch
         {
             0 => 1.0f,
             1 => 0.85f,

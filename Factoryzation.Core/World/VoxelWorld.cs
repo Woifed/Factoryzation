@@ -548,9 +548,9 @@ public class VoxelWorld : IDisposable
 
     private void RequeueDirtyChunks()
     {
-        int count;
-        lock (_meshQueueSet) count = _meshQueueSet.Count;
-        if (count >= MeshQueueLimit) return;
+        int queuedMeshCount;
+        lock (_meshQueueSet) queuedMeshCount = _meshQueueSet.Count;
+        if (queuedMeshCount >= MeshQueueLimit) return;
 
         // Доставляем только пропущенные из-за backpressure dirty-чанки,
         // без полного перебора _chunks каждый кадр (O(1) по числу
@@ -565,8 +565,8 @@ public class VoxelWorld : IDisposable
 
         foreach (var coord in toRequeue)
         {
-            lock (_meshQueueSet) count = _meshQueueSet.Count;
-            if (count >= MeshQueueLimit) break;
+            lock (_meshQueueSet) queuedMeshCount = _meshQueueSet.Count;
+            if (queuedMeshCount >= MeshQueueLimit) break;
 
             Chunk? chunk = null;
             if (!_chunks.TryGetValue(coord, out chunk) || !chunk.IsDirty)
@@ -657,25 +657,25 @@ public class VoxelWorld : IDisposable
                 continue;
             }
 
-            int count = 0;
+            int ringEntryCount = 0;
             for (int i = 0; i < coordsCount; i++)
             {
                 var rc = ringCoords[i];
                 float lookBonus = hasLook ? (rc.ox * lookFlat.X + rc.oz * lookFlat.Y) * 0.5f : 0f;
                 float pri = -r + lookBonus;
-                ring[count++] = (rc.ox, rc.oz, pri);
+                ring[ringEntryCount++] = (rc.ox, rc.oz, pri);
             }
             // Сортировка по убыванию приоритета (ближайшие/перед взглядом — первые).
-            ring.Slice(0, count).Sort(RingPriorityComparer.Instance);
+            ring.Slice(0, ringEntryCount).Sort(RingPriorityComparer.Instance);
             // Важно: кольцо обрабатывается ЦЕЛИКОМ (все направления радиуса r),
             // иначе при заполнении очереди в неё попадут только чанки из начала
             // отсортированного списка (перед взглядом), а позади образуется
             // стабильная "дыра", которая никогда не сгенерируется.
             bool ringTouched = false;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < ringEntryCount; i++)
             {
-                var c = ring[i];
-                if (ProcessChunkColumn(playerChunk, c.ox, c.oz))
+                var ringEntry = ring[i];
+                if (ProcessChunkColumn(playerChunk, ringEntry.ox, ringEntry.oz))
                     ringTouched = true;
             }
 
@@ -766,15 +766,15 @@ public class VoxelWorld : IDisposable
         int r2 = maxR * maxR;
         for (int r = 0; r <= maxR; r++)
         {
-            var list = new List<(int ox, int oz)>();
+            var ringCoords = new List<(int ox, int oz)>();
             int circumference = 8 * r;
             for (int i = 0; i < circumference; i++)
             {
                 var (ox, oz) = SquareRingCoord(r, i);
                 if (ox * ox + oz * oz > r2) continue;
-                list.Add((ox, oz));
+                ringCoords.Add((ox, oz));
             }
-            _ringCache[r] = list;
+            _ringCache[r] = ringCoords;
         }
         _ringCacheMaxR = maxR;
     }
@@ -950,14 +950,14 @@ public class VoxelWorld : IDisposable
         }
     }
 
-    public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> result)
+    public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> output)
     {
-        result.Clear();
-        while (_updatedMeshes.TryDequeue(out var item))
+        output.Clear();
+        while (_updatedMeshes.TryDequeue(out var updatedMesh))
         {
-            result.Add(item);
+            output.Add(updatedMesh);
         }
-        return result.Count > 0;
+        return output.Count > 0;
     }
 
     public bool HasRemovedMesh(Vector3Int coord)

@@ -83,9 +83,9 @@ public static class ItemRegistry
         ));
     }
 
-    private static void Register(ItemData item)
+    private static void Register(ItemData itemData)
     {
-        _items[item.Id] = item;
+        _items[itemData.Id] = itemData;
     }
 
     private static void RegisterGun(ItemId id, GunData gun)

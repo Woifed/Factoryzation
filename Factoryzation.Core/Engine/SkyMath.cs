@@ -12,8 +12,8 @@ public static class SkyMath
 	{
 		float x = timeHours / 24f * 2f * (float)System.Math.PI - (float)System.Math.PI / 2f;
 		float y = MathF.Sin(x);
-		float x2 = MathF.Cos(x);
-		return Vector3.Normalize(new Vector3(x2, y, 0.3f));
+		float sunHorizontal = MathF.Cos(x);
+		return Vector3.Normalize(new Vector3(sunHorizontal, y, 0.3f));
 	}
 
 	public static float ComputeDayFactor(float sunY)
@@ -23,66 +23,66 @@ public static class SkyMath
 
 	public static Vector3 ComputeSkyColor(float dayFactor)
 	{
-		Vector3 value = new Vector3(0.74f, 0.86f, 0.96f);
-		Vector3 vector = new Vector3(0.85f, 0.55f, 0.35f);
-		Vector3 vector2 = new Vector3(0.02f, 0.02f, 0.08f);
+		Vector3 dayColor = new Vector3(0.74f, 0.86f, 0.96f);
+		Vector3 twilightColor = new Vector3(0.85f, 0.55f, 0.35f);
+		Vector3 nightColor = new Vector3(0.02f, 0.02f, 0.08f);
 		if (dayFactor > 0.6f)
 		{
-			return Vector3.Lerp(vector, value, (dayFactor - 0.6f) / 0.4f);
+			return Vector3.Lerp(twilightColor, dayColor, (dayFactor - 0.6f) / 0.4f);
 		}
 		if (dayFactor > 0.2f)
 		{
-			return Vector3.Lerp(vector2, vector, (dayFactor - 0.2f) / 0.4f);
+			return Vector3.Lerp(nightColor, twilightColor, (dayFactor - 0.2f) / 0.4f);
 		}
-		return vector2;
+		return nightColor;
 	}
 
 	public static Vector3 ComputeZenithColor(float dayFactor)
 	{
-		Vector3 value = new Vector3(0.35f, 0.55f, 0.92f);
-		Vector3 vector = new Vector3(0.15f, 0.1f, 0.25f);
-		Vector3 vector2 = new Vector3(0.005f, 0.005f, 0.03f);
+		Vector3 dayColor = new Vector3(0.35f, 0.55f, 0.92f);
+		Vector3 twilightColor = new Vector3(0.15f, 0.1f, 0.25f);
+		Vector3 nightColor = new Vector3(0.005f, 0.005f, 0.03f);
 		if (dayFactor > 0.6f)
 		{
-			return Vector3.Lerp(vector, value, (dayFactor - 0.6f) / 0.4f);
+			return Vector3.Lerp(twilightColor, dayColor, (dayFactor - 0.6f) / 0.4f);
 		}
 		if (dayFactor > 0.2f)
 		{
-			return Vector3.Lerp(vector2, vector, (dayFactor - 0.2f) / 0.4f);
+			return Vector3.Lerp(nightColor, twilightColor, (dayFactor - 0.2f) / 0.4f);
 		}
-		return vector2;
+		return nightColor;
 	}
 
 	public static Vector3 ComputeSunsetColor(float dayFactor)
 	{
-		Vector3 value = new Vector3(0.55f, 0.72f, 0.92f);
-		Vector3 vector = new Vector3(0.45f, 0.25f, 0.55f);
-		Vector3 vector2 = new Vector3(0.01f, 0.01f, 0.05f);
+		Vector3 dayColor = new Vector3(0.55f, 0.72f, 0.92f);
+		Vector3 twilightColor = new Vector3(0.45f, 0.25f, 0.55f);
+		Vector3 nightColor = new Vector3(0.01f, 0.01f, 0.05f);
 		if (dayFactor > 0.6f)
 		{
-			return Vector3.Lerp(vector, value, (dayFactor - 0.6f) / 0.4f);
+			return Vector3.Lerp(twilightColor, dayColor, (dayFactor - 0.6f) / 0.4f);
 		}
 		if (dayFactor > 0.2f)
 		{
-			return Vector3.Lerp(vector2, vector, (dayFactor - 0.2f) / 0.4f);
+			return Vector3.Lerp(nightColor, twilightColor, (dayFactor - 0.2f) / 0.4f);
 		}
-		return vector2;
+		return nightColor;
 	}
 
 	public static Vector3 ComputeFogColor(float dayFactor)
 	{
-		Vector3 value = new Vector3(0.52f, 0.73f, 0.92f);
-		Vector3 vector = new Vector3(0.75f, 0.45f, 0.3f);
-		Vector3 vector2 = new Vector3(0.01f, 0.01f, 0.05f);
+		Vector3 dayColor = new Vector3(0.52f, 0.73f, 0.92f);
+		Vector3 twilightColor = new Vector3(0.75f, 0.45f, 0.3f);
+		Vector3 nightColor = new Vector3(0.01f, 0.01f, 0.05f);
 		if (dayFactor > 0.6f)
 		{
-			return Vector3.Lerp(vector, value, (dayFactor - 0.6f) / 0.4f);
+			return Vector3.Lerp(twilightColor, dayColor, (dayFactor - 0.6f) / 0.4f);
 		}
 		if (dayFactor > 0.2f)
 		{
-			return Vector3.Lerp(vector2, vector, (dayFactor - 0.2f) / 0.4f);
+			return Vector3.Lerp(nightColor, twilightColor, (dayFactor - 0.2f) / 0.4f);
 		}
-		return vector2;
+		return nightColor;
 	}
 
 	public static float ComputeAmbient(float dayFactor)

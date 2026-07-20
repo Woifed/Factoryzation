@@ -18,8 +18,8 @@ public partial class Game
 	{
 		if (_chatHistory.Count != 0)
 		{
-			List<string> chatHistory = _chatHistory;
-			if (!(chatHistory[chatHistory.Count - 1] != command))
+			List<string> chatHistoryList = _chatHistory;
+			if (!(chatHistoryList[chatHistoryList.Count - 1] != command))
 			{
 				return;
 			}
@@ -33,15 +33,15 @@ public partial class Game
 		string[] suggestions = ChatCommands.GetSuggestions(input);
 		if (suggestions.Length != 0)
 		{
-			int num = _chatSuggestionIndex;
-			if (num < 0 || num >= suggestions.Length)
+			int suggestionIndex = _chatSuggestionIndex;
+			if (suggestionIndex < 0 || suggestionIndex >= suggestions.Length)
 			{
-				num = 0;
+				suggestionIndex = 0;
 			}
-			string text = suggestions[num];
-			int num2 = input.LastIndexOf(' ');
-			string text2 = ((num2 >= 0) ? input.Substring(0, num2 + 1) : "");
-			_chat.SetInput(text2 + text);
+			string suggestion = suggestions[suggestionIndex];
+			int lastSpaceIndex = input.LastIndexOf(' ');
+			string prefix = ((lastSpaceIndex >= 0) ? input.Substring(0, lastSpaceIndex + 1) : "");
+			_chat.SetInput(prefix + suggestion);
 			_chatSuggestionIndex = 0;
 		}
 	}
@@ -49,57 +49,57 @@ public partial class Game
 
 	private void ExecuteChatCommand(string raw)
 	{
-		string text = raw.Trim();
-		if (text.Length == 0)
+		string command = raw.Trim();
+		if (command.Length == 0)
 		{
 			return;
 		}
 		float totalTime = _totalTime;
-		Vector3 color = new Vector3(0.7f, 0.7f, 0.35f);
+		Vector3 chatColor = new Vector3(0.7f, 0.7f, 0.35f);
 		Vector3 okColor = new Vector3(0.4f, 1f, 0.4f);
-		Vector3 vector = new Vector3(1f, 0.35f, 0.35f);
-		Vector3 color2 = new Vector3(0.85f, 0.85f, 0.85f);
-		if (!text.StartsWith('/'))
+		Vector3 errorColor = new Vector3(1f, 0.35f, 0.35f);
+		Vector3 systemColor = new Vector3(0.85f, 0.85f, 0.85f);
+		if (!command.StartsWith('/'))
 		{
-			_chat.AddMessage(text, color2, totalTime);
+			_chat.AddMessage(command, systemColor, totalTime);
 			if (_isMultiplayer && _multiplayer != null)
-				_multiplayer.SendChat(text, _multiplayer.LocalPlayerId);
+				_multiplayer.SendChat(command, _multiplayer.LocalPlayerId);
 			return;
 		}
-		_chat.AddMessage(text, color, totalTime);
-		string[] array = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-		if (array.Length == 0)
+		_chat.AddMessage(command, chatColor, totalTime);
+		string[] tokens = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+		if (tokens.Length == 0)
 		{
 			return;
 		}
-		string text2 = array[0].ToLowerInvariant();
+		string commandName = tokens[0].ToLowerInvariant();
 		try
 		{
-			switch (text2)
+			switch (commandName)
 			{
 			case "/weather":
-				HandleWeatherCommand(array, okColor, vector, totalTime);
+				HandleWeatherCommand(tokens, okColor, errorColor, totalTime);
 				break;
 			case "/time":
-				HandleTimeCommand(array, okColor, vector, totalTime);
+				HandleTimeCommand(tokens, okColor, errorColor, totalTime);
 				break;
 			case "/gm":
-				HandleGmCommand(array, okColor, vector, totalTime);
+				HandleGmCommand(tokens, okColor, errorColor, totalTime);
 				break;
 		case "/scale":
-			HandleScaleCommand(array, okColor, vector, totalTime);
+			HandleScaleCommand(tokens, okColor, errorColor, totalTime);
 			break;
 		case "/speed":
-			HandleSpeedCommand(array, okColor, vector, totalTime);
+			HandleSpeedCommand(tokens, okColor, errorColor, totalTime);
 			break;
 			default:
-				_chat.AddMessage("Unknown command: " + text2, vector, totalTime);
+				_chat.AddMessage("Unknown command: " + commandName, errorColor, totalTime);
 				break;
 			}
 		}
 		catch (Exception ex)
 		{
-			_chat.AddMessage("Error: " + ex.Message, vector, totalTime);
+			_chat.AddMessage("Error: " + ex.Message, errorColor, totalTime);
 		}
 	}
 
@@ -110,8 +110,8 @@ public partial class Game
 			_chat.AddMessage("Usage: /weather <clear|rain|thunder>", errColor, time);
 			return;
 		}
-		string text = parts[1].ToLowerInvariant();
-		switch (text)
+		string weatherName = parts[1].ToLowerInvariant();
+		switch (weatherName)
 		{
 		case "clear":
 			_weather = WeatherType.Clear;
@@ -130,7 +130,7 @@ public partial class Game
 			_chat.AddMessage("Weather set to super rain", okColor, time);
 			break;
 		default:
-			_chat.AddMessage("Unknown weather: " + text, errColor, time);
+			_chat.AddMessage("Unknown weather: " + weatherName, errColor, time);
 			break;
 		}
 	}
@@ -142,38 +142,38 @@ public partial class Game
 			_chat.AddMessage("Usage: /time <speed|set> <value>", errColor, time);
 			return;
 		}
-		string text = parts[1].ToLowerInvariant();
-		if (text == "speed")
+		string subcommand = parts[1].ToLowerInvariant();
+		if (subcommand == "speed")
 		{
-			if (!float.TryParse(parts[2], CultureInfo.InvariantCulture, out var result) || result <= 0f)
+			if (!float.TryParse(parts[2], CultureInfo.InvariantCulture, out var parsedSpeed) || parsedSpeed <= 0f)
 			{
 				_chat.AddMessage("Invalid speed. Use a positive number, e.g. /time speed 2", errColor, time);
 				return;
 			}
-			_dayTimeMultiplier = result;
-			_chat.AddMessage($"Time speed set to {result}x", okColor, time);
+			_dayTimeMultiplier = parsedSpeed;
+			_chat.AddMessage($"Time speed set to {parsedSpeed}x", okColor, time);
 		}
-		else if (text == "set")
+		else if (subcommand == "set")
 		{
-			string text2 = parts[2];
-			if (text2.Length != 4 || !int.TryParse(text2, out var result2) || result2 < 0 || result2 > 2359)
+			string timeString = parts[2];
+			if (timeString.Length != 4 || !int.TryParse(timeString, out var parsedTime) || parsedTime < 0 || parsedTime > 2359)
 			{
 				_chat.AddMessage("Invalid time. Use HHMM, e.g. /time set 1000 or /time set 0300", errColor, time);
 				return;
 			}
-			int num = result2 / 100;
-			int num2 = result2 % 100;
-			if (num >= 24 || num2 >= 60)
+			int hours = parsedTime / 100;
+			int minutes = parsedTime % 100;
+			if (hours >= 24 || minutes >= 60)
 			{
 				_chat.AddMessage("Invalid time. Hours must be 00-23, minutes 00-59", errColor, time);
 				return;
 			}
-			_dayTime = (float)num + (float)num2 / 60f;
-			_chat.AddMessage($"Time set to {num:D2}:{num2:D2}", okColor, time);
+			_dayTime = (float)hours + (float)minutes / 60f;
+			_chat.AddMessage($"Time set to {hours:D2}:{minutes:D2}", okColor, time);
 		}
 		else
 		{
-			_chat.AddMessage("Unknown time subcommand: " + text, errColor, time);
+			_chat.AddMessage("Unknown time subcommand: " + subcommand, errColor, time);
 		}
 	}
 
@@ -184,25 +184,25 @@ public partial class Game
 			_chat.AddMessage("Usage: /gm <0|1|2>", errColor, time);
 			return;
 		}
-		string text = parts[1].ToLowerInvariant();
-		if (text == "1" || text == "creative")
+		string modeArg = parts[1].ToLowerInvariant();
+		if (modeArg == "1" || modeArg == "creative")
 		{
 			SetGameMode(GameMode.Creative);
 			_chat.AddMessage("Game mode set to creative", okColor, time);
 		}
-		else if (text == "0" || text == "survival")
+		else if (modeArg == "0" || modeArg == "survival")
 		{
 			SetGameMode(GameMode.Survival);
 			_chat.AddMessage("Game mode set to survival", okColor, time);
 		}
-		else if (text == "2" || text == "spectator" || text == "spec")
+		else if (modeArg == "2" || modeArg == "spectator" || modeArg == "spec")
 		{
 			SetGameMode(GameMode.Spectator);
 			_chat.AddMessage("Game mode set to spectator", okColor, time);
 		}
 		else
 		{
-			_chat.AddMessage("Unknown game mode: " + text, errColor, time);
+			_chat.AddMessage("Unknown game mode: " + modeArg, errColor, time);
 		}
 	}
 
@@ -247,36 +247,36 @@ public partial class Game
 			_chat.AddMessage("Usage: /scale set <value>  (cm, e.g. 180  |  multiplier, e.g. 2x)", errColor, time);
 			return;
 		}
-		string text = parts[2];
-		float num;
-		if (text.EndsWith("x", StringComparison.OrdinalIgnoreCase))
+		string valueText = parts[2];
+		float scaleMult;
+		if (valueText.EndsWith("x", StringComparison.OrdinalIgnoreCase))
 		{
-			string s = text.Substring(0, text.Length - 1);
-			if (!float.TryParse(s, CultureInfo.InvariantCulture, out var result) || result <= 0f)
+			string numText = valueText.Substring(0, valueText.Length - 1);
+			if (!float.TryParse(numText, CultureInfo.InvariantCulture, out var parsedMult) || parsedMult <= 0f)
 			{
 				_chat.AddMessage("Invalid multiplier. Use e.g. /scale set 2x", errColor, time);
 				return;
 			}
-			num = result;
+			scaleMult = parsedMult;
 		}
 		else
 		{
-			if (!float.TryParse(text, CultureInfo.InvariantCulture, out var result2) || result2 <= 0f)
+			if (!float.TryParse(valueText, CultureInfo.InvariantCulture, out var parsedCm) || parsedCm <= 0f)
 			{
 				_chat.AddMessage("Invalid height. Use cm (e.g. /scale set 180) or multiplier (e.g. /scale set 2x)", errColor, time);
 				return;
 			}
-			num = result2 / 180f;
+			scaleMult = parsedCm / 180f;
 		}
 		Entity entity = _ecs.GetPlayerEntity();
 		if (entity.IsAlive())
 		{
 			CPlayerScale component = entity.Get<CPlayerScale>()with
 			{
-				Value = num
+				Value = scaleMult
 			};
 			entity.Set<CPlayerScale>(component);
-			_chat.AddMessage($"Scale set to {num:F2}x ({num * 180f:F0} cm)", okColor, time);
+			_chat.AddMessage($"Scale set to {scaleMult:F2}x ({scaleMult * 180f:F0} cm)", okColor, time);
 		}
 	}
 
@@ -287,28 +287,28 @@ public partial class Game
 			_chat.AddMessage("Usage: /speed <value>  (e.g. /speed 2  |  /speed 2x  |  /speed 0.5)", errColor, time);
 			return;
 		}
-		string text = parts[1];
-		float num;
-		if (text.EndsWith("x", StringComparison.OrdinalIgnoreCase))
+		string valueText = parts[1];
+		float speedMult;
+		if (valueText.EndsWith("x", StringComparison.OrdinalIgnoreCase))
 		{
-			string s = text.Substring(0, text.Length - 1);
-			if (!float.TryParse(s, CultureInfo.InvariantCulture, out var result) || result <= 0f)
+			string numText = valueText.Substring(0, valueText.Length - 1);
+			if (!float.TryParse(numText, CultureInfo.InvariantCulture, out var parsedMult) || parsedMult <= 0f)
 			{
 				_chat.AddMessage("Invalid multiplier. Use e.g. /speed 2x", errColor, time);
 				return;
 			}
-			num = result;
+			speedMult = parsedMult;
 		}
 		else
 		{
-			if (!float.TryParse(text, CultureInfo.InvariantCulture, out var result2) || result2 <= 0f)
+			if (!float.TryParse(valueText, CultureInfo.InvariantCulture, out var parsedSpeed) || parsedSpeed <= 0f)
 			{
 				_chat.AddMessage("Invalid speed. Use a positive number, e.g. /speed 2", errColor, time);
 				return;
 			}
-			num = result2;
+			speedMult = parsedSpeed;
 		}
-		_playerSpeedMultiplier = num;
-		_chat.AddMessage($"Player speed multiplier set to {num:F2}x", okColor, time);
+		_playerSpeedMultiplier = speedMult;
+		_chat.AddMessage($"Player speed multiplier set to {speedMult:F2}x", okColor, time);
 	}
 }

@@ -189,10 +189,10 @@ public sealed class StairHitbox : BlockHitbox
         float slabY = upsideDown ? 0.5f : 0f;
         var slab = new AABB(new Vector3(0, slabY, 0), new Vector3(1, slabY + 0.5f, 1));
         var risers = GetRisers(variant);
-        var result = new List<AABB> { slab };
-        foreach (var r in risers)
-            result.Add(new AABB(r.min, r.max));
-        return result;
+        var boxes = new List<AABB> { slab };
+        foreach (var riser in risers)
+            boxes.Add(new AABB(riser.min, riser.max));
+        return boxes;
     }
 
     public override ReadOnlySpan<Vector3> GetWireframeVertices(ushort variant = 0)
@@ -390,20 +390,20 @@ public sealed class WireHitbox : BlockHitbox
         float cx = 0.5f - hw;
         float cz = 0.5f - hw;
 
-        var result = new List<AABB>();
+        var boxes = new List<AABB>();
 
-        result.Add(new AABB(
+        boxes.Add(new AABB(
             new Vector3(cx, cy - hb, cz),
             new Vector3(cx + w, cy + hb, cz + w)));
 
-        if (conn[0]) result.Add(new AABB(new Vector3(cx + w, cy - hb, cz), new Vector3(1, cy + hb, cz + w)));
-        if (conn[1]) result.Add(new AABB(new Vector3(0, cy - hb, cz), new Vector3(cx, cy + hb, cz + w)));
-        if (conn[2]) result.Add(new AABB(new Vector3(cx, cy + hb, cz), new Vector3(cx + w, 1, cz + w)));
-        if (conn[3]) result.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + w, cy - hb, cz + w)));
-        if (conn[4]) result.Add(new AABB(new Vector3(cx, cy - hb, cz + w), new Vector3(cx + w, cy + hb, 1)));
-        if (conn[5]) result.Add(new AABB(new Vector3(cx, cy - hb, 0), new Vector3(cx + w, cy + hb, cz)));
+        if (conn[0]) boxes.Add(new AABB(new Vector3(cx + w, cy - hb, cz), new Vector3(1, cy + hb, cz + w)));
+        if (conn[1]) boxes.Add(new AABB(new Vector3(0, cy - hb, cz), new Vector3(cx, cy + hb, cz + w)));
+        if (conn[2]) boxes.Add(new AABB(new Vector3(cx, cy + hb, cz), new Vector3(cx + w, 1, cz + w)));
+        if (conn[3]) boxes.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + w, cy - hb, cz + w)));
+        if (conn[4]) boxes.Add(new AABB(new Vector3(cx, cy - hb, cz + w), new Vector3(cx + w, cy + hb, 1)));
+        if (conn[5]) boxes.Add(new AABB(new Vector3(cx, cy - hb, 0), new Vector3(cx + w, cy + hb, cz)));
 
-        return result;
+        return boxes;
     }
 
     public override Vector3[] GetWireframeVertices(
@@ -502,20 +502,20 @@ public sealed class BranchHitbox : BlockHitbox
         float cx = 0.5f - hw + extraOffX;
         float cz = 0.5f - hw + extraOffZ;
 
-        var result = new List<AABB>();
+        var boxes = new List<AABB>();
 
-        result.Add(new AABB(
+        boxes.Add(new AABB(
             new Vector3(cx, 0, cz),
             new Vector3(cx + blockSize, blockSize, cz + blockSize)));
 
-        if (conn[0]) result.Add(new AABB(new Vector3(cx + blockSize, 0, cz), new Vector3(1, blockSize, cz + blockSize)));
-        if (conn[1]) result.Add(new AABB(new Vector3(0, 0, cz), new Vector3(cx, blockSize, cz + blockSize)));
-        if (conn[2]) result.Add(new AABB(new Vector3(cx, blockSize, cz), new Vector3(cx + blockSize, 1, cz + blockSize)));
-        if (conn[3]) result.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + blockSize, 0, cz + blockSize)));
-        if (conn[4]) result.Add(new AABB(new Vector3(cx, 0, cz + blockSize), new Vector3(cx + blockSize, blockSize, 1)));
-        if (conn[5]) result.Add(new AABB(new Vector3(cx, 0, 0), new Vector3(cx + blockSize, blockSize, cz)));
+        if (conn[0]) boxes.Add(new AABB(new Vector3(cx + blockSize, 0, cz), new Vector3(1, blockSize, cz + blockSize)));
+        if (conn[1]) boxes.Add(new AABB(new Vector3(0, 0, cz), new Vector3(cx, blockSize, cz + blockSize)));
+        if (conn[2]) boxes.Add(new AABB(new Vector3(cx, blockSize, cz), new Vector3(cx + blockSize, 1, cz + blockSize)));
+        if (conn[3]) boxes.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + blockSize, 0, cz + blockSize)));
+        if (conn[4]) boxes.Add(new AABB(new Vector3(cx, 0, cz + blockSize), new Vector3(cx + blockSize, blockSize, 1)));
+        if (conn[5]) boxes.Add(new AABB(new Vector3(cx, 0, 0), new Vector3(cx + blockSize, blockSize, cz)));
 
-        return result;
+        return boxes;
     }
 
     public override Vector3[] GetWireframeVertices(
@@ -603,20 +603,20 @@ public sealed class RootHitbox : BlockHitbox
         float cx = System.Math.Clamp(offsetX + extraOffX, 0f, 1.0f - blockSize);
         float cz = System.Math.Clamp(offsetZ + extraOffZ, 0f, 1.0f - blockSize);
 
-        var result = new List<AABB>();
+        var boxes = new List<AABB>();
 
-        result.Add(new AABB(
+        boxes.Add(new AABB(
             new Vector3(cx, 0, cz),
             new Vector3(cx + blockSize, blockSize, cz + blockSize)));
 
-        if (conn[0]) result.Add(new AABB(new Vector3(cx + blockSize, 0, cz), new Vector3(1, blockSize, cz + blockSize)));
-        if (conn[1]) result.Add(new AABB(new Vector3(0, 0, cz), new Vector3(cx, blockSize, cz + blockSize)));
-        if (conn[2]) result.Add(new AABB(new Vector3(cx, blockSize, cz), new Vector3(cx + blockSize, 1, cz + blockSize)));
-        if (conn[3]) result.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + blockSize, 0, cz + blockSize)));
-        if (conn[4]) result.Add(new AABB(new Vector3(cx, 0, cz + blockSize), new Vector3(cx + blockSize, blockSize, 1)));
-        if (conn[5]) result.Add(new AABB(new Vector3(cx, 0, 0), new Vector3(cx + blockSize, blockSize, cz)));
+        if (conn[0]) boxes.Add(new AABB(new Vector3(cx + blockSize, 0, cz), new Vector3(1, blockSize, cz + blockSize)));
+        if (conn[1]) boxes.Add(new AABB(new Vector3(0, 0, cz), new Vector3(cx, blockSize, cz + blockSize)));
+        if (conn[2]) boxes.Add(new AABB(new Vector3(cx, blockSize, cz), new Vector3(cx + blockSize, 1, cz + blockSize)));
+        if (conn[3]) boxes.Add(new AABB(new Vector3(cx, 0, cz), new Vector3(cx + blockSize, 0, cz + blockSize)));
+        if (conn[4]) boxes.Add(new AABB(new Vector3(cx, 0, cz + blockSize), new Vector3(cx + blockSize, blockSize, 1)));
+        if (conn[5]) boxes.Add(new AABB(new Vector3(cx, 0, 0), new Vector3(cx + blockSize, blockSize, cz)));
 
-        return result;
+        return boxes;
     }
 
     public override Vector3[] GetWireframeVertices(

@@ -158,12 +158,12 @@ public static class BlockRegistry
 
     public static int GetTextureIndex(BlockId id, int face)
     {
-        var data = Get(id);
+        var blockData = Get(id);
         return face switch
         {
-            2 => data.TopTex,
-            3 => data.BottomTex,
-            _ => data.SideTex
+            2 => blockData.TopTex,
+            3 => blockData.BottomTex,
+            _ => blockData.SideTex
         };
     }
 

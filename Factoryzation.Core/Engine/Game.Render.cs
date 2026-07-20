@@ -67,80 +67,80 @@ public partial class Game
 				int wx = (int)MathF.Floor(playerEyePosition.Value.X);
 				int wy = (int)MathF.Floor(playerEyePosition.Value.Y);
 				int wz = (int)MathF.Floor(playerEyePosition.Value.Z);
-				bool flag = BlockClassifier.IsFluid(_world.GetBlock(wx, wy, wz));
-				bool inLava = _world.GetBlock(wx, wy, wz) == BlockId.Lava;
-				float dayFactor = SkyMath.ComputeDayFactor(_sunDir.Y);
-				Vector3 vector = SkyMath.ComputeSkyColor(dayFactor);
-				Vector3 vector2 = SkyMath.ComputeSunsetColor(dayFactor);
-				Vector3 vector3 = SkyMath.ComputeZenithColor(dayFactor);
-				Vector3 vector4 = SkyMath.ComputeFogColor(dayFactor);
-				float num = 200f;
-				float num2 = SkyMath.ComputeAmbient(dayFactor);
-				float num3 = SkyMath.ComputeDiffuse(dayFactor);
-				if (flag)
+			bool inFluid = BlockClassifier.IsFluid(_world.GetBlock(wx, wy, wz));
+			bool inLava = _world.GetBlock(wx, wy, wz) == BlockId.Lava;
+			float dayFactor = SkyMath.ComputeDayFactor(_sunDir.Y);
+			Vector3 skyColor = SkyMath.ComputeSkyColor(dayFactor);
+			Vector3 sunsetColor = SkyMath.ComputeSunsetColor(dayFactor);
+			Vector3 zenithColor = SkyMath.ComputeZenithColor(dayFactor);
+			Vector3 fogColor = SkyMath.ComputeFogColor(dayFactor);
+			float fogDistance = 200f;
+			float ambient = SkyMath.ComputeAmbient(dayFactor);
+			float diffuse = SkyMath.ComputeDiffuse(dayFactor);
+			if (inFluid)
+			{
+				if (inLava)
 				{
-					if (inLava)
-					{
-						vector4 = new Vector3(0.5f, 0.12f, 0.04f);
-						num = 60f;
-					}
-					else
-					{
-						vector4 = new Vector3(0.15f, 0.35f, 0.6f);
-						num = 80f;
-					}
+					fogColor = new Vector3(0.5f, 0.12f, 0.04f);
+					fogDistance = 60f;
 				}
-				if (_weather != WeatherType.Clear)
+				else
 				{
-					bool flag2 = _weather == WeatherType.Thunder || _weather == WeatherType.SuperRain;
-					Vector3 value = new Vector3(0.42f, 0.46f, 0.5f);
-					float amount = (flag2 ? 0.85f : 0.7f);
-					vector = Vector3.Lerp(vector, value, amount);
-					vector4 = Vector3.Lerp(vector4, value, amount);
-					vector2 = Vector3.Lerp(vector2, value, amount);
-					vector3 = Vector3.Lerp(vector3, value, amount);
-					num2 *= (flag2 ? 0.55f : 0.7f);
-					num3 *= (flag2 ? 0.55f : 0.7f);
-					num = ((_weather != WeatherType.SuperRain) ? (num * (flag2 ? 0.5f : 0.6f)) : (num * 0.85f));
-					if (_lightningFlash > 0f)
-					{
-						Vector3 value2 = new Vector3(_lightningFlash);
-						vector = Vector3.Lerp(vector, value2, _lightningFlash);
-						vector4 = Vector3.Lerp(vector4, value2, _lightningFlash * 0.8f);
-						vector3 = Vector3.Lerp(vector3, value2, _lightningFlash);
-						num2 += _lightningFlash * 0.6f;
-						num3 += _lightningFlash * 0.6f;
-					}
+					fogColor = new Vector3(0.15f, 0.35f, 0.6f);
+					fogDistance = 80f;
 				}
-				_renderer.SetClearColor(vector.X, vector.Y, vector.Z);
-				float num4 = ((_weather == WeatherType.SuperRain) ? 1f : 0f);
-				_superRainBlur += (num4 - _superRainBlur) * (1f - MathF.Exp((0f - (float)dt) * 2f));
-				_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, vector4, num, _totalTime, num2, num3, vector, vector2, vector3, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur);
+			}
+			if (_weather != WeatherType.Clear)
+			{
+				bool isStorm = _weather == WeatherType.Thunder || _weather == WeatherType.SuperRain;
+				Vector3 overcastColor = new Vector3(0.42f, 0.46f, 0.5f);
+				float amount = (isStorm ? 0.85f : 0.7f);
+				skyColor = Vector3.Lerp(skyColor, overcastColor, amount);
+				fogColor = Vector3.Lerp(fogColor, overcastColor, amount);
+				sunsetColor = Vector3.Lerp(sunsetColor, overcastColor, amount);
+				zenithColor = Vector3.Lerp(zenithColor, overcastColor, amount);
+				ambient *= (isStorm ? 0.55f : 0.7f);
+				diffuse *= (isStorm ? 0.55f : 0.7f);
+				fogDistance = ((_weather != WeatherType.SuperRain) ? (fogDistance * (isStorm ? 0.5f : 0.6f)) : (fogDistance * 0.85f));
+				if (_lightningFlash > 0f)
+				{
+					Vector3 lightningColor = new Vector3(_lightningFlash);
+					skyColor = Vector3.Lerp(skyColor, lightningColor, _lightningFlash);
+					fogColor = Vector3.Lerp(fogColor, lightningColor, _lightningFlash * 0.8f);
+					zenithColor = Vector3.Lerp(zenithColor, lightningColor, _lightningFlash);
+					ambient += _lightningFlash * 0.6f;
+					diffuse += _lightningFlash * 0.6f;
+				}
+			}
+			_renderer.SetClearColor(skyColor.X, skyColor.Y, skyColor.Z);
+			float superRainTarget = ((_weather == WeatherType.SuperRain) ? 1f : 0f);
+			_superRainBlur += (superRainTarget - _superRainBlur) * (1f - MathF.Exp((0f - (float)dt) * 2f));
+			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur);
 				_profiler.Mark("Render.World");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
 				if (_weather != WeatherType.Clear && _rainRenderer != null)
 				{
 					float streakScale = ((_weather == WeatherType.SuperRain) ? 2.4f : 1f);
-					_rainRenderer.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value, num, (float)dt, _rainSpeed, _rainDensity, _rainWind, _world, streakScale);
+					_rainRenderer.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value, fogDistance, (float)dt, _rainSpeed, _rainDensity, _rainWind, _world, streakScale);
 				}
 				if (_fallingTree != null && _fallingTree.ActiveCount > 0)
 				{
-					_renderer.RenderFallingBlocks(playerMatrices.View, playerMatrices.Projection, _sunDir, vector4, num, _totalTime, _fallingTree.Blocks, num2, num3, _superRainBlur);
+					_renderer.RenderFallingBlocks(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, _fallingTree.Blocks, ambient, diffuse, _superRainBlur);
 				}
 				if (_ecs != null)
 				{
 					List<CDroppedItemRender> droppedItems = _ecs.GetDroppedItems(_totalTime);
 					if (droppedItems.Count > 0)
 					{
-						List<CDroppedItemRender> list = droppedItems.FindAll((CDroppedItemRender d) => d.Block != BlockId.Air);
-						List<CDroppedItemRender> list2 = droppedItems.FindAll((CDroppedItemRender d) => d.Block == BlockId.Air && d.Item != ItemId.None);
-						if (list.Count > 0)
+						List<CDroppedItemRender> blockDrops = droppedItems.FindAll((CDroppedItemRender d) => d.Block != BlockId.Air);
+						List<CDroppedItemRender> itemDrops = droppedItems.FindAll((CDroppedItemRender d) => d.Block == BlockId.Air && d.Item != ItemId.None);
+						if (blockDrops.Count > 0)
 						{
-							_renderer.RenderDroppedItems(playerMatrices.View, playerMatrices.Projection, _sunDir, vector4, num, _totalTime, list, num2, num3, _superRainBlur);
+							_renderer.RenderDroppedItems(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, blockDrops, ambient, diffuse, _superRainBlur);
 						}
-						if (list2.Count > 0 && _droppedItemRenderer != null)
+						if (itemDrops.Count > 0 && _droppedItemRenderer != null)
 						{
-							_droppedItemRenderer.RenderItems(list2, playerMatrices.View, playerMatrices.Projection);
+							_droppedItemRenderer.RenderItems(itemDrops, playerMatrices.View, playerMatrices.Projection);
 						}
 					}
 				}
@@ -157,13 +157,13 @@ public partial class Game
 						if (_ecs.IsPlayerDead(kv.Key)) continue;
 						float height = kv.Value.Get<CMoveInput>().CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight;
 						float width = CollisionSystem.DefaultWidth;
-						Vector3 pos = kv.Value.Get<CPosition>().Value;
+						Vector3 playerPos = kv.Value.Get<CPosition>().Value;
 						float healthFrac = MathHelper.Clamp(_ecs.GetPlayerHealth(kv.Key) / 100f, 0f, 1f);
-						Vector3 color = SkyMath.PlayerColor(kv.Key);
-						color = new Vector3(color.X * (0.4f + 0.6f * healthFrac), color.Y * (0.4f + 0.6f * healthFrac), color.Z * (0.4f + 0.6f * healthFrac));
+						Vector3 playerColor = SkyMath.PlayerColor(kv.Key);
+						playerColor = new Vector3(playerColor.X * (0.4f + 0.6f * healthFrac), playerColor.Y * (0.4f + 0.6f * healthFrac), playerColor.Z * (0.4f + 0.6f * healthFrac));
 						_renderer.RenderPlayer(playerMatrices.View, playerMatrices.Projection,
-							new Vector3(pos.X, pos.Y + height * 0.5f, pos.Z),
-							new Vector3(width, height, width), color);
+							new Vector3(playerPos.X, playerPos.Y + height * 0.5f, playerPos.Z),
+							new Vector3(width, height, width), playerColor);
 					}
 				}
 				_renderer.RenderCrosshair();
@@ -182,10 +182,10 @@ public partial class Game
 				}
 				_renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[9], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems(), _inventoryOpen ? _lastMousePos.X : (-1f), _inventoryOpen ? _lastMousePos.Y : (-1f), _window.Size.X, _window.Size.Y);
 				_profiler.Mark("Render.Hud");
-				if (flag && !inLava)
-				{
-					_renderer.RenderWaterOverlay(0.35f);
-				}
+			if (inFluid && !inLava)
+			{
+				_renderer.RenderWaterOverlay(0.35f);
+			}
 				_renderer.RenderAfterimage(MathF.Max(_sunExposure, _permanentBurnIntensity), _aspectRatio);
 				if (_inventoryOpen && _inventory != null)
 				{
@@ -194,13 +194,13 @@ public partial class Game
 					{
 						int heldCount = _inventory.HeldCount;
 						int count = _dragSlots.Count;
-						int num5 = heldCount / count;
-						int num6 = heldCount % count;
+						int perSlot = heldCount / count;
+						int remainder = heldCount % count;
 						dictionary = new Dictionary<int, int>(count);
-						for (int num7 = 0; num7 < count; num7++)
+						for (int i = 0; i < count; i++)
 						{
-							int value3 = ((num5 == 0) ? ((num7 < heldCount) ? 1 : 0) : (num5 + ((num7 >= count - num6) ? 1 : 0)));
-							dictionary[_dragSlots[num7]] = value3;
+							int slotCount = ((perSlot == 0) ? ((i < heldCount) ? 1 : 0) : (perSlot + ((i >= count - remainder) ? 1 : 0)));
+							dictionary[_dragSlots[i]] = slotCount;
 						}
 					}
 					_renderer.RenderInventory(_inventory.Grid, _openStorage, _totalTime, _openScrollOffset, _inventory.HeldBlock, _inventory.HeldItem, _inventory.HeldCount, _lastMousePos.X, _lastMousePos.Y, _window.Size.X, _window.Size.Y, _dragStorage, dictionary);
@@ -209,9 +209,9 @@ public partial class Game
 				{
 					_renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount, _dayTime, _playerSpeed);
 				}
-			string[] array = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
-			int selectedIndex = ((array.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, array.Length - 1) : 0);
-			_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, array, selectedIndex);
+			string[] suggestions = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
+			int selectedIndex = ((suggestions.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1) : 0);
+			_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selectedIndex);
 			}
 			_profiler.EndRenderFrame();
 		}

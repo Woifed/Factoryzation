@@ -46,22 +46,22 @@ public abstract class BlockMeshStrategy
         int wx, int wy, int wz,
         Vector3 subOrigin, Vector3 subSize)
     {
-        Faces result = Faces.None;
+        Faces visibleFaces = Faces.None;
 
         if (!ShouldCullFace(getWorldBlock, wx, wy, wz, 0, subOrigin.X + subSize.X))
-            result |= Faces.Right;
+            visibleFaces |= Faces.Right;
         if (!ShouldCullFace(getWorldBlock, wx, wy, wz, 1, subOrigin.X))
-            result |= Faces.Left;
+            visibleFaces |= Faces.Left;
         if (!ShouldCullFace(getWorldBlock, wx, wy, wz, 2, subOrigin.Y + subSize.Y))
-            result |= Faces.Top;
+            visibleFaces |= Faces.Top;
         if (!ShouldCullFace(getWorldBlock, wx, wy, wz, 3, subOrigin.Y))
-            result |= Faces.Bottom;
+            visibleFaces |= Faces.Bottom;
         if (!ShouldCullFace(getWorldBlock, wx, wy, wz, 4, subOrigin.Z + subSize.Z))
-            result |= Faces.Front;
+            visibleFaces |= Faces.Front;
         if (!ShouldCullFace(getWorldBlock, wx, wy, wz, 5, subOrigin.Z))
-            result |= Faces.Back;
+            visibleFaces |= Faces.Back;
 
-        return result;
+        return visibleFaces;
     }
 
     public abstract void GenerateMesh(

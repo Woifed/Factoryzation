@@ -251,15 +251,15 @@ public static class MovementSystem
             return new Vector3(wallParallel.X * wallRunSpeed, 0, wallParallel.Z * wallRunSpeed);
         }
 
-        float yawRad2 = input.Yaw * MathHelper.Deg2Rad;
-        Vector3 forward2 = new(MathF.Cos(yawRad2), 0, MathF.Sin(yawRad2));
-        Vector3 right2 = Vector3.Normalize(Vector3.Cross(forward2, Vector3.UnitY));
+		float strafeYawRad = input.Yaw * MathHelper.Deg2Rad;
+		Vector3 strafeForward = new(MathF.Cos(strafeYawRad), 0, MathF.Sin(strafeYawRad));
+		Vector3 strafeRight = Vector3.Normalize(Vector3.Cross(strafeForward, Vector3.UnitY));
 
-        Vector3 moveDir2 = forward2 * input.MoveDirection.Z + right2 * input.MoveDirection.X;
-        if (moveDir2.LengthSquared() > 0.001f)
-            moveDir2 = Vector3.Normalize(moveDir2);
+		Vector3 strafeMoveDir = strafeForward * input.MoveDirection.Z + strafeRight * input.MoveDirection.X;
+		if (strafeMoveDir.LengthSquared() > 0.001f)
+			strafeMoveDir = Vector3.Normalize(strafeMoveDir);
 
-        Vector3 result = moveDir2 * speed;
+		Vector3 result = strafeMoveDir * speed;
 
         if (parkour.WallJumpBoostTimer > 0)
             result += parkour.WallJumpKickVelocity;

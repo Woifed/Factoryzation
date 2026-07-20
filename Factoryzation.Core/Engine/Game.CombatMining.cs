@@ -19,8 +19,8 @@ public partial class Game
 		{
 			return false;
 		}
-		ItemId item = _inventory.GetItem(_selectedSlot);
-		ItemCategory category = ItemRegistry.Get(item).Category;
+		ItemId heldItem = _inventory.GetItem(_selectedSlot);
+		ItemCategory category = ItemRegistry.Get(heldItem).Category;
 		return category == ItemCategory.Weapon || category == ItemCategory.Gun;
 	}
 
@@ -51,20 +51,20 @@ public partial class Game
 			_isReloading = false;
 		}
 		ItemId heldWeaponId = GetHeldWeaponId();
-		int num = ((heldWeaponId != ItemId.None) ? ItemRegistry.GetMagazineSize(heldWeaponId) : 0);
-		int num2 = ((heldWeaponId != ItemId.None) ? GetAmmo(heldWeaponId) : 0);
+		int magazineSize = ((heldWeaponId != ItemId.None) ? ItemRegistry.GetMagazineSize(heldWeaponId) : 0);
+		int ammoCount = ((heldWeaponId != ItemId.None) ? GetAmmo(heldWeaponId) : 0);
 		_fireCooldown -= deltaTime;
 		if (leftDown && !_isReloading)
 		{
-			if (num > 0 && num2 <= 0)
+			if (magazineSize > 0 && ammoCount <= 0)
 			{
 				StartReload();
 			}
-			else if (num > 0 && _fireCooldown <= 0f && num2 > 0)
+			else if (magazineSize > 0 && _fireCooldown <= 0f && ammoCount > 0)
 			{
 				FireWeapon(heldWeaponId);
 			}
-			else if (num == 0 && _fireCooldown <= 0f)
+			else if (magazineSize == 0 && _fireCooldown <= 0f)
 			{
 				weaponRenderer.TriggerShoot();
 				float heldWeaponAttackSpeed = GetHeldWeaponAttackSpeed();
@@ -98,11 +98,11 @@ public partial class Game
         }
         CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
         (Vector3 Forward, Vector3 Right, Vector3 Up) effectiveOrientation = GetEffectiveOrientation();
-        Vector3 item = effectiveOrientation.Forward;
-        Vector3 item2 = effectiveOrientation.Right;
-        Vector3 item3 = effectiveOrientation.Up;
-        Vector3 start = playerEyePosition.Value + item * 0.6f + item2 * 0.22f - item3 * 0.18f;
-        Ray ray = new Ray(playerEyePosition.Value, item, 1000f);
+        Vector3 forward = effectiveOrientation.Forward;
+        Vector3 right = effectiveOrientation.Right;
+        Vector3 up = effectiveOrientation.Up;
+        Vector3 start = playerEyePosition.Value + forward * 0.6f + right * 0.22f - up * 0.18f;
+        Ray ray = new Ray(playerEyePosition.Value, forward, 1000f);
         Vector3 end;
 
         // Client-side block raycast is only used for the local visual tracer and
@@ -118,7 +118,7 @@ public partial class Game
         }
         else
         {
-            end = playerEyePosition.Value + item * 1000f;
+            end = playerEyePosition.Value + forward * 1000f;
         }
 
         _tracerRenderer.Spawn(start, end, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
@@ -206,11 +206,11 @@ public partial class Game
 		float sprayFactor = RecoilSprayFloor + (1f - RecoilSprayFloor) * MathF.Exp(-over / (autoInterval * 1.5f));
 
 		SprayPattern sprayPattern = GetSprayPattern(GetHeldWeaponId());
-		int recoilShots = _recoilShots;
-		float num = (CameraSyncSystem.AimActive ? (RecoilAimKick / RecoilKick) : 1f) * sprayFactor * sprayPattern.RecoilScale;
-		Vector2 vector = sprayPattern.GetShotOffset(recoilShots, _sprayRng);
-		_recoilPitch = vector.Y * num;
-		_recoilYaw = vector.X * num;
+		int shotIndex = _recoilShots;
+		float kickScale = (CameraSyncSystem.AimActive ? (RecoilAimKick / RecoilKick) : 1f) * sprayFactor * sprayPattern.RecoilScale;
+		Vector2 sprayOffset = sprayPattern.GetShotOffset(shotIndex, _sprayRng);
+		_recoilPitch = sprayOffset.Y * kickScale;
+		_recoilYaw = sprayOffset.X * kickScale;
 		_recoilShots++;
 		_recoilHold = RecoilHoldTime;
 		_timeSinceLastShot = 0f;
@@ -218,26 +218,26 @@ public partial class Game
 
 	private SprayPattern GetSprayPattern(ItemId id)
 	{
-		if (_sprayPatterns != null && _sprayPatterns.Weapons.TryGetValue(id.ToString(), out var value))
+		if (_sprayPatterns != null && _sprayPatterns.Weapons.TryGetValue(id.ToString(), out var pattern))
 		{
-			return value;
+			return pattern;
 		}
 		return SprayPattern.Default;
 	}
 
 	private int GetAmmo(ItemId id)
 	{
-		if (!_magAmmo.TryGetValue(id, out var value))
+		if (!_magAmmo.TryGetValue(id, out var ammo))
 		{
-			value = ItemRegistry.GetMagazineSize(id);
-			_magAmmo[id] = value;
+			ammo = ItemRegistry.GetMagazineSize(id);
+			_magAmmo[id] = ammo;
 		}
-		return value;
+		return ammo;
 	}
 
-	private void SetAmmo(ItemId id, int value)
+	private void SetAmmo(ItemId id, int ammo)
 	{
-		_magAmmo[id] = value;
+		_magAmmo[id] = ammo;
 	}
 
 	private ItemId GetHeldWeaponId()
@@ -246,9 +246,9 @@ public partial class Game
 		{
 			return ItemId.None;
 		}
-		ItemId item = _inventory.GetItem(_selectedSlot);
-		ItemCategory category = ItemRegistry.Get(item).Category;
-		return (category == ItemCategory.Weapon || category == ItemCategory.Gun) ? item : ItemId.None;
+		ItemId heldItem = _inventory.GetItem(_selectedSlot);
+		ItemCategory category = ItemRegistry.Get(heldItem).Category;
+		return (category == ItemCategory.Weapon || category == ItemCategory.Gun) ? heldItem : ItemId.None;
 	}
 
 	private (Vector3 Forward, Vector3 Right, Vector3 Up) GetEffectiveOrientation()
@@ -324,21 +324,21 @@ public partial class Game
 		{
 			return;
 		}
-		bool flag = _keyboard != null && (_keyboard.IsKeyPressed(Key.ControlLeft) || _keyboard.IsKeyPressed(Key.ControlRight));
+		bool dropAll = _keyboard != null && (_keyboard.IsKeyPressed(Key.ControlLeft) || _keyboard.IsKeyPressed(Key.ControlRight));
 		if (_inventoryOpen)
 		{
 			if (TryGetInventorySlotAt(_lastMousePos.X, _lastMousePos.Y, _window.Size.X, _window.Size.Y, out Storage storage, out int slot) && storage != null && storage.HasContent(slot))
 			{
-				int count = storage.GetCount(slot);
-				int count2 = ((!flag) ? 1 : count);
-				(BlockId, ItemId, int) tuple = storage.RemoveFromSlot(slot, count2);
-				DropToWorld(tuple.Item1, tuple.Item2, tuple.Item3);
+				int slotCount = storage.GetCount(slot);
+				int dropCount = ((!dropAll) ? 1 : slotCount);
+				(BlockId, ItemId, int) removed = storage.RemoveFromSlot(slot, dropCount);
+				DropToWorld(removed.Item1, removed.Item2, removed.Item3);
 			}
 			else
 			{
-				int count3 = ((!flag) ? 1 : _inventory.HeldCount);
-				var (block, item, count4) = _inventory.TakeFromHeld(count3);
-				DropToWorld(block, item, count4);
+				int dropCount = ((!dropAll) ? 1 : _inventory.HeldCount);
+				var (block, item, itemCount) = _inventory.TakeFromHeld(dropCount);
+				DropToWorld(block, item, itemCount);
 			}
 		}
 		else
@@ -346,10 +346,10 @@ public partial class Game
 			int selectedSlot = _selectedSlot;
 			if (_inventory.HasContent(selectedSlot))
 			{
-				int count5 = _inventory.GetCount(selectedSlot);
-				int count6 = ((!flag) ? 1 : count5);
-				(BlockId, ItemId, int) tuple3 = _inventory.Grid.RemoveFromSlot(selectedSlot, count6);
-				DropToWorld(tuple3.Item1, tuple3.Item2, tuple3.Item3);
+				int slotCount = _inventory.GetCount(selectedSlot);
+				int dropCount = ((!dropAll) ? 1 : slotCount);
+				(BlockId, ItemId, int) removed = _inventory.Grid.RemoveFromSlot(selectedSlot, dropCount);
+				DropToWorld(removed.Item1, removed.Item2, removed.Item3);
 			}
 		}
 	}
@@ -358,9 +358,9 @@ public partial class Game
 	{
 		if (count > 0 && _ecs != null && (block != BlockId.Air || item != ItemId.None))
 		{
-			Vector3 value = _ecs.GetPlayerEyePosition().Value;
+			Vector3 eyePos = _ecs.GetPlayerEyePosition().Value;
 			Vector3 playerForward = GetPlayerForward();
-			Vector3 position = value + playerForward * 0.8f;
+			Vector3 position = eyePos + playerForward * 0.8f;
 			float x = playerForward.X * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
 			float z = playerForward.Z * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
 			float y = 3.5f;
@@ -376,8 +376,8 @@ public partial class Game
 			return new Vector3(0f, 0f, -1f);
 		}
 		CMoveInput playerInput = _ecs.GetPlayerInput();
-		Vector3 item = CameraSyncSystem.GetOrientation(playerInput).Forward;
-		return Vector3.Normalize(item);
+		Vector3 forward = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		return Vector3.Normalize(forward);
 	}
 
 	private bool HasAdjacentRoots(int x, int y, int z)
@@ -408,8 +408,8 @@ public partial class Game
 		}
 		CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
 		CMoveInput playerInput = _ecs.GetPlayerInput();
-		Vector3 item = CameraSyncSystem.GetOrientation(playerInput).Forward;
-		Ray ray = new Ray(playerEyePosition.Value, item, 6f);
+		Vector3 forward = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		Ray ray = new Ray(playerEyePosition.Value, forward, 6f);
 		if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var _, out var _))
 		{
 			_targetedBlock = hitBlock;
@@ -432,8 +432,8 @@ public partial class Game
 		{
 			if (_inventory.IsItem(_selectedSlot))
 			{
-				ItemId item = _inventory.GetItem(_selectedSlot);
-				_weaponRenderer.SetCurrentWeapon(item);
+				ItemId heldItem = _inventory.GetItem(_selectedSlot);
+				_weaponRenderer.SetCurrentWeapon(heldItem);
 			}
 			else
 			{

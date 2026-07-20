@@ -44,9 +44,11 @@ public sealed class GLRenderer : IDisposable
     private int _rainBlurLoc;
     private int _holePosLoc;
     private int _holeNormalLoc;
+    private int _holeAgeLoc;
     private int _holeCountLoc;
     private float[] _holePosData = new float[BulletHoles.Max * 3];
     private float[] _holeNormalData = new float[BulletHoles.Max * 3];
+    private float[] _holeAgeData = new float[BulletHoles.Max];
 
     private uint _crosshairProgram;
     private uint _crosshairVao;
@@ -160,22 +162,7 @@ public sealed class GLRenderer : IDisposable
         byte[] waterData = WaterTexture.Generate(16);
         byte[] lavaData = LavaTexture.Generate(16);
 
-        _atlas.Load(_gl, [
-            "Textures/dustone.png",
-            "Textures/dirt.png",
-            "Textures/wood.png",
-            "Textures/grassblocktop.png",
-            "Textures/grassblockside.png",
-            "Textures/leaves.png",
-            "Textures/logtop.png",
-            "Textures/sand.png",
-            "Textures/doordown.png",
-            "Textures/doorup.png",
-            "Textures/planks.png",
-            "Textures/frame.png",
-            "Textures/coalore.png",
-            "Textures/copperore.png"
-        ], 3, [
+        _atlas.Load(_gl, AtlasConfig.TexturePaths, 3, [
             (waterData, 16),
             (lavaData, 16)
         ]);
@@ -213,6 +200,8 @@ public sealed class GLRenderer : IDisposable
         if (_holePosLoc < 0) _holePosLoc = _gl.GetUniformLocation(_shaderProgram, "uHolePos");
         _holeNormalLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleNormal[0]");
         if (_holeNormalLoc < 0) _holeNormalLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleNormal");
+        _holeAgeLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleAge[0]");
+        if (_holeAgeLoc < 0) _holeAgeLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleAge");
         _holeCountLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleCount");
     }
 
@@ -496,11 +485,12 @@ public sealed class GLRenderer : IDisposable
         int holeCount = BulletHoles.Count;
         if (holeCount > 0)
         {
-            BulletHoles.CopyTo(_holePosData, _holeNormalData);
-            fixed (float* pPos = _holePosData, pNorm = _holeNormalData)
+            BulletHoles.CopyTo(_holePosData, _holeNormalData, _holeAgeData);
+            fixed (float* pPos = _holePosData, pNorm = _holeNormalData, pAge = _holeAgeData)
             {
                 _gl.Uniform3(_holePosLoc, (uint)holeCount, pPos);
                 _gl.Uniform3(_holeNormalLoc, (uint)holeCount, pNorm);
+                _gl.Uniform1(_holeAgeLoc, (uint)holeCount, pAge);
             }
         }
         _gl.Uniform1(_holeCountLoc, holeCount);

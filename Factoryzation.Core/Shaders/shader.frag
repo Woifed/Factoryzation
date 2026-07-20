@@ -23,6 +23,7 @@ uniform float uRainBlur;
 #define MAX_BULLET_HOLES 64
 uniform vec3 uHolePos[MAX_BULLET_HOLES];
 uniform vec3 uHoleNormal[MAX_BULLET_HOLES];
+uniform float uHoleAge[MAX_BULLET_HOLES];
 uniform int uHoleCount;
 
 out vec4 outColor;
@@ -38,7 +39,7 @@ vec3 applyBulletHoles(vec3 baseColor, vec3 wpos, vec3 nrm, vec3 lightDir) {
     float radius = 0.035;
     const float HOLE_DARK = 0.25;
 
-    float shadeMul = 1.0;
+    vec3 result = baseColor;
 
     for (int i = 0; i < MAX_BULLET_HOLES; i++) {
         if (i >= uHoleCount) break;
@@ -55,14 +56,44 @@ vec3 applyBulletHoles(vec3 baseColor, vec3 wpos, vec3 nrm, vec3 lightDir) {
 
         float t = m / radius;
 
-        // Hard edge with a 1-pixel anti-alias band only.
-        float mask = 1.0 - smoothstep(0.96, 1.0, t);
+        // Two hard-edged squares (no gradient): a bright inner square and a
+        // dimmer outer ring, separated by a hard step.
+        float innerMask = (t < 0.55) ? 1.0 : 0.0;
+        float outerMask = 1.0 - smoothstep(0.96, 1.0, t);  // hard AA edge only
 
-        // Multiply remaining brightness so overlapping holes compound.
-        shadeMul *= mix(1.0, HOLE_DARK, mask);
+        float age = uHoleAge[i];
+
+        // Age-based coloring: freshly hot (bright white-yellow), then orange
+        // ember, finally cooled to a dark scorch.
+        float brightEnd = 0.10;  // seconds the hole glows bright
+        float orangeEnd = 0.50;  // seconds it stays orange before cooling
+
+        // hue/multiplier for the inner (center) tone.
+        vec3 innerColor;
+        // hue/multiplier for the outer (edge) tone.
+        vec3 outerColor;
+        if (age < brightEnd) {
+            // Bright hot mark fading toward orange: center brightest, edge dimmer.
+            float k = age / brightEnd;
+            innerColor = mix(vec3(2.6, 2.3, 1.6), vec3(2.4, 1.0, 0.2), k);
+            outerColor = mix(vec3(1.1, 0.95, 0.7), vec3(1.2, 0.45, 0.08), k);
+        } else if (age < orangeEnd) {
+            // Orange ember fading toward dark: center stays hotter than edge.
+            float k = (age - brightEnd) / (orangeEnd - brightEnd);
+            innerColor = mix(vec3(2.4, 1.0, 0.2), vec3(HOLE_DARK * 0.4), k);
+            outerColor = mix(vec3(1.2, 0.45, 0.08), vec3(HOLE_DARK), k);
+        } else {
+            // Cooled: dark scorch, center darker than edge (a true indentation).
+            innerColor = vec3(HOLE_DARK * 0.45);
+            outerColor = vec3(HOLE_DARK);
+        }
+
+        // Blend inner then outer; both hard squares, no gradients.
+        result = mix(result, result * innerColor, innerMask * outerMask);
+        result = mix(result, result * outerColor, (1.0 - innerMask) * outerMask);
     }
 
-    return baseColor * shadeMul;
+    return result;
 }
 
 float hash(vec2 p) {

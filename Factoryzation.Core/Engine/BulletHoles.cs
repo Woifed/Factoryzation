@@ -13,6 +13,7 @@ public static class BulletHoles
 
     private static readonly List<Vector3> _positions = new(Max);
     private static readonly List<Vector3> _normals = new(Max);
+    private static readonly List<float> _ages = new(Max);
 
     public static int Count => _positions.Count;
 
@@ -20,33 +21,44 @@ public static class BulletHoles
     {
         _positions.Clear();
         _normals.Clear();
+        _ages.Clear();
     }
 
     public static void Add(Vector3 position, Vector3 normal)
     {
         _positions.Add(position);
         _normals.Add(normal);
+        _ages.Add(0f);
         if (_positions.Count > Max)
         {
             _positions.RemoveAt(0);
             _normals.RemoveAt(0);
+            _ages.RemoveAt(0);
         }
     }
 
-    public static void CopyTo(float[] posArray, float[] normArray)
+    public static void Update(float deltaTime)
+    {
+        for (int i = 0; i < _ages.Count; i++)
+            _ages[i] += deltaTime;
+    }
+
+    public static void CopyTo(float[] posArray, float[] normArray, float[] ageArray)
     {
         int n = _positions.Count;
         for (int i = 0; i < n; i++)
         {
-            var p = _positions[i];
-            posArray[i * 3 + 0] = p.X;
-            posArray[i * 3 + 1] = p.Y;
-            posArray[i * 3 + 2] = p.Z;
+            var pos = _positions[i];
+            posArray[i * 3 + 0] = pos.X;
+            posArray[i * 3 + 1] = pos.Y;
+            posArray[i * 3 + 2] = pos.Z;
 
-            var nrm = _normals[i];
-            normArray[i * 3 + 0] = nrm.X;
-            normArray[i * 3 + 1] = nrm.Y;
-            normArray[i * 3 + 2] = nrm.Z;
+            var normal = _normals[i];
+            normArray[i * 3 + 0] = normal.X;
+            normArray[i * 3 + 1] = normal.Y;
+            normArray[i * 3 + 2] = normal.Z;
+
+            ageArray[i] = _ages[i];
         }
     }
 }

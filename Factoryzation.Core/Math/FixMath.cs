@@ -52,20 +52,20 @@ public static class FixMath
         if (v.Raw == 0)
             return Fix64.Zero;
 
-        ulong num = (ulong)v.Raw;
+        ulong remainder = (ulong)v.Raw;
         ulong result = 0;
         ulong bit = 1UL << 62;
 
-        while (bit > num)
+        while (bit > remainder)
             bit >>= 2;
 
         for (int i = 0; i < 2; i++)
         {
             while (bit != 0)
             {
-                if (num >= result + bit)
+                if (remainder >= result + bit)
                 {
-                    num -= result + bit;
+                    remainder -= result + bit;
                     result = (result >> 1) + bit;
                 }
                 else
@@ -77,15 +77,15 @@ public static class FixMath
 
             if (i == 0)
             {
-                if (num > 0xFFFFFFFFUL)
+                if (remainder > 0xFFFFFFFFUL)
                 {
-                    num -= result;
-                    num = (num << 32) - 0x80000000UL;
+                    remainder -= result;
+                    remainder = (remainder << 32) - 0x80000000UL;
                     result = (result << 32) + 0x80000000UL;
                 }
                 else
                 {
-                    num <<= 32;
+                    remainder <<= 32;
                     result <<= 32;
                 }
                 bit = 1UL << 30;
@@ -124,18 +124,18 @@ public static class FixMath
             raw = Fix64.Pi.Raw - raw;
 
         long scaled = ((raw << 20) / Fix64.PiOver2.Raw) * LutSize;
-        long index = scaled >> 20;
-        if (index > LutSize) index = LutSize;
+        long lutIndex = scaled >> 20;
+        if (lutIndex > LutSize) lutIndex = LutSize;
 
-        Fix64 a = SinLut[index];
+        Fix64 a = SinLut[lutIndex];
         Fix64 result;
-        if (index >= LutSize)
+        if (lutIndex >= LutSize)
         {
             result = a;
         }
         else
         {
-            Fix64 b = SinLut[index + 1];
+            Fix64 b = SinLut[lutIndex + 1];
             long fracBits = scaled & ((1L << 20) - 1);
             Fix64 t = Fix64.FromRaw(fracBits << (Fix64.FractionalBits - 20));
             result = a + (b - a) * t;
@@ -164,17 +164,17 @@ public static class FixMath
 
         if (x.Raw > 0)
         {
-            Fix64 z = (x - absY) / (x + absY);
+            Fix64 ratio = (x - absY) / (x + absY);
             atan = Fix64.FromDouble(0.7853981633974483)
-                - Fix64.FromDouble(0.7853981633974483) * z
-                + AtanCoef * z * (Fix64.OneValue - Abs(z));
+                - Fix64.FromDouble(0.7853981633974483) * ratio
+                + AtanCoef * ratio * (Fix64.OneValue - Abs(ratio));
         }
         else
         {
-            Fix64 z = (x + absY) / (absY - x);
+            Fix64 ratio = (x + absY) / (absY - x);
             atan = Fix64.FromDouble(2.356194490192345)
-                - Fix64.FromDouble(0.7853981633974483) * z
-                + AtanCoef * z * (Fix64.OneValue - Abs(z));
+                - Fix64.FromDouble(0.7853981633974483) * ratio
+                + AtanCoef * ratio * (Fix64.OneValue - Abs(ratio));
         }
 
         return y.Raw < 0 ? -atan : atan;

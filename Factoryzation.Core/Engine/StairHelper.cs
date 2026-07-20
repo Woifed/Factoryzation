@@ -16,30 +16,30 @@ public static class StairHelper
 		{
 			return true;
 		}
-		float num = hitPoint.Y - (float)hitBlock.Y;
-		return num > 0.5f;
+		float fractionalY = hitPoint.Y - (float)hitBlock.Y;
+		return fractionalY > 0.5f;
 	}
 
 	public static ushort DetermineStairDirection(VoxelWorld world, int px, int py, int pz, float yaw, bool upsideDown)
 	{
 		float x = yaw * ((float)System.Math.PI / 180f);
-		float num = MathF.Cos(x);
-		float num2 = MathF.Sin(x);
-		ushort num3 = ((!(MathF.Abs(num) >= MathF.Abs(num2))) ? ((!(num2 > 0f)) ? ((ushort)1) : ((ushort)0)) : ((ushort)((num > 0f) ? 3 : 2)));
-		(int, int) tuple = AscendVector(num3);
-		(int, int, int)[] array = new(int, int, int)[4]
+		float cosYaw = MathF.Cos(x);
+		float sinYaw = MathF.Sin(x);
+		ushort baseDir = ((!(MathF.Abs(cosYaw) >= MathF.Abs(sinYaw))) ? ((!(sinYaw > 0f)) ? ((ushort)1) : ((ushort)0)) : ((ushort)((cosYaw > 0f) ? 3 : 2)));
+		(int, int) tuple = AscendVector(baseDir);
+		(int, int, int)[] neighborOffsets = new(int, int, int)[4]
 		{
 			(0, -1, 0),
 			(1, 0, 1),
 			(0, 1, 2),
 			(-1, 0, 3)
 		};
-		int[] array2 = new int[4];
+		int[] neighborDirs = new int[4];
 		for (int i = 0; i < 4; i++)
 		{
-			int wx = px + array[i].Item1;
-			int wz = pz + array[i].Item2;
-			array2[i] = -1;
+			int wx = px + neighborOffsets[i].Item1;
+			int wz = pz + neighborOffsets[i].Item2;
+			neighborDirs[i] = -1;
 			if (world.GetBlock(wx, py, wz) != BlockId.Stair)
 			{
 				continue;
@@ -47,35 +47,35 @@ public static class StairHelper
 			ushort variant = world.GetVariant(wx, py, wz);
 			if ((variant & 0x10) != 0 == upsideDown)
 			{
-				ushort num4 = (ushort)(variant & 0xF);
-				if (num4 <= 3)
+				ushort variantDir = (ushort)(variant & 0xF);
+				if (variantDir <= 3)
 				{
-					array2[i] = num4;
+					neighborDirs[i] = variantDir;
 				}
 			}
 		}
-		(int, int)[] array3 = new(int, int)[4]
+		(int, int)[] connections = new(int, int)[4]
 		{
 			(0, 1),
 			(1, 2),
 			(2, 3),
 			(3, 0)
 		};
-		(int, int)[] array4 = array3;
-		for (int j = 0; j < array4.Length; j++)
+		(int, int)[] connectionList = connections;
+		for (int j = 0; j < connectionList.Length; j++)
 		{
-			(int, int) tuple2 = array4[j];
-			int num5 = array2[tuple2.Item1];
-			int num6 = array2[tuple2.Item2];
-			if (num5 >= 0 && num6 >= 0 && num5 <= 1 != num6 <= 1)
+			(int, int) connection = connectionList[j];
+			int dirA = neighborDirs[connection.Item1];
+			int dirB = neighborDirs[connection.Item2];
+			if (dirA >= 0 && dirB >= 0 && dirA <= 1 != dirB <= 1)
 			{
-				int num7 = array[tuple2.Item1].Item1 + array[tuple2.Item2].Item1;
-				int num8 = array[tuple2.Item1].Item2 + array[tuple2.Item2].Item2;
-				(int, int) tuple3 = AscendVector((ushort)num5);
-				(int, int) tuple4 = AscendVector((ushort)num6);
-				bool flag = (tuple3.Item1 + tuple4.Item1) * num7 + (tuple3.Item2 + tuple4.Item2) * num8 < 0;
-				StairDirection stairDirection = ((num7 < 0 && num8 < 0) ? StairDirection.NorthWest : ((num7 > 0 && num8 < 0) ? StairDirection.NorthEast : ((num7 >= 0 || num8 <= 0) ? StairDirection.SouthEast : StairDirection.SouthWest)));
-				if (flag)
+				int offsetX = neighborOffsets[connection.Item1].Item1 + neighborOffsets[connection.Item2].Item1;
+				int offsetZ = neighborOffsets[connection.Item1].Item2 + neighborOffsets[connection.Item2].Item2;
+				(int, int) ascendDirA = AscendVector((ushort)dirA);
+				(int, int) ascendDirB = AscendVector((ushort)dirB);
+				bool isFlipped = (ascendDirA.Item1 + ascendDirB.Item1) * offsetX + (ascendDirA.Item2 + ascendDirB.Item2) * offsetZ < 0;
+				StairDirection stairDirection = ((offsetX < 0 && offsetZ < 0) ? StairDirection.NorthWest : ((offsetX > 0 && offsetZ < 0) ? StairDirection.NorthEast : ((offsetX >= 0 || offsetZ <= 0) ? StairDirection.SouthEast : StairDirection.SouthWest)));
+				if (isFlipped)
 				{
 					return (ushort)stairDirection;
 				}
@@ -84,43 +84,43 @@ public static class StairHelper
 		}
 		for (int k = 0; k < 2; k++)
 		{
-			int num9;
+			int ascendX;
 			if (k != 0)
 			{
-				(num9, _) = tuple;
+				(ascendX, _) = tuple;
 			}
 			else
 			{
-				num9 = -tuple.Item1;
+				ascendX = -tuple.Item1;
 			}
-			int num10 = num9;
-			int num11 = ((k == 0) ? (-tuple.Item2) : tuple.Item2);
-			int wx2 = px + num10;
-			int wz2 = pz + num11;
-			if (world.GetBlock(wx2, py, wz2) != BlockId.Stair)
+			int rotatedOffsetX = ascendX;
+			int rotatedOffsetZ = ((k == 0) ? (-tuple.Item2) : tuple.Item2);
+			int rotatedWorldX = px + rotatedOffsetX;
+			int rotatedWorldZ = pz + rotatedOffsetZ;
+			if (world.GetBlock(rotatedWorldX, py, rotatedWorldZ) != BlockId.Stair)
 			{
 				continue;
 			}
-			ushort variant2 = world.GetVariant(wx2, py, wz2);
-			if ((variant2 & 0x10) != 0 != upsideDown)
+			ushort neighborVariant = world.GetVariant(rotatedWorldX, py, rotatedWorldZ);
+			if ((neighborVariant & 0x10) != 0 != upsideDown)
 			{
 				continue;
 			}
-			ushort num12 = (ushort)(variant2 & 0xF);
-			if (num12 <= 3 && IsPerpendicular(num3, num12) && IsCornerConnectionValid(world, px, py, pz, num3, upsideDown, num12))
+			ushort neighborDir = (ushort)(neighborVariant & 0xF);
+			if (neighborDir <= 3 && IsPerpendicular(baseDir, neighborDir) && IsCornerConnectionValid(world, px, py, pz, baseDir, upsideDown, neighborDir))
 			{
-				ushort a = ((k == 0) ? OppositeDir(num3) : num3);
-				ushort b = ((k == 0) ? OppositeDir(num12) : num12);
-				StairDirection stairDirection2 = CombineCorner(a, b);
-				ushort num13 = (ushort)stairDirection2;
+				ushort a = ((k == 0) ? OppositeDir(baseDir) : baseDir);
+				ushort b = ((k == 0) ? OppositeDir(neighborDir) : neighborDir);
+				StairDirection cornerDirection = CombineCorner(a, b);
+				ushort resultDir = (ushort)cornerDirection;
 				if (k == 1)
 				{
-					num13 += 4;
+					resultDir += 4;
 				}
-				return num13;
+				return resultDir;
 			}
 		}
-		return num3;
+		return baseDir;
 	}
 
 	public static (int dx, int dz) AscendVector(ushort dir)
@@ -144,9 +144,9 @@ public static class StairHelper
 
 	public static bool IsPerpendicular(ushort a, ushort b)
 	{
-		bool flag = a <= 1;
-		bool flag2 = b <= 1;
-		return flag != flag2;
+		bool isFirstPair = a <= 1;
+		bool isSecondPair = b <= 1;
+		return isFirstPair != isSecondPair;
 	}
 
 	public static ushort OppositeDir(ushort dir)
@@ -170,23 +170,23 @@ public static class StairHelper
 
 	public static StairDirection CombineCorner(ushort a, ushort b)
 	{
-		bool flag = a == 0 || b == 0;
-		bool flag2 = a == 1 || b == 1;
-		bool flag3 = a == 2 || b == 2;
-		bool flag4 = a == 3 || b == 3;
-		if (flag && flag3)
+		bool hasNorth = a == 0 || b == 0;
+		bool hasEast = a == 1 || b == 1;
+		bool hasSouth = a == 2 || b == 2;
+		bool hasWest = a == 3 || b == 3;
+		if (hasNorth && hasSouth)
 		{
 			return StairDirection.NorthEast;
 		}
-		if (flag && flag4)
+		if (hasNorth && hasWest)
 		{
 			return StairDirection.NorthWest;
 		}
-		if (flag2 && flag3)
+		if (hasEast && hasSouth)
 		{
 			return StairDirection.SouthEast;
 		}
-		if (flag2 && flag4)
+		if (hasEast && hasWest)
 		{
 			return StairDirection.SouthWest;
 		}
@@ -207,7 +207,7 @@ public static class StairHelper
 		{
 			return true;
 		}
-		ushort num = (ushort)(variant & 0xF);
-		return num != baseDir;
+		ushort variantDir = (ushort)(variant & 0xF);
+		return variantDir != baseDir;
 	}
 }

@@ -26,29 +26,29 @@ public partial class Game
 			}
 			return;
 		}
-		float num = mouseX / (float)screenW * 2f - 1f;
-		float num2 = 1f - mouseY / (float)screenH * 2f;
-		float num3 = 0.08f;
-		float num4 = num3 * 8f / 5f;
-		float num5 = 0.006f;
-		float num6 = 9f * num3 + 8f * num5;
-		float num7 = (0f - num6) / 2f;
+		float ndcX = mouseX / (float)screenW * 2f - 1f;
+		float ndcY = 1f - mouseY / (float)screenH * 2f;
+		float slotSize = 0.08f;
+		float slotHeight = slotSize * 8f / 5f;
+		float slotGap = 0.006f;
+		float gridWidth = 9f * slotSize + 8f * slotGap;
+		float gridLeft = (0f - gridWidth) / 2f;
 		if (_openStorage != null)
 		{
 			if (_openStorage.Kind == StorageKind.Creative)
 			{
-				float num8 = 0.6f + (float)_openScrollOffset * (num4 + num5);
+				float openTop = 0.6f + (float)_openScrollOffset * (slotHeight + slotGap);
 				for (int i = 0; i < _openStorage.Size; i++)
 				{
 					if (!_openStorage.HasContent(i))
 					{
 						continue;
 					}
-					int num9 = i % 9;
-					int num10 = i / 9;
-					float num11 = num7 + (float)num9 * (num3 + num5);
-					float num12 = num8 - (float)num10 * (num4 + num5);
-					if (!(num12 < -1.1f) && !(num12 > 0.9f) && num >= num11 && num <= num11 + num3 && num2 >= num12 && num2 <= num12 + num4)
+					int col = i % 9;
+					int row = i / 9;
+					float slotX = gridLeft + (float)col * (slotSize + slotGap);
+					float slotY = openTop - (float)row * (slotHeight + slotGap);
+					if (!(slotY < -1.1f) && !(slotY > 0.9f) && ndcX >= slotX && ndcX <= slotX + slotSize && ndcY >= slotY && ndcY <= slotY + slotHeight)
 					{
 						if (_inventory.HasHeldItem)
 						{
@@ -64,15 +64,15 @@ public partial class Game
 			}
 			else
 			{
-				float num13 = 0.6f;
+				float containerTop = 0.6f;
 				for (int j = 0; j < _openStorage.Rows; j++)
 				{
 					for (int k = 0; k < 9; k++)
 					{
 						int slot = (_openStorage.Rows - 1 - j) * 9 + k;
-						float num14 = num7 + (float)k * (num3 + num5);
-						float num15 = num13 - (float)j * (num4 + num5);
-						if (num >= num14 && num <= num14 + num3 && num2 >= num15 && num2 <= num15 + num4)
+						float slotX = gridLeft + (float)k * (slotSize + slotGap);
+						float slotY = containerTop - (float)j * (slotHeight + slotGap);
+						if (ndcX >= slotX && ndcX <= slotX + slotSize && ndcY >= slotY && ndcY <= slotY + slotHeight)
 						{
 							if (rightClick)
 							{
@@ -88,15 +88,15 @@ public partial class Game
 				}
 			}
 		}
-		float num16 = -0.448f;
+		float invTop = -0.448f;
 		for (int l = 0; l < 4; l++)
 		{
 			for (int m = 0; m < 9; m++)
 			{
 				int slot2 = (3 - l) * 9 + m;
-				float num17 = num7 + (float)m * (num3 + num5);
-				float num18 = num16 - (float)l * (num4 + num5);
-				if (num >= num17 && num <= num17 + num3 && num2 >= num18 && num2 <= num18 + num4)
+				float slotX = gridLeft + (float)m * (slotSize + slotGap);
+				float slotY = invTop - (float)l * (slotHeight + slotGap);
+				if (ndcX >= slotX && ndcX <= slotX + slotSize && ndcY >= slotY && ndcY <= slotY + slotHeight)
 				{
 					if (rightClick)
 					{
@@ -116,44 +116,44 @@ public partial class Game
 	{
 		storage = null;
 		slot = -1;
-		float num = mouseX / (float)screenW * 2f - 1f;
-		float num2 = 1f - mouseY / (float)screenH * 2f;
-		float num3 = 0.08f;
-		float num4 = num3 * 8f / 5f;
-		float num5 = 0.006f;
-		float num6 = 9f * num3 + 8f * num5;
-		float num7 = (0f - num6) / 2f;
+		float ndcX = mouseX / (float)screenW * 2f - 1f;
+		float ndcY = 1f - mouseY / (float)screenH * 2f;
+		float slotSize = 0.08f;
+		float slotHeight = slotSize * 8f / 5f;
+		float slotGap = 0.006f;
+		float gridWidth = 9f * slotSize + 8f * slotGap;
+		float gridLeft = (0f - gridWidth) / 2f;
 		if (_openStorage != null && !_openStorage.IsReadOnly)
 		{
-			float num8 = 0.6f;
+			float containerTop = 0.6f;
 			for (int i = 0; i < _openStorage.Rows; i++)
 			{
 				for (int j = 0; j < 9; j++)
 				{
-					int num9 = (_openStorage.Rows - 1 - i) * 9 + j;
-					float num10 = num7 + (float)j * (num3 + num5);
-					float num11 = num8 - (float)i * (num4 + num5);
-					if (num >= num10 && num <= num10 + num3 && num2 >= num11 && num2 <= num11 + num4)
+					int candidateSlot = (_openStorage.Rows - 1 - i) * 9 + j;
+					float slotX = gridLeft + (float)j * (slotSize + slotGap);
+					float slotY = containerTop - (float)i * (slotHeight + slotGap);
+					if (ndcX >= slotX && ndcX <= slotX + slotSize && ndcY >= slotY && ndcY <= slotY + slotHeight)
 					{
 						storage = _openStorage;
-						slot = num9;
+						slot = candidateSlot;
 						return true;
 					}
 				}
 			}
 		}
-		float num12 = -0.448f;
+		float invTop = -0.448f;
 		for (int k = 0; k < 4; k++)
 		{
 			for (int l = 0; l < 9; l++)
 			{
-				int num13 = (3 - k) * 9 + l;
-				float num14 = num7 + (float)l * (num3 + num5);
-				float num15 = num12 - (float)k * (num4 + num5);
-				if (num >= num14 && num <= num14 + num3 && num2 >= num15 && num2 <= num15 + num4)
+				int candidateSlot = (3 - k) * 9 + l;
+				float slotX = gridLeft + (float)l * (slotSize + slotGap);
+				float slotY = invTop - (float)k * (slotHeight + slotGap);
+				if (ndcX >= slotX && ndcX <= slotX + slotSize && ndcY >= slotY && ndcY <= slotY + slotHeight)
 				{
 					storage = _inventory.Grid;
-					slot = num13;
+					slot = candidateSlot;
 					return true;
 				}
 			}
@@ -175,14 +175,14 @@ public partial class Game
 		else if (count > 1)
 		{
 			int heldCount = _inventory.HeldCount;
-			int num = heldCount / count;
-			int num2 = heldCount % count;
+			int perSlot = heldCount / count;
+			int remainder = heldCount % count;
 			for (int i = 0; i < count; i++)
 			{
-				int num3 = ((num != 0) ? (num + ((i >= count - num2) ? 1 : 0)) : ((i < heldCount) ? 1 : 0));
-				if (num3 > 0)
+				int slotCount = ((perSlot != 0) ? (perSlot + ((i >= count - remainder) ? 1 : 0)) : ((i < heldCount) ? 1 : 0));
+				if (slotCount > 0)
 				{
-					_inventory.PlaceDrag(_dragStorage, _dragSlots[i], num3);
+					_inventory.PlaceDrag(_dragStorage, _dragSlots[i], slotCount);
 				}
 			}
 		}

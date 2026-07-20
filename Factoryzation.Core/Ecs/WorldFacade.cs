@@ -129,7 +129,7 @@ public sealed class WorldFacade : IDisposable
 
     public List<CDroppedItemRender> GetDroppedItems(float time)
     {
-        var list = new List<CDroppedItemRender>();
+        var droppedItemRenders = new List<CDroppedItemRender>();
         var query = new QueryDescription().WithAll<CItemTag, CItem, CPosition>();
         ArchWorld.Query(in query, (ref CItem item, ref CPosition pos) =>
         {
@@ -142,9 +142,9 @@ public sealed class WorldFacade : IDisposable
                 float phase = local + (accel / (2f * range)) * local * local;
                 visible = (phase % 1f) < 0.5f;
             }
-            list.Add(new CDroppedItemRender { Block = item.Block, Item = item.Item, Position = pos.Value, Age = item.Age, Count = item.Count, Visible = visible });
+            droppedItemRenders.Add(new CDroppedItemRender { Block = item.Block, Item = item.Item, Position = pos.Value, Age = item.Age, Count = item.Count, Visible = visible });
         });
-        return list;
+        return droppedItemRenders;
     }
 
     public Vector3 GetPlayerPosition()
