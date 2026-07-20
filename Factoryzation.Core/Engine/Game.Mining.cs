@@ -53,7 +53,13 @@ public partial class Game
 					return;
 				}
 				BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-				if (BlockClassifier.IsTreeWood(block) && HasAdjacentRoots(hitBlock.X, hitBlock.Y, hitBlock.Z))
+				if (BlockClassifier.IsRoot(block) && _gameMode != GameMode.Creative)
+				{
+					_miningTarget = null;
+					_miningProgress = 0f;
+					return;
+				}
+				if (_gameMode != GameMode.Creative && BlockClassifier.IsTreeWood(block) && HasAdjacentRoots(hitBlock.X, hitBlock.Y, hitBlock.Z))
 				{
 					_miningTarget = null;
 					_miningProgress = 0f;

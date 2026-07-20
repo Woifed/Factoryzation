@@ -44,12 +44,12 @@ public static class ChunkMesher
     // coordinates map to. Used for connected-glass texture edge insetting.
     internal static readonly (int uAxis, int uSign, int vAxis, int vSign)[] FaceUvAxis =
     [
-        (2, +1, 1, -1), // 0 +X
-        (2, -1, 1, -1), // 1 -X
-        (0, +1, 2, -1), // 2 +Y
-        (0, +1, 2, +1), // 3 -Y
-        (0, -1, 1, -1), // 4 +Z
-        (0, +1, 1, -1)  // 5 -Z
+        (2, -1, 1, -1), // 0 +X
+        (2, +1, 1, -1), // 1 -X
+        (0, -1, 2, -1), // 2 +Y
+        (0, -1, 2, +1), // 3 -Y
+        (0, +1, 1, -1), // 4 +Z
+        (0, -1, 1, -1)  // 5 -Z
     ];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -63,12 +63,12 @@ public static class ChunkMesher
 
     internal static readonly (float u, float v)[][] FaceUVs =
     [
-        [(0,1), (0,0), (1,0), (1,1)],
-        [(0,1), (0,0), (1,0), (1,1)],
-        [(0,1), (0,0), (1,0), (1,1)],
-        [(0,1), (0,0), (1,0), (1,1)],
-        [(0,1), (0,0), (1,0), (1,1)],
-        [(0,1), (0,0), (1,0), (1,1)]
+        [(1,1), (1,0), (0,0), (0,1)],
+        [(1,1), (1,0), (0,0), (0,1)],
+        [(1,1), (1,0), (0,0), (0,1)],
+        [(1,1), (1,0), (0,0), (0,1)],
+        [(1,1), (1,0), (0,0), (0,1)],
+        [(1,1), (1,0), (0,0), (0,1)]
     ];
 
     internal static readonly (int dx, int dy, int dz)[, ,] AOOffsets =
