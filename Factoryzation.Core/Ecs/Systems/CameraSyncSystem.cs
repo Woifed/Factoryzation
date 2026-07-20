@@ -25,32 +25,29 @@ public static class CameraSyncSystem
     private const float TiltSmoothOut = 5f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour, CPlayerScale>();
+        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour, CPlayerScale, CGravity>();
 
     public static void Update(ArchWorld world, float dt, float aspectRatio)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CCamera cam, ref CMoveInput input, ref CEyePosition eye, ref CCameraMatrices matrices, ref CParkour parkour, ref CPlayerScale scale) =>
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CCamera cam, ref CMoveInput input, ref CEyePosition eye, ref CCameraMatrices matrices, ref CParkour parkour, ref CPlayerScale scale, ref CGravity gravity) =>
         {
             float s = scale.Value;
+            Vector3 up = Vector3.Normalize(-gravity.Dir);
+
             float eyeOffset = (input.CrouchHeld ? EyeHeight - CrouchEyeOffset : EyeHeight) * s;
-            eye.Value = pos.Value + Vector3.UnitY * eyeOffset;
+            eye.Value = pos.Value + up * eyeOffset;
 
             float yawRad = input.Yaw * MathHelper.Deg2Rad;
             float pitchRad = input.Pitch * MathHelper.Deg2Rad;
 
-            Vector3 forward = new(
-                MathF.Cos(pitchRad) * MathF.Cos(yawRad),
-                MathF.Sin(pitchRad),
-                MathF.Cos(pitchRad) * MathF.Sin(yawRad));
-
-            Vector3 up = Vector3.UnitY;
+            Vector3 forward = OrientationForwardFromYawPitch(yawRad, pitchRad, up);
 
             bool shouldTilt = parkour.State == PlayerMovementState.WallRunning;
             float targetTilt = 0f;
             if (shouldTilt && parkour.WallNormal.LengthSquared() > 0.001f)
             {
-                Vector3 hForward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
-                Vector3 hRight = Vector3.Normalize(Vector3.Cross(hForward, Vector3.UnitY));
+                Vector3 hForward = OrientationForwardFromYawPitch(yawRad, 0, up);
+                Vector3 hRight = Vector3.Normalize(Vector3.Cross(hForward, up));
                 float dot = Vector3.Dot(hRight, parkour.WallNormal);
                 targetTilt = -dot * WallRunTiltDegrees;
             }
@@ -61,7 +58,7 @@ public static class CameraSyncSystem
             if (MathF.Abs(parkour.WallRunTilt) > 0.01f)
             {
                 float tiltRad = parkour.WallRunTilt * MathHelper.Deg2Rad;
-                up = Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(forward, tiltRad));
+                up = Vector3.Transform(up, Matrix4x4.CreateFromAxisAngle(forward, tiltRad));
             }
 
             if (parkour.State == PlayerMovementState.WallRunning)
@@ -86,19 +83,45 @@ public static class CameraSyncSystem
 
     public static Vector3 GetForward(CMoveInput input)
     {
+        return GetForward(input, Vector3.UnitY);
+    }
+
+    public static Vector3 GetForward(CMoveInput input, Vector3 up)
+    {
         float yawRad = input.Yaw * MathHelper.Deg2Rad;
         float pitchRad = input.Pitch * MathHelper.Deg2Rad;
-        return Vector3.Normalize(new Vector3(
-            MathF.Cos(pitchRad) * MathF.Cos(yawRad),
-            MathF.Sin(pitchRad),
-            MathF.Cos(pitchRad) * MathF.Sin(yawRad)));
+        return OrientationForwardFromYawPitch(yawRad, pitchRad, up);
     }
 
     public static (Vector3 Forward, Vector3 Right, Vector3 Up) GetOrientation(CMoveInput input)
     {
-        Vector3 forward = GetForward(input);
-        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
-        Vector3 up = Vector3.Normalize(Vector3.Cross(right, forward));
+        return GetOrientation(input, Vector3.UnitY);
+    }
+
+    public static (Vector3 Forward, Vector3 Right, Vector3 Up) GetOrientation(CMoveInput input, Vector3 up)
+    {
+        up = Vector3.Normalize(up);
+        Vector3 forward = GetForward(input, up);
+        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, up));
+        up = Vector3.Normalize(Vector3.Cross(right, forward));
         return (forward, right, up);
+    }
+
+    public static Vector3 GetNorth(Vector3 up)
+    {
+        if (MathF.Abs(up.Y) < 0.99f)
+            return Vector3.Normalize(Vector3.UnitY - up * Vector3.Dot(Vector3.UnitY, up));
+        return Vector3.Normalize(Vector3.UnitZ - up * Vector3.Dot(Vector3.UnitZ, up));
+    }
+
+    public static Vector3 OrientationForwardFromYawPitch(float yawRad, float pitchRad, Vector3 up)
+    {
+        Vector3 north = GetNorth(up);
+        Vector3 east = Vector3.Normalize(Vector3.Cross(north, up));
+        Vector3 horizontal = north * MathF.Cos(yawRad) + east * MathF.Sin(yawRad);
+        Vector3 forward = horizontal * MathF.Cos(pitchRad) + up * MathF.Sin(pitchRad);
+        if (forward.LengthSquared() < 0.001f)
+            forward = horizontal;
+        return Vector3.Normalize(forward);
     }
 }

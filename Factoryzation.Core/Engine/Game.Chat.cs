@@ -92,6 +92,9 @@ public partial class Game
 		case "/speed":
 			HandleSpeedCommand(tokens, okColor, errorColor, totalTime);
 			break;
+		case "/gravity":
+			HandleGravityCommand(tokens, okColor, errorColor, totalTime);
+			break;
 			default:
 				_chat.AddMessage("Unknown command: " + commandName, errorColor, totalTime);
 				break;
@@ -310,5 +313,54 @@ public partial class Game
 		}
 		_playerSpeedMultiplier = speedMult;
 		_chat.AddMessage($"Player speed multiplier set to {speedMult:F2}x", okColor, time);
+	}
+
+	private void HandleGravityCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+	{
+		if (parts.Length < 2)
+		{
+			_chat.AddMessage("Usage: /gravity <down|up|north|south|east|west>", errColor, time);
+			return;
+		}
+		string dirArg = parts[1].ToLowerInvariant();
+		GravityDirection dir;
+		Vector3 gravityVec;
+		switch (dirArg)
+		{
+		case "down":
+			dir = GravityDirection.Down;
+			gravityVec = new Vector3(0f, -1f, 0f);
+			break;
+		case "up":
+			dir = GravityDirection.Up;
+			gravityVec = new Vector3(0f, 1f, 0f);
+			break;
+		case "north":
+			dir = GravityDirection.North;
+			gravityVec = new Vector3(0f, 0f, -1f);
+			break;
+		case "south":
+			dir = GravityDirection.South;
+			gravityVec = new Vector3(0f, 0f, 1f);
+			break;
+		case "east":
+			dir = GravityDirection.East;
+			gravityVec = new Vector3(1f, 0f, 0f);
+			break;
+		case "west":
+			dir = GravityDirection.West;
+			gravityVec = new Vector3(-1f, 0f, 0f);
+			break;
+		default:
+			_chat.AddMessage("Unknown gravity direction: " + dirArg, errColor, time);
+			return;
+		}
+		Entity entity = _ecs.GetPlayerEntity();
+		if (entity.IsAlive())
+		{
+			CGravity gravity = entity.Get<CGravity>() with { Dir = gravityVec, Current = dir };
+			entity.Set<CGravity>(gravity);
+			_chat.AddMessage($"Gravity set to {dirArg}", okColor, time);
+		}
 	}
 }

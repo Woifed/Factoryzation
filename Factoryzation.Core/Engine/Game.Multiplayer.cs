@@ -101,7 +101,7 @@ public partial class Game
 				CEyePosition shooterEye = _ecs.GetPlayerEyePosition(shot.ShooterId);
 				CMoveInput shooterInput = _ecs.GetPlayerInput(shot.ShooterId);
 				Vector3 serverOrigin = shooterEye.Value;
-				Vector3 serverDir = WorldFacade.GetAimDirection(shooterInput.Yaw, shooterInput.Pitch);
+				Vector3 serverDir = WorldFacade.GetAimDirection(shooterInput.Yaw, shooterInput.Pitch, -_ecs.GetPlayerGravity(shot.ShooterId).Dir);
 				shot = new ShotPacket(shot.ShooterId, serverOrigin, serverDir, shot.WeaponId, shot.Rtt);
 			}
 

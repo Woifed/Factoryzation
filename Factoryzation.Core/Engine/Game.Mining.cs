@@ -39,7 +39,8 @@ public partial class Game
 		}
 		CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
 		CMoveInput playerInput = _ecs.GetPlayerInput();
-		Vector3 aimDir = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		CGravity playerGravity = _ecs.GetPlayerGravity();
+		Vector3 aimDir = CameraSyncSystem.GetOrientation(playerInput, -playerGravity.Dir).Forward;
 		if (leftDown)
 		{
 			Ray ray = new Ray(playerEyePosition.Value, aimDir, 6f);

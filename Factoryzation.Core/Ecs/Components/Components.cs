@@ -129,6 +129,28 @@ public record struct CPlayerScale
     public static CPlayerScale Default => new() { Value = 1.0f };
 }
 
+public enum GravityDirection
+{
+    Down,
+    Up,
+    North,
+    South,
+    East,
+    West
+}
+
+public record struct CGravity
+{
+    public Vector3 Dir;
+    public GravityDirection Current;
+
+    public static CGravity Default => new()
+    {
+        Dir = new Vector3(0f, -1f, 0f),
+        Current = GravityDirection.Down
+    };
+}
+
 public record struct CHealth
 {
     public float Current;

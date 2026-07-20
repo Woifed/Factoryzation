@@ -54,6 +54,7 @@ public sealed class WorldFacade : IDisposable
             CParkour.Default,
             CArmor.Default,
             CPlayerScale.Default,
+            CGravity.Default,
             CHealth.Default
         );
         _players[playerId] = entity;
@@ -207,6 +208,18 @@ public sealed class WorldFacade : IDisposable
 		return e.Get<CMoveInput>();
 	}
 
+	public CGravity GetPlayerGravity()
+	{
+		if (!_playerEntity.IsAlive()) return CGravity.Default;
+		return _playerEntity.Get<CGravity>();
+	}
+
+	public CGravity GetPlayerGravity(int playerId)
+	{
+		if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return CGravity.Default;
+		return e.Get<CGravity>();
+	}
+
     public bool IsPlayerFlying()
     {
         if (!_playerEntity.IsAlive()) return false;
@@ -335,17 +348,20 @@ public sealed class WorldFacade : IDisposable
         float s = scale.Value;
         float height = (moveInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
         float width = CollisionSystem.DefaultWidth * s;
-        return CollisionSystem.GetBoundingBox(pos.Value, width, height);
+        var gravity = _playerEntity.Get<CGravity>();
+        return CollisionSystem.GetBoundingBox(pos.Value, width, height, gravity.Dir);
     }
 
     public static Vector3 GetAimDirection(float yaw, float pitch)
     {
+        return GetAimDirection(yaw, pitch, Vector3.UnitY);
+    }
+
+    public static Vector3 GetAimDirection(float yaw, float pitch, Vector3 up)
+    {
         float yawRad = yaw * MathHelper.Deg2Rad;
         float pitchRad = pitch * MathHelper.Deg2Rad;
-        return new Vector3(
-            MathF.Cos(pitchRad) * MathF.Cos(yawRad),
-            MathF.Sin(pitchRad),
-            MathF.Cos(pitchRad) * MathF.Sin(yawRad));
+        return CameraSyncSystem.OrientationForwardFromYawPitch(yawRad, pitchRad, Vector3.Normalize(up));
     }
 
     public AABB GetPlayerHitbox(int playerId)
@@ -357,7 +373,8 @@ public sealed class WorldFacade : IDisposable
         float s = scale.Value;
         float height = (input.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
         float width = CollisionSystem.DefaultWidth * s;
-        return CollisionSystem.GetBoundingBox(pos.Value, width, height);
+        var gravity = e.Get<CGravity>();
+        return CollisionSystem.GetBoundingBox(pos.Value, width, height, gravity.Dir);
     }
 
     public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio, Vector2 wind, float moveSpeedScale, bool noClip = false, float speedScale = 1f)

@@ -17,67 +17,95 @@ public static class CollisionSystem
     public const float StepHeight = 0.6f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput, CParkour, CPlayerScale>();
+        .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput, CParkour, CPlayerScale, CGravity>();
 
     public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input, ref CParkour parkour, ref CPlayerScale scale) =>
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input, ref CParkour parkour, ref CPlayerScale scale, ref CGravity gravity) =>
         {
             float s = scale.Value;
             float width = DefaultWidth * s;
             float stepHeight = StepHeight * s;
 
-            if (!input.CrouchHeld && phys.WasCrouchHeld)
-            {
-                float standHeight = DefaultHeight * s;
-                AABB standBox = GetBoundingBox(pos.Value, width, standHeight);
-                if (HasWorldCollision(standBox, voxelWorld))
-                {
-                    input.CrouchHeld = true;
-                    phys.IsForceCrouching = true;
-                }
-                else
-                {
-                    phys.IsForceCrouching = false;
-                }
-            }
-            else if (!phys.WasCrouchHeld)
-            {
-                phys.IsForceCrouching = false;
-            }
+            // Build a gravity-local frame: local Y == up (-gravityDir).
+            Vector3 up = Vector3.Normalize(-gravity.Dir);
+            Vector3 h0, h1;
+            if (MathF.Abs(up.X) > 0.5f) { h0 = Vector3.UnitY; h1 = Vector3.UnitZ; }
+            else if (MathF.Abs(up.Y) > 0.5f) { h0 = Vector3.UnitX; h1 = Vector3.UnitZ; }
+            else { h0 = Vector3.UnitX; h1 = Vector3.UnitY; }
 
-            float height = (input.CrouchHeld ? CrouchHeight : DefaultHeight) * s;
+            // Transform position/velocity into local space (local Y is up).
+            Vector3 localPos = new Vector3(
+                Vector3.Dot(pos.Value, h0),
+                Vector3.Dot(pos.Value, up),
+                Vector3.Dot(pos.Value, h1));
+            Vector3 localVel = new Vector3(
+                Vector3.Dot(vel.Value, h0),
+                Vector3.Dot(vel.Value, up),
+                Vector3.Dot(vel.Value, h1));
 
-            Vector3 displacement = vel.Value * dt;
+            CPosition localCPos = new CPosition(localPos);
+            CVelocity localCVel = new CVelocity(localVel);
 
-            float maxStep = width * 0.9f;
-            float maxDisp = MathF.Max(MathF.Abs(displacement.X), MathF.Max(MathF.Abs(displacement.Y), MathF.Abs(displacement.Z)));
-            int steps = (int)MathF.Ceiling(maxDisp / maxStep);
-            if (steps < 1) steps = 1;
+            ResolveLocal(ref localCPos, ref localCVel, ref phys, ref input, voxelWorld, width, stepHeight, dt, s);
 
-            Vector3 stepDisp = displacement / steps;
-
-            bool wasGrounded = phys.IsGrounded;
-
-            for (int i = 0; i < steps; i++)
-            {
-                pos.Value = new Vector3(pos.Value.X + stepDisp.X, pos.Value.Y, pos.Value.Z);
-                if (!TryStepUp(ref pos, voxelWorld, height, width, stepHeight, wasGrounded))
-                    ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 0, height, width);
-
-                pos.Value = new Vector3(pos.Value.X, pos.Value.Y + stepDisp.Y, pos.Value.Z);
-                phys.IsGrounded = false;
-                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 1, height, width);
-                wasGrounded = phys.IsGrounded;
-
-                pos.Value = new Vector3(pos.Value.X, pos.Value.Y, pos.Value.Z + stepDisp.Z);
-                if (!TryStepUp(ref pos, voxelWorld, height, width, stepHeight, wasGrounded))
-                    ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 2, height, width);
-                wasGrounded = phys.IsGrounded;
-            }
+            // Transform back to world space.
+            pos.Value = h0 * localCPos.Value.X + up * localCPos.Value.Y + h1 * localCPos.Value.Z;
+            vel.Value = h0 * localCVel.Value.X + up * localCVel.Value.Y + h1 * localCVel.Value.Z;
 
             phys.WasCrouchHeld = input.CrouchHeld;
         });
+    }
+
+    private static void ResolveLocal(ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input, VoxelWorld voxelWorld, float width, float stepHeight, float dt, float s)
+    {
+        float height = (input.CrouchHeld ? CrouchHeight : DefaultHeight) * s;
+
+        if (!input.CrouchHeld && phys.WasCrouchHeld)
+        {
+            float standHeight = DefaultHeight * s;
+            AABB standBox = GetBoundingBox(pos.Value, width, standHeight);
+            if (HasWorldCollision(standBox, voxelWorld))
+            {
+                input.CrouchHeld = true;
+                phys.IsForceCrouching = true;
+            }
+            else
+            {
+                phys.IsForceCrouching = false;
+            }
+        }
+        else if (!phys.WasCrouchHeld)
+        {
+            phys.IsForceCrouching = false;
+        }
+
+        Vector3 displacement = vel.Value * dt;
+        float maxStep = width * 0.9f;
+        float maxDisp = MathF.Max(MathF.Abs(displacement.X), MathF.Max(MathF.Abs(displacement.Y), MathF.Abs(displacement.Z)));
+        int steps = (int)MathF.Ceiling(maxDisp / maxStep);
+        if (steps < 1) steps = 1;
+
+        Vector3 stepDisp = displacement / steps;
+
+        bool wasGrounded = phys.IsGrounded;
+
+        for (int i = 0; i < steps; i++)
+        {
+            pos.Value = new Vector3(pos.Value.X + stepDisp.X, pos.Value.Y, pos.Value.Z);
+            if (!TryStepUp(ref pos, voxelWorld, height, width, stepHeight, wasGrounded))
+                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 0, height, width);
+
+            pos.Value = new Vector3(pos.Value.X, pos.Value.Y + stepDisp.Y, pos.Value.Z);
+            phys.IsGrounded = false;
+            ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 1, height, width);
+            wasGrounded = phys.IsGrounded;
+
+            pos.Value = new Vector3(pos.Value.X, pos.Value.Y, pos.Value.Z + stepDisp.Z);
+            if (!TryStepUp(ref pos, voxelWorld, height, width, stepHeight, wasGrounded))
+                ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 2, height, width);
+            wasGrounded = phys.IsGrounded;
+        }
     }
 
     private static bool TryStepUp(ref CPosition pos, VoxelWorld world, float height, float width, float stepHeight, bool wasGrounded)
@@ -269,7 +297,8 @@ public static class CollisionSystem
 
     public static void UpdateNoClip(ArchWorld world, float dt)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel) =>
+        var noClipQuery = new QueryDescription().WithAll<CPlayerTag, CPosition, CVelocity>();
+        world.Query(in noClipQuery, (ref CPosition pos, ref CVelocity vel) =>
         {
             pos.Value += vel.Value * dt;
         });
@@ -280,5 +309,14 @@ public static class CollisionSystem
         return new AABB(
             position - new Vector3(width * 0.5f, 0, width * 0.5f),
             position + new Vector3(width * 0.5f, height, width * 0.5f));
+    }
+
+    public static AABB GetBoundingBox(Vector3 position, float width, float height, Vector3 gravityDir)
+    {
+        Vector3 up = Vector3.Normalize(-gravityDir);
+        Vector3 half = new Vector3(width * 0.5f, width * 0.5f, width * 0.5f);
+        Vector3 a = position - half;
+        Vector3 b = position - half + up * height;
+        return new AABB(Vector3.Min(a, b), Vector3.Max(a, b));
     }
 }

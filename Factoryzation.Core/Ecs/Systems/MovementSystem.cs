@@ -28,7 +28,7 @@ public static class MovementSystem
     private const float CoyoteTime = 0.1f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor, CPosition, CPlayerScale>();
+        .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor, CPosition, CPlayerScale, CGravity>();
 
     // How strongly the weather wind pushes the player (rain wind is in world
     // units/sec for the particle field, so it is scaled down for movement).
@@ -36,11 +36,11 @@ public static class MovementSystem
 
     public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector2 wind, float moveSpeedScale, float speedScale = 1f)
     {
-        world.Query(in PlayerQuery, (ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, ref CArmor armor, ref CPlayerScale scale) =>
+        world.Query(in PlayerQuery, (ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, ref CArmor armor, ref CPlayerScale scale, ref CGravity gravity) =>
         {
-            HandleWallRun(ref pos, ref vel, ref phys, ref parkour, input, voxelWorld, scale.Value);
+            HandleWallRun(ref pos, ref vel, ref phys, ref parkour, input, voxelWorld, scale.Value, gravity.Dir);
 
-            Vector3 horizontalVelocity = CalculateMovement(ref input, ref phys, ref parkour, ref vel, dt, scale.Value);
+            Vector3 horizontalVelocity = CalculateMovement(ref input, ref phys, ref parkour, ref vel, dt, scale.Value, gravity.Dir);
             horizontalVelocity *= moveSpeedScale;
 
             // Weather wind pushes the player horizontally (super rain only).
@@ -48,22 +48,28 @@ public static class MovementSystem
             if (parkour.State != PlayerMovementState.Flying)
                 horizontalVelocity += windPush;
 
-            vel.Value = new Vector3(horizontalVelocity.X, vel.Value.Y, horizontalVelocity.Z);
+            Vector3 up = Vector3.Normalize(-gravity.Dir);
+            Vector3 gravityAlong = gravity.Dir * Vector3.Dot(vel.Value, gravity.Dir);
+            Vector3 gravityPerp = vel.Value - gravityAlong;
+            Vector3 horizPerp = horizontalVelocity - up * Vector3.Dot(horizontalVelocity, up);
+            vel.Value = gravityAlong + horizPerp;
 
-            HandleJump(ref pos, ref input, ref vel, ref phys, ref parkour, voxelWorld, scale.Value, speedScale);
+            HandleJump(ref pos, ref input, ref vel, ref phys, ref parkour, voxelWorld, scale.Value, gravity.Dir, speedScale);
         });
     }
 
     private static void HandleWallRun(ref CPosition pos, ref CVelocity vel, ref CPhysics phys,
-        ref CParkour parkour, CMoveInput input, VoxelWorld voxelWorld, float scale)
+        ref CParkour parkour, CMoveInput input, VoxelWorld voxelWorld, float scale, Vector3 gravityDir)
     {
         if (parkour.State == PlayerMovementState.Flying) return;
 
+        Vector3 up = Vector3.Normalize(-gravityDir);
+
         if (parkour.State == PlayerMovementState.WallRunning)
         {
-            vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
+            vel.Value = vel.Value - up * Vector3.Dot(vel.Value, up);
 
-            bool wallGone = !HasWallOfHeight(pos.Value, parkour.WallNormal, voxelWorld, WallRunMinHeight);
+            bool wallGone = !HasWallOfHeight(pos.Value, parkour.WallNormal, voxelWorld, WallRunMinHeight, up);
             if (parkour.WallRunTimer <= 0 || wallGone)
             {
                 parkour.LastWallNormal = parkour.WallNormal;
@@ -72,26 +78,26 @@ public static class MovementSystem
             }
             else
             {
-                SnapToWall(ref pos, parkour.WallNormal, voxelWorld, scale);
+                SnapToWall(ref pos, parkour.WallNormal, voxelWorld, scale, up);
             }
             return;
         }
 
         if (!input.SprintHeld && !parkour.IsSprinting) return;
         if (phys.IsGrounded) return;
-        if (vel.Value.Y > WallRunJumpForce * scale * 0.6f) return;
+        if (Vector3.Dot(vel.Value, up) > WallRunJumpForce * scale * 0.6f) return;
         if (parkour.TimeSinceGrounded < 0.1f || parkour.TimeSinceGrounded > 2.0f) return;
         if (input.MoveDirection.LengthSquared() < 0.01f) return;
 
         float yawRad = input.Yaw * MathHelper.Deg2Rad;
-        Vector3 forward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
-        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
+        Vector3 forward = CameraSyncSystem.OrientationForwardFromYawPitch(yawRad, 0, up);
+        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, up));
 
         Vector3 wallDir = -right;
-        if (!HasWallOfHeight(pos.Value, wallDir, voxelWorld, WallRunMinHeight))
+        if (!HasWallOfHeight(pos.Value, wallDir, voxelWorld, WallRunMinHeight, up))
         {
             wallDir = right;
-            if (!HasWallOfHeight(pos.Value, wallDir, voxelWorld, WallRunMinHeight))
+            if (!HasWallOfHeight(pos.Value, wallDir, voxelWorld, WallRunMinHeight, up))
             {
                 return;
             }
@@ -109,29 +115,29 @@ public static class MovementSystem
         parkour.WallNormal = wallDir;
         MovementState.TryEnter(ref parkour, PlayerMovementState.WallRunning);
         parkour.WallRunTimer = WallRunDuration;
-        vel.Value = new Vector3(vel.Value.X, 0, vel.Value.Z);
+        vel.Value = vel.Value - up * Vector3.Dot(vel.Value, up);
 
         float velDot = Vector3.Dot(vel.Value, wallDir);
         if (velDot < 0)
             vel.Value -= wallDir * velDot;
 
-        SnapToWall(ref pos, wallDir, voxelWorld, scale);
+        SnapToWall(ref pos, wallDir, voxelWorld, scale, up);
     }
 
-    private static bool HasWallOfHeight(Vector3 position, Vector3 direction, VoxelWorld voxelWorld, float minHeight)
+    private static bool HasWallOfHeight(Vector3 position, Vector3 direction, VoxelWorld voxelWorld, float minHeight, Vector3 up)
     {
-        int by = (int)MathF.Floor(position.Y);
         int bx = (int)MathF.Floor(position.X);
+        int by = (int)MathF.Floor(position.Y);
         int bz = (int)MathF.Floor(position.Z);
 
-        int stepX = 0, stepZ = 0;
+        Vector3 step = Vector3.Zero;
         if (MathF.Abs(direction.X) >= MathF.Abs(direction.Z))
-            stepX = direction.X > 0 ? 1 : -1;
+            step = new Vector3(direction.X > 0 ? 1 : -1, 0, 0);
         else
-            stepZ = direction.Z > 0 ? 1 : -1;
+            step = new Vector3(0, 0, direction.Z > 0 ? 1 : -1);
 
-        int cx = bx + stepX;
-        int cz = bz + stepZ;
+        int cx = bx + (int)step.X;
+        int cz = bz + (int)step.Z;
 
         float faceDist;
         if (MathF.Abs(direction.X) >= MathF.Abs(direction.Z))
@@ -146,10 +152,17 @@ public static class MovementSystem
         }
         if (faceDist > WallDetectRadius) return false;
 
+        int gravityAxis = up.X < -0.5f || up.X > 0.5f ? 0 : (up.Y < -0.5f || up.Y > 0.5f ? 1 : 2);
         int consecutive = 0;
         for (int dy = 0; dy <= 3; dy++)
         {
-            BlockId block = voxelWorld.GetBlock(cx, by + dy, cz);
+            BlockId block;
+            if (gravityAxis == 1)
+                block = voxelWorld.GetBlock(cx, by + dy, cz);
+            else if (gravityAxis == 0)
+                block = voxelWorld.GetBlock(cx + dy, by, cz);
+            else
+                block = voxelWorld.GetBlock(cx, by, cz + dy);
             if (BlockRegistry.IsSolid(block))
             {
                 consecutive++;
@@ -164,7 +177,7 @@ public static class MovementSystem
         return false;
     }
 
-    private static void SnapToWall(ref CPosition pos, Vector3 wallDir, VoxelWorld voxelWorld, float scale)
+    private static void SnapToWall(ref CPosition pos, Vector3 wallDir, VoxelWorld voxelWorld, float scale, Vector3 up)
     {
         float desiredDist = PlayerHalfWidth * scale + 0.01f;
 
@@ -192,13 +205,15 @@ public static class MovementSystem
         }
     }
 
-    private static Vector3 CalculateMovement(ref CMoveInput input, ref CPhysics phys, ref CParkour parkour, ref CVelocity vel, float dt, float scale)
+    private static Vector3 CalculateMovement(ref CMoveInput input, ref CPhysics phys, ref CParkour parkour, ref CVelocity vel, float dt, float scale, Vector3 gravityDir)
     {
         float walkSpeed = WalkSpeed * scale;
         float sprintSpeed = SprintSpeed * scale;
         float crouchSpeed = CrouchSpeed * scale;
         float flySpeed = FlySpeed * scale;
         float wallRunSpeed = WallRunSpeed * scale;
+
+        Vector3 up = Vector3.Normalize(-gravityDir);
 
         bool wantSprint = input.SprintHeld && !input.CrouchHeld && !phys.IsForceCrouching && input.MoveDirection.Z > 0;
 
@@ -212,10 +227,10 @@ public static class MovementSystem
             parkour.IsSprinting = false;
         }
 
+        Vector2 hVel = HorizontalComponent(vel.Value, up);
         if (parkour.IsSprinting && !wantSprint && phys.IsGrounded)
         {
-            float hSpeed = new Vector2(vel.Value.X, vel.Value.Z).Length();
-            if (hSpeed <= walkSpeed + 0.1f)
+            if (hVel.Length() <= walkSpeed + 0.1f)
             {
                 parkour.IsSprinting = false;
             }
@@ -223,8 +238,7 @@ public static class MovementSystem
 
         if (parkour.WallSprintActive)
         {
-            float hSpeed = new Vector2(vel.Value.X, vel.Value.Z).Length();
-            if (phys.IsGrounded || hSpeed <= walkSpeed)
+            if (phys.IsGrounded || hVel.Length() <= walkSpeed)
             {
                 parkour.WallSprintActive = false;
                 parkour.IsSprinting = false;
@@ -239,21 +253,21 @@ public static class MovementSystem
         if (parkour.State == PlayerMovementState.WallRunning)
         {
             float yawRad = input.Yaw * MathHelper.Deg2Rad;
-            Vector3 forward = new(MathF.Cos(yawRad), 0, MathF.Sin(yawRad));
+            Vector3 forward = CameraSyncSystem.OrientationForwardFromYawPitch(yawRad, 0, up);
 
-            Vector3 wallParallel = Vector3.Cross(parkour.WallNormal, Vector3.UnitY);
+            Vector3 wallParallel = Vector3.Cross(parkour.WallNormal, up);
             wallParallel -= parkour.WallNormal * Vector3.Dot(wallParallel, parkour.WallNormal);
             if (wallParallel.LengthSquared() > 0.001f)
                 wallParallel = Vector3.Normalize(wallParallel);
             if (Vector3.Dot(wallParallel, forward) < 0)
                 wallParallel = -wallParallel;
 
-            return new Vector3(wallParallel.X * wallRunSpeed, 0, wallParallel.Z * wallRunSpeed);
+            return wallParallel * wallRunSpeed;
         }
 
 		float strafeYawRad = input.Yaw * MathHelper.Deg2Rad;
-		Vector3 strafeForward = new(MathF.Cos(strafeYawRad), 0, MathF.Sin(strafeYawRad));
-		Vector3 strafeRight = Vector3.Normalize(Vector3.Cross(strafeForward, Vector3.UnitY));
+		Vector3 strafeForward = CameraSyncSystem.OrientationForwardFromYawPitch(strafeYawRad, 0, up);
+		Vector3 strafeRight = Vector3.Normalize(Vector3.Cross(strafeForward, up));
 
 		Vector3 strafeMoveDir = strafeForward * input.MoveDirection.Z + strafeRight * input.MoveDirection.X;
 		if (strafeMoveDir.LengthSquared() > 0.001f)
@@ -267,13 +281,22 @@ public static class MovementSystem
         return result;
     }
 
-    private static void HandleJump(ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, VoxelWorld voxelWorld, float scale, float speedScale = 1f)
+    private static Vector2 HorizontalComponent(Vector3 velocity, Vector3 up)
+    {
+        Vector3 along = up * Vector3.Dot(velocity, up);
+        Vector3 perp = velocity - along;
+        return new Vector2(perp.X, perp.Z);
+    }
+
+    private static void HandleJump(ref CPosition pos, ref CMoveInput input, ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, VoxelWorld voxelWorld, float scale, Vector3 gravityDir, float speedScale = 1f)
     {
         float jumpForce = JumpForce * scale * speedScale;
         float wallRunJumpForce = WallRunJumpForce * scale * speedScale;
         float wallRunKickForce = WallRunKickForce * scale;
         float flySpeed = FlySpeed * scale * speedScale;
         float wallRunSpeed = WallRunSpeed * scale;
+
+        Vector3 up = Vector3.Normalize(-gravityDir);
 
         if (parkour.State == PlayerMovementState.Flying)
         {
@@ -283,11 +306,11 @@ public static class MovementSystem
             }
             else if (input.FlyUpHeld)
             {
-                vel.Value = new Vector3(vel.Value.X, flySpeed, vel.Value.Z);
+                vel.Value = vel.Value - gravityDir * Vector3.Dot(vel.Value, gravityDir) + (-gravityDir) * flySpeed;
             }
             else if (input.FlyDownHeld)
             {
-                vel.Value = new Vector3(vel.Value.X, -flySpeed, vel.Value.Z);
+                vel.Value = vel.Value - gravityDir * Vector3.Dot(vel.Value, gravityDir) + gravityDir * flySpeed;
             }
             return;
         }
@@ -297,16 +320,18 @@ public static class MovementSystem
         if (parkour.State == PlayerMovementState.WallRunning)
         {
             Vector3 surfaceNormal = -parkour.WallNormal;
-            Vector3 forwardDir = new Vector3(vel.Value.X, 0, vel.Value.Z);
+            Vector3 forwardDir = vel.Value - up * Vector3.Dot(vel.Value, up);
             if (forwardDir.LengthSquared() > 0.001f)
                 forwardDir = Vector3.Normalize(forwardDir);
 
             Vector3 kickDir = Vector3.Normalize(forwardDir + surfaceNormal);
 
-            vel.Value = new Vector3(
-                forwardDir.X * wallRunSpeed + kickDir.X * wallRunKickForce,
-                wallRunJumpForce,
-                forwardDir.Z * wallRunSpeed + kickDir.Z * wallRunKickForce);
+            Vector3 gravityPlane = kickDir - up * Vector3.Dot(kickDir, up);
+            if (gravityPlane.LengthSquared() > 0.001f)
+                gravityPlane = Vector3.Normalize(gravityPlane);
+
+            vel.Value = gravityPlane * (HorizontalComponent(vel.Value, up).Length() + wallRunKickForce)
+                + (-gravityDir) * wallRunJumpForce;
             parkour.LastWallNormal = parkour.WallNormal;
             MovementState.Exit(ref parkour);
             parkour.WallRunTimer = 0;
@@ -321,7 +346,7 @@ public static class MovementSystem
         bool isFirstJump = parkour.JumpCount == 0;
         if (parkour.JumpCount < parkour.MaxJumps && (!isFirstJump || parkour.TimeSinceGrounded <= CoyoteTime))
         {
-            vel.Value = new Vector3(vel.Value.X, jumpForce, vel.Value.Z);
+            vel.Value = vel.Value - gravityDir * Vector3.Dot(vel.Value, gravityDir) + (-gravityDir) * jumpForce;
             parkour.JumpCount++;
         }
     }

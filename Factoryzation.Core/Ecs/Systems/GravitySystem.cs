@@ -7,31 +7,36 @@ namespace Factoryzation.Core.Ecs;
 public static class GravitySystem
 {
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CVelocity, CPhysics, CParkour, CPlayerScale>();
+        .WithAll<CPlayerTag, CVelocity, CPhysics, CParkour, CPlayerScale, CGravity>();
 
     public static void Update(ArchWorld world, float dt, float speedScale = 1f)
     {
-        world.Query(in PlayerQuery, (ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, ref CPlayerScale scale) =>
+        world.Query(in PlayerQuery, (ref CVelocity vel, ref CPhysics phys, ref CParkour parkour, ref CPlayerScale scale, ref CGravity gravity) =>
         {
             float s = scale.Value;
+            Vector3 g = gravity.Dir;
 
             if (parkour.State == PlayerMovementState.Flying)
             {
-                vel.Value = new Vector3(vel.Value.X, vel.Value.Y * 0.9f, vel.Value.Z);
+                float flyAlong = Vector3.Dot(vel.Value, g);
+                vel.Value = vel.Value - g * flyAlong * 0.1f;
                 return;
             }
+
+            float accel = -phys.Gravity * s * speedScale * dt;
+            float terminal = -phys.TerminalVelocity * s * speedScale;
+
+            float alongVel = Vector3.Dot(vel.Value, g);
+            Vector3 perp = vel.Value - g * alongVel;
 
             if (parkour.State == PlayerMovementState.WallRunning)
-            {
-                vel.Value = new Vector3(vel.Value.X,
-                    MathF.Max(vel.Value.Y + phys.Gravity * s * 0.3f * speedScale * dt, -2f * s * speedScale),
-                    vel.Value.Z);
-                return;
-            }
+                accel *= 0.3f;
 
-            vel.Value = new Vector3(vel.Value.X,
-                MathF.Max(vel.Value.Y + phys.Gravity * s * speedScale * dt, phys.TerminalVelocity * s * speedScale),
-                vel.Value.Z);
+            float newAlongVel = alongVel + accel;
+            if (newAlongVel > terminal)
+                newAlongVel = terminal;
+
+            vel.Value = perp + g * newAlongVel;
         });
     }
 }

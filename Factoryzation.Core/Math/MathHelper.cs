@@ -45,6 +45,16 @@ public static class MathHelper
 
     public static Vector3 ToWorldCoords(this Vector3Int chunkCoord, int chunkSize)
         => new(chunkCoord.X * chunkSize, chunkCoord.Y * chunkSize, chunkCoord.Z * chunkSize);
+
+    public static float GetAxis(this Vector3 v, int axis)
+        => axis == 0 ? v.X : (axis == 1 ? v.Y : v.Z);
+
+    public static Vector3 WithAxis(this Vector3 v, int axis, float value)
+    {
+        if (axis == 0) return new Vector3(value, v.Y, v.Z);
+        if (axis == 1) return new Vector3(v.X, value, v.Z);
+        return new Vector3(v.X, v.Y, value);
+    }
 }
 
 public struct Vector3Int : IEquatable<Vector3Int>

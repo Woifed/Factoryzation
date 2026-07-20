@@ -259,7 +259,7 @@ public partial class Game
 		{
 			Yaw = yaw,
 			Pitch = pitch
-		});
+		}, -_ecs.GetPlayerGravity().Dir);
 	}
 
 	private void BreakBlockWithTreeFall(int x, int y, int z)
@@ -376,7 +376,7 @@ public partial class Game
 			return new Vector3(0f, 0f, -1f);
 		}
 		CMoveInput playerInput = _ecs.GetPlayerInput();
-		Vector3 forward = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		Vector3 forward = CameraSyncSystem.GetOrientation(playerInput, -_ecs.GetPlayerGravity().Dir).Forward;
 		return Vector3.Normalize(forward);
 	}
 
@@ -408,7 +408,7 @@ public partial class Game
 		}
 		CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
 		CMoveInput playerInput = _ecs.GetPlayerInput();
-		Vector3 forward = CameraSyncSystem.GetOrientation(playerInput).Forward;
+		Vector3 forward = CameraSyncSystem.GetOrientation(playerInput, -_ecs.GetPlayerGravity().Dir).Forward;
 		Ray ray = new Ray(playerEyePosition.Value, forward, 6f);
 		if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var _, out var _))
 		{
