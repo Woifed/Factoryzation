@@ -26,7 +26,8 @@ public static class AtlasConfig
         "Textures/frame.png",
         "Textures/coalore.png",
         "Textures/copperore.png",
-        "Textures/ironore.png"
+        "Textures/ironore.png",
+        "Textures/glass.png"
     ];
 
     /// <summary>
@@ -50,6 +51,7 @@ public static class AtlasConfig
     public static int CoalOreTex => 12;
     public static int CopperOreTex => 13;
     public static int IronOreTex => 14;
+    public static int GlassTex => 15;
 
     public static int WaterTex => TexturePaths.Length + 0;
     public static int LavaTex => TexturePaths.Length + 1;
