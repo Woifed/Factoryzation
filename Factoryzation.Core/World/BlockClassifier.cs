@@ -72,4 +72,41 @@ public static class BlockClassifier
         if (IsCoverTarget(id)) return false;
         return BlockRegistry.IsSolid(id);
     }
+
+    /// <summary>
+    /// A block is transparent for meshing purposes when it is air or flagged
+    /// transparent in its definition. Drives face-culling decisions.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsTransparent(BlockId id)
+        => id == BlockId.Air || BlockRegistry.IsTransparent(id);
+
+    /// <summary>
+    /// Size (in block units, 0..1) that a neighbor block occupies along the
+    /// axis perpendicular to the given face. Used to decide whether the
+    /// neighbor fully covers this block's face.
+    /// </summary>
+    public static float GetAxisSize(BlockId id, int face)
+    {
+        if (id == BlockId.HorizontalPlate) return face is 2 or 3 ? 0.5f : 1.0f;
+        if (id == BlockId.VerticalPlate) return face is 0 or 1 ? 0.5f : 1.0f;
+        return BlockRegistry.GetSize(id);
+    }
+
+    /// <summary>
+    /// Whether a solid neighbor block fills the plane perpendicular to the
+    /// given face, so this block's face against it can be culled.
+    /// </summary>
+    public static bool NeighborFillsPerpendicular(BlockId neighbor, int face)
+    {
+        if (neighbor == BlockId.Stair) return false;
+        if (neighbor == BlockId.HorizontalPlate) return face is 2 or 3;
+        if (neighbor == BlockId.VerticalPlate) return face is 0 or 1;
+        if (neighbor == BlockId.Wire) return false;
+        if (IsBranchOrRoot(neighbor)) return false;
+        if (IsDoor(neighbor)) return false;
+        if (BlockRegistry.GetSize(neighbor) >= 1.0f) return true;
+        if (BlockRegistry.GetScaleWidthOnly(neighbor)) return face is 2 or 3;
+        return false;
+    }
 }

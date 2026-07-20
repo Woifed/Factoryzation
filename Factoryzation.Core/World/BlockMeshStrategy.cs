@@ -13,6 +13,9 @@ public abstract class BlockMeshStrategy
 {
     protected const float Epsilon = 0.001f;
 
+    /// <summary>Atlas texture index used for the top of an exposed log/trunk.</summary>
+    internal const int LogTopTexIndex = 6;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     protected virtual bool IsSolidNeighbor(BlockId id)
         => id != BlockId.Air && BlockRegistry.IsSolid(id);
@@ -70,7 +73,268 @@ public abstract class BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0);
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null);
+
+    // ────────────────────────────────────────────────────────────────
+    // Shared full-cube rendering with overridable hooks.
+    // ────────────────────────────────────────────────────────────────
+
+    /// <summary>Render size (in block units) of a full cube block before face culling.</summary>
+    protected virtual (float sx, float sy, float sz) GetRenderSize(
+        BlockId blockId, Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        float blockSize = BlockRegistry.GetSize(blockId);
+        bool widthOnly = BlockRegistry.GetScaleWidthOnly(blockId);
+        float sizeXZ = blockSize;
+        float sizeY = widthOnly ? 1.0f : blockSize;
+        return (sizeXZ, sizeY, sizeXZ);
+    }
+
+    /// <summary>Render offset so a sub-sized cube stays centred in its cell.</summary>
+    protected virtual (float ox, float oy, float oz) GetRenderOffset(float sizeX, float sizeY, float sizeZ)
+        => ((1.0f - sizeX) * 0.5f, (1.0f - sizeY) * 0.5f, (1.0f - sizeZ) * 0.5f);
+
+    /// <summary>Whether the face towards <paramref name="neighbor"/> should be culled.</summary>
+    protected virtual bool ShouldSkipNeighborFace(
+        BlockId neighbor, int face, float currentAxisSize, float neighborAxisSize,
+        bool fillsPerpendicular, float sizeX, float sizeY, float sizeZ)
+    {
+        return !BlockClassifier.IsTransparent(neighbor)
+            && neighborAxisSize >= currentAxisSize
+            && fillsPerpendicular
+            && BlockClassifier.NeighborFillsPerpendicular(neighbor, face);
+    }
+
+    /// <summary>Ambient occlusion value for a cube vertex. Blocks may override (e.g. fluids).</summary>
+    protected virtual float GetVertexAO(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, int face, int vertex, BlockId blockId)
+        => ChunkMesher.ComputeVertexAO(getWorldBlock, wx, wy, wz, face, vertex);
+
+    /// <summary>Texture coordinates for a cube vertex. Blocks may override (e.g. glass, fluids).</summary>
+    protected virtual (float u, float v) GetVertexUV(
+        BlockId blockId, int face, int vertex,
+        float uMin, float uMax, float vMin, float vMax,
+        float sizeX, float sizeY,
+        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        float uvCropX = (1.0f - sizeX) * 0.5f;
+        float uvCropY = (1.0f - sizeY) * 0.5f;
+        (float u, float v) uv = ChunkMesher.FaceUVs[face][vertex];
+        float uvU = uMin + (uvCropX + uv.u * sizeX) * (uMax - uMin);
+        float uvV = vMin + (uvCropY + uv.v * sizeY) * (vMax - vMin);
+        return (uvU, uvV);
+    }
+
+    /// <summary>
+    /// Renders a full cube (possibly sub-sized) with neighbour face culling,
+    /// AO and texture cropping. Used as the default for most solid blocks and
+    /// subclassed by blocks with special cube behaviour (glass, fluids).
+    /// </summary>
+    protected void GenerateFullCube(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 worldPos, BlockId blockId,
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz,
+        Vector3 color, Vector4[] uvRects,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops)
+    {
+        (float sizeX, float sizeY, float sizeZ) = GetRenderSize(blockId, getWorldBlock, wx, wy, wz);
+        (float offsetX, float offsetY, float offsetZ) = GetRenderOffset(sizeX, sizeY, sizeZ);
+
+        Vector4[] rects = (Vector4[])uvRects.Clone();
+        if (exposedLogTops != null && exposedLogTops.Contains((wx, wy, wz)))
+            rects[2] = MeshBuilder.GetUVRect(LogTopTexIndex);
+
+        for (int face = 0; face < 6; face++)
+        {
+            var (nx, ny, nz) = ChunkMesher.NeighborOffsets[face];
+            BlockId neighbor = getWorldBlock(wx + nx, wy + ny, wz + nz);
+
+            float currentAxisSize = face switch
+            {
+                0 or 1 => sizeX,
+                2 or 3 => sizeY,
+                4 or 5 => sizeZ,
+                _ => sizeX
+            };
+            float neighborAxisSize = BlockClassifier.GetAxisSize(neighbor, face);
+            bool fillsPerpendicular = (face is 0 or 1) ? (sizeY >= 1.0f && sizeZ >= 1.0f)
+                                          : (face is 2 or 3) ? (sizeX >= 1.0f && sizeZ >= 1.0f)
+                                          : (sizeX >= 1.0f && sizeY >= 1.0f);
+
+            if (ShouldSkipNeighborFace(neighbor, face, currentAxisSize, neighborAxisSize, fillsPerpendicular, sizeX, sizeY, sizeZ))
+                continue;
+
+            uint baseIndex = (uint)verts.Count;
+            Vector3[] faceVerts = ChunkMesher.FaceVertices[face];
+            Vector3 normal = ChunkMesher.FaceNormals[face];
+            Vector4 rect = rects[face];
+
+            for (int v = 0; v < 4; v++)
+            {
+                float ao = GetVertexAO(getWorldBlock, wx, wy, wz, face, v, blockId);
+                (float uvU, float uvV) = GetVertexUV(blockId, face, v,
+                    rect.X, rect.Z, rect.Y, rect.W, sizeX, sizeY, getWorldBlock, wx, wy, wz);
+
+                Vector3 scaledVert = new Vector3(
+                    offsetX + faceVerts[v].X * sizeX,
+                    offsetY + faceVerts[v].Y * sizeY,
+                    offsetZ + faceVerts[v].Z * sizeZ);
+
+                verts.Add(new Vertex(worldPos + scaledVert, normal, color, ao, new Vector2(uvU, uvV)));
+            }
+
+            inds.Add(baseIndex);
+            inds.Add(baseIndex + 1);
+            inds.Add(baseIndex + 3);
+            inds.Add(baseIndex + 1);
+            inds.Add(baseIndex + 2);
+            inds.Add(baseIndex + 3);
+        }
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+
+/// <summary>Default mesh strategy for a plain full (or sub-sized) cube block.</summary>
+public class CubeMeshStrategy : BlockMeshStrategy
+{
+    public static readonly CubeMeshStrategy Instance = new();
+
+    public override void GenerateMesh(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 worldPos, BlockId blockId,
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz,
+        Vector3 color, float ao, Vector4[] uvRects,
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
+    {
+        GenerateFullCube(verts, inds, worldPos, blockId, getWorldBlock, wx, wy, wz,
+            color, uvRects, exposedLogTops);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+
+/// <summary>Fluid block (water/lava): single-layer, depth-based AO, foam UVs.</summary>
+public class FluidMeshStrategy : CubeMeshStrategy
+{
+    public static readonly FluidMeshStrategy Instance = new();
+
+    protected override (float sx, float sy, float sz) GetRenderSize(
+        BlockId blockId, Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        float blockSize = BlockRegistry.GetSize(blockId);
+        return (1.0f, blockSize, 1.0f);
+    }
+
+    protected override (float ox, float oy, float oz) GetRenderOffset(float sizeX, float sizeY, float sizeZ)
+        => (0f, 0f, 0f);
+
+    protected override bool ShouldSkipNeighborFace(
+        BlockId neighbor, int face, float currentAxisSize, float neighborAxisSize,
+        bool fillsPerpendicular, float sizeX, float sizeY, float sizeZ)
+    {
+        if (BlockClassifier.IsFluid(neighbor)) return true;
+        return base.ShouldSkipNeighborFace(neighbor, face, currentAxisSize, neighborAxisSize, fillsPerpendicular, sizeX, sizeY, sizeZ);
+    }
+
+    protected override float GetVertexAO(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, int face, int vertex, BlockId blockId)
+        => ChunkMesher.ComputeFluidDepth(getWorldBlock, wx, wy, wz);
+
+    protected override (float u, float v) GetVertexUV(
+        BlockId blockId, int face, int vertex,
+        float uMin, float uMax, float vMin, float vMax,
+        float sizeX, float sizeY,
+        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        if (face == 2)
+        {
+            var edgeUV = ChunkMesher.ComputeFluidTopFaceEdgeUV(getWorldBlock, wx, wy, wz, vertex);
+            return (edgeUV.u, edgeUV.v);
+        }
+
+        // Side faces use a zeroed UV so the foam shader (which multiplies by
+        // fragUV^2) produces no foam here.
+        return (0f, 0f);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+
+/// <summary>Glass: renders as a cube but hides its frame border against adjacent glass.</summary>
+public class GlassMeshStrategy : CubeMeshStrategy
+{
+    public static readonly GlassMeshStrategy Instance = new();
+
+    protected override bool ShouldSkipNeighborFace(
+        BlockId neighbor, int face, float currentAxisSize, float neighborAxisSize,
+        bool fillsPerpendicular, float sizeX, float sizeY, float sizeZ)
+    {
+        // Skip internal faces between two glass blocks so a glass region reads
+        // as a single pane. Must not depend on IsTransparent (leaves are also
+        // transparent but keep their internal faces).
+        if (neighbor == BlockId.Glass) return true;
+        return base.ShouldSkipNeighborFace(neighbor, face, currentAxisSize, neighborAxisSize, fillsPerpendicular, sizeX, sizeY, sizeZ);
+    }
+
+    protected override (float u, float v) GetVertexUV(
+        BlockId blockId, int face, int vertex,
+        float uMin, float uMax, float vMin, float vMax,
+        float sizeX, float sizeY,
+        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
+    {
+        (float uvU, float uvV) = base.GetVertexUV(blockId, face, vertex,
+            uMin, uMax, vMin, vMax, sizeX, sizeY, getWorldBlock, wx, wy, wz);
+
+        const float onePx = 1.0f / 16.0f;
+        var (uAxis, uSign, vAxis, vSign) = ChunkMesher.FaceUvAxis[face];
+
+        bool uAtMax = ChunkMesher.FaceUVs[face][vertex].u > 0.5f;
+        int uDir = uAtMax ? uSign : -uSign;
+        var uo = ChunkMesher.AxisOffset(uAxis, uDir);
+        if (getWorldBlock(wx + uo.dx, wy + uo.dy, wz + uo.dz) == BlockId.Glass)
+            uvU += (uAtMax ? -onePx : onePx) * (uMax - uMin);
+
+        bool vAtMax = ChunkMesher.FaceUVs[face][vertex].v > 0.5f;
+        int vDir = vAtMax ? vSign : -vSign;
+        var vo = ChunkMesher.AxisOffset(vAxis, vDir);
+        if (getWorldBlock(wx + vo.dx, wy + vo.dy, wz + vo.dz) == BlockId.Glass)
+            uvV += (vAtMax ? -onePx : onePx) * (vMax - vMin);
+
+        return (uvU, uvV);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+
+/// <summary>Trunk/wood: a vertical column that connects to neighbouring trunks/branches/roots.</summary>
+public class TrunkMeshStrategy : BlockMeshStrategy
+{
+    public static readonly TrunkMeshStrategy Instance = new();
+
+    public override void GenerateMesh(
+        List<Vertex> verts, List<uint> inds,
+        Vector3 worldPos, BlockId blockId,
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz,
+        Vector3 color, float ao, Vector4[] uvRects,
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
+    {
+        float blockSize = BlockRegistry.GetSize(blockId);
+        int texIdx = BlockRegistry.GetTextureIndex(blockId, 0);
+        Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
+
+        bool[] conn = MeshBuilder.GetBranchConnections(getWorldBlock, wx, wy, wz);
+        ChunkMesher.GetBranchOffset(wx, wy, wz, blockSize, out float offX, out float offZ);
+        MeshBuilder.TrunkBranch(verts, inds, worldPos, conn, blockSize, color, ao, uvRect, offX, offZ);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -90,7 +354,8 @@ public class StairMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         StairDirection direction = (StairDirection)(variant & 0x0F);
         bool upsideDown = (variant & 0x10) != 0;
@@ -164,7 +429,8 @@ public class PlateMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         Vector3 origin;
         Vector3 size;
@@ -219,7 +485,8 @@ public class WireMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         Vector4 uvRect = uvRects[0];
         const float w = 0.25f;
@@ -271,7 +538,8 @@ public class BranchMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         Vector4 uvRect = uvRects[0];
         float blockSize = BlockRegistry.GetSize(blockId);
@@ -323,7 +591,8 @@ public class RootMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         Vector4 uvRect = uvRects[0];
         float blockSize = BlockRegistry.GetSize(blockId);
@@ -413,7 +682,8 @@ public class DoorMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         Vector4 uvRect = uvRects[0];
         bool xAxis = (variant & 1) == 0;
@@ -565,7 +835,8 @@ public class FrameMeshStrategy : BlockMeshStrategy
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz,
         Vector3 color, float ao, Vector4[] uvRects,
-        ushort variant = 0)
+        ushort variant = 0,
+        HashSet<(int X, int Y, int Z)>? exposedLogTops = null)
     {
         Vector4 uvRect = uvRects[0];
         float uMin = uvRect.X, vMin = uvRect.Y;

@@ -240,7 +240,7 @@ public partial class Game
 			case BlockId.Stair:
 			{
 				bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);
-				ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, playerInput.Yaw, stairUpsideDown);
+				ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, aimDir, stairUpsideDown);
 				variant = (ushort)(stairDir | (stairUpsideDown ? 16 : 0));
 				break;
 			}
@@ -360,7 +360,7 @@ public partial class Game
 		case BlockId.Stair:
 		{
 			bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);
-			ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, playerInput.Yaw, stairUpsideDown);
+			ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, aimDir, stairUpsideDown);
 			ushort stairVariant = (ushort)(stairDir | (stairUpsideDown ? 16 : 0));
 			_world.SetBlockWithVariant(placeX, placeY, placeZ, selectedBlock, stairVariant);
 			break;

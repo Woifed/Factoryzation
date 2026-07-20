@@ -20,12 +20,19 @@ public static class StairHelper
 		return fractionalY > 0.5f;
 	}
 
-	public static ushort DetermineStairDirection(VoxelWorld world, int px, int py, int pz, float yaw, bool upsideDown)
+	public static ushort DetermineStairDirection(VoxelWorld world, int px, int py, int pz, Vector3 forward, bool upsideDown)
 	{
-		float x = yaw * ((float)System.Math.PI / 180f);
-		float cosYaw = MathF.Cos(x);
-		float sinYaw = MathF.Sin(x);
-		ushort baseDir = ((!(MathF.Abs(cosYaw) >= MathF.Abs(sinYaw))) ? ((!(sinYaw > 0f)) ? ((ushort)1) : ((ushort)0)) : ((ushort)((cosYaw > 0f) ? 3 : 2)));
+		Vector3 flat = new Vector3(forward.X, 0f, forward.Z);
+		if (flat.LengthSquared() < 1e-8f)
+			flat = Vector3.UnitZ;
+		flat = Vector3.Normalize(flat);
+
+		ushort baseDir;
+		if (MathF.Abs(flat.X) >= MathF.Abs(flat.Z))
+			baseDir = flat.X > 0f ? (ushort)2 : (ushort)3;
+		else
+			baseDir = flat.Z > 0f ? (ushort)1 : (ushort)0;
+		baseDir = OppositeDir(baseDir);
 		(int, int) tuple = AscendVector(baseDir);
 		(int, int, int)[] neighborOffsets = new(int, int, int)[4]
 		{

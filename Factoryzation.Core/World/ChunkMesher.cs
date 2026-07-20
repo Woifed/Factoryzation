@@ -13,7 +13,7 @@ public static class ChunkMesher
     [ThreadStatic] private static List<Vertex>? _vertBuf;
     [ThreadStatic] private static List<uint>? _idxBuf;
 
-    private static readonly Vector3[] FaceNormals =
+    internal static readonly Vector3[] FaceNormals =
     [
         new(1, 0, 0),   // Right +X
         new(-1, 0, 0),  // Left  -X
@@ -23,7 +23,7 @@ public static class ChunkMesher
         new(0, 0, -1)   // Back  -Z
     ];
 
-    private static readonly Vector3[][] FaceVertices =
+    internal static readonly Vector3[][] FaceVertices =
     [
         [new(1,0,0), new(1,1,0), new(1,1,1), new(1,0,1)],
         [new(0,0,1), new(0,1,1), new(0,1,0), new(0,0,0)],
@@ -33,14 +33,35 @@ public static class ChunkMesher
         [new(0,0,0), new(0,1,0), new(1,1,0), new(1,0,0)]
     ];
 
-    private static readonly (int x, int y, int z)[] NeighborOffsets =
+    internal static readonly (int x, int y, int z)[] NeighborOffsets =
     [
         (1, 0, 0), (-1, 0, 0),
         (0, 1, 0), (0, -1, 0),
         (0, 0, 1), (0, 0, -1)
     ];
 
-    private static readonly (float u, float v)[][] FaceUVs =
+    // For each face: which world axis (0=X,1=Y,2=Z) and sign the texture U/V
+    // coordinates map to. Used for connected-glass texture edge insetting.
+    internal static readonly (int uAxis, int uSign, int vAxis, int vSign)[] FaceUvAxis =
+    [
+        (2, +1, 1, -1), // 0 +X
+        (2, -1, 1, -1), // 1 -X
+        (0, +1, 2, -1), // 2 +Y
+        (0, +1, 2, +1), // 3 -Y
+        (0, -1, 1, -1), // 4 +Z
+        (0, +1, 1, -1)  // 5 -Z
+    ];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static (int dx, int dy, int dz) AxisOffset(int axis, int sign)
+        => axis switch
+        {
+            0 => (sign, 0, 0),
+            1 => (0, sign, 0),
+            _ => (0, 0, sign)
+        };
+
+    internal static readonly (float u, float v)[][] FaceUVs =
     [
         [(0,1), (0,0), (1,0), (1,1)],
         [(0,1), (0,0), (1,0), (1,1)],
@@ -50,7 +71,7 @@ public static class ChunkMesher
         [(0,1), (0,0), (1,0), (1,1)]
     ];
 
-    private static readonly (int dx, int dy, int dz)[, ,] AOOffsets =
+    internal static readonly (int dx, int dy, int dz)[, ,] AOOffsets =
     {
         // Face 0: +X  (offsets include +1 in X)
         {
@@ -95,88 +116,6 @@ public static class ChunkMesher
             { (1, 0, -1),  (0, -1, -1), (1, -1, -1) }
         }
     };
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsTransparent(BlockId id)
-        => id == BlockId.Air || BlockRegistry.IsTransparent(id);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float GetAxisSize(BlockId id, int face)
-    {
-        if (id == BlockId.HorizontalPlate)
-            return face is 2 or 3 ? 0.5f : 1.0f;
-        if (id == BlockId.VerticalPlate)
-            return face is 0 or 1 ? 0.5f : 1.0f;
-        return BlockRegistry.GetSize(id);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool NeighborFillsPerpendicular(BlockId neighbor, int face)
-    {
-        if (neighbor == BlockId.Stair) return false;
-        if (neighbor == BlockId.HorizontalPlate) return face is 2 or 3;
-        if (neighbor == BlockId.VerticalPlate) return face is 0 or 1;
-        if (neighbor == BlockId.Wire) return false;
-        if (BlockClassifier.IsBranchOrRoot(neighbor)) return false;
-        if (BlockClassifier.IsDoor(neighbor)) return false;
-        if (BlockRegistry.GetSize(neighbor) >= 1.0f) return true;
-        if (BlockRegistry.GetScaleWidthOnly(neighbor)) return face is 2 or 3;
-        return false;
-    }
-
-    private static float GetMinConnectedTrunkSize(
-        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
-    {
-        float minSize = float.MaxValue;
-        bool found = false;
-
-        for (int i = 0; i < 6; i++)
-        {
-            var (dx, dy, dz) = NeighborOffsets[i];
-            BlockId neighbor = getWorldBlock(wx + dx, wy + dy, wz + dz);
-            if (BlockClassifier.IsTrunk(neighbor))
-            {
-                float size = BlockRegistry.GetSize(neighbor);
-                if (size < minSize)
-                    minSize = size;
-                found = true;
-            }
-        }
-
-        return found ? minSize : 0;
-    }
-
-    private const int LogTopTexIndex = 6;
-
-    private static (float sizeA, float sizeB, float sizeC) GetBranchScaling(
-        BlockId block, float blockSize,
-        Func<int, int, int, BlockId> getWorldBlock, int wx, int wy, int wz)
-    {
-        Func<BlockId, bool> connectsTo = BlockClassifier.IsRoot(block)
-            ? (Func<BlockId, bool>)BlockClassifier.IsTrunkOrRoot
-            : BlockClassifier.IsTrunkOrBranch;
-
-        bool hasX = connectsTo(getWorldBlock(wx - 1, wy, wz)) || connectsTo(getWorldBlock(wx + 1, wy, wz));
-        bool hasY = connectsTo(getWorldBlock(wx, wy - 1, wz)) || connectsTo(getWorldBlock(wx, wy + 1, wz));
-        bool hasZ = connectsTo(getWorldBlock(wx, wy, wz - 1)) || connectsTo(getWorldBlock(wx, wy, wz + 1));
-
-        float sizeX, sizeY, sizeZ;
-
-        if (hasX && hasZ && !hasY)
-        {
-            sizeX = blockSize;
-            sizeY = blockSize;
-            sizeZ = blockSize;
-        }
-        else
-        {
-            sizeX = hasX ? 1.0f : blockSize;
-            sizeY = hasY ? 1.0f : blockSize;
-            sizeZ = hasZ ? 1.0f : blockSize;
-        }
-
-        return (sizeX, sizeY, sizeZ);
-    }
 
     internal static uint HashCell(int x, int y, int z)
     {
@@ -257,179 +196,26 @@ public static class ChunkMesher
             BlockId block = chunk.GetVoxel(x, y, z);
             if (block == BlockId.Air) continue;
 
-            ushort variant = chunk.GetVariant(x, y, z);
+            var strategy = BlockRegistry.GetMeshStrategy(block) ?? CubeMeshStrategy.Instance;
+
+            Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
             Vector3 color = BlockRegistry.GetColor(block);
-            float blockSize = BlockRegistry.GetSize(block);
-            bool widthOnly = BlockRegistry.GetScaleWidthOnly(block);
+            ushort variant = chunk.GetVariant(x, y, z);
 
-            if (BlockClassifier.IsBranch(block))
+            BlockId texSource = block;
+            if (BlockClassifier.IsCoverTarget(block))
             {
-                float minTrunkSize = GetMinConnectedTrunkSize(getWorldBlock, originX + x, originY + y, originZ + z);
-                if (minTrunkSize > 0 && blockSize > minTrunkSize)
-                    blockSize = minTrunkSize;
+                BlockId mat = chunk.GetMaterial(x, y, z);
+                if (mat != BlockId.Air) texSource = mat;
             }
 
-            if (BlockClassifier.IsTrunk(block))
-            {
-                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
-                float blockAO = 1.0f;
-                int texIdx = BlockRegistry.GetTextureIndex(block, 0);
-                Vector4 uvRect = MeshBuilder.GetUVRect(texIdx);
+            Vector4[] faceUVs = new Vector4[6];
+            for (int f = 0; f < 6; f++)
+                faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
 
-                bool[] bConn = MeshBuilder.GetBranchConnections(getWorldBlock, originX + x, originY + y, originZ + z);
-                GetBranchOffset(originX + x, originY + y, originZ + z, blockSize, out float bOffX, out float bOffZ);
-                MeshBuilder.TrunkBranch(verts, inds, worldPos, bConn, blockSize, color, blockAO, uvRect, bOffX, bOffZ);
-                continue;
-            }
-
-            float sizeX, sizeY, sizeZ;
-            float offsetX, offsetY, offsetZ;
-
-            if (BlockClassifier.IsBranch(block))
-            {
-                var (sA, sB, sC) = GetBranchScaling(block, blockSize, getWorldBlock, originX + x, originY + y, originZ + z);
-                sizeX = sA;
-                sizeY = sB;
-                sizeZ = sC;
-                offsetX = (1.0f - sizeX) * 0.5f;
-                offsetY = (1.0f - sizeY) * 0.5f;
-                offsetZ = (1.0f - sizeZ) * 0.5f;
-            }
-            else
-            {
-                if (BlockClassifier.IsFluid(block))
-                {
-                    sizeX = 1.0f;
-                    sizeY = blockSize;
-                    sizeZ = 1.0f;
-                    offsetX = 0f;
-                    offsetY = 0f;
-                    offsetZ = 0f;
-                }
-                else
-                {
-                    float sizeXZ = blockSize;
-                    float sizeYval = widthOnly ? 1.0f : blockSize;
-                    sizeX = sizeXZ;
-                    sizeY = sizeYval;
-                    sizeZ = sizeXZ;
-                    offsetX = (1.0f - sizeXZ) * 0.5f;
-                    offsetY = (1.0f - sizeYval) * 0.5f;
-                    offsetZ = offsetX;
-                }
-            }
-
-            var strategy = BlockRegistry.GetMeshStrategy(block);
-            if (strategy != null)
-            {
-                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
-                float blockAO = 1.0f;
-                BlockId texSource = block;
-                if (BlockClassifier.IsCoverTarget(block))
-                {
-                    BlockId mat = chunk.GetMaterial(x, y, z);
-                    if (mat != BlockId.Air) texSource = mat;
-                }
-
-                Vector4[] faceUVs = new Vector4[6];
-                for (int f = 0; f < 6; f++)
-                    faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
-
-                strategy.GenerateMesh(verts, inds, worldPos, block,
-                    getWorldBlock, originX + x, originY + y, originZ + z,
-                    color, blockAO, faceUVs, variant);
-                continue;
-            }
-
-            for (int face = 0; face < 6; face++)
-            {
-                var (nx, ny, nz) = NeighborOffsets[face];
-                int wx = originX + x + nx;
-                int wy = originY + y + ny;
-                int wz = originZ + z + nz;
-
-                BlockId neighbor = getWorldBlock(wx, wy, wz);
-
-                if (BlockClassifier.IsFluid(block) && BlockClassifier.IsFluid(neighbor)) continue;
-
-                float neighborAxisSize = GetAxisSize(neighbor, face);
-
-                float currentAxisSize = face switch
-                {
-                    0 or 1 => sizeX,
-                    2 or 3 => sizeY,
-                    4 or 5 => sizeZ,
-                    _ => sizeX
-                };
-
-                bool fillsPerpendicular = (face is 0 or 1) ? (sizeY >= 1.0f && sizeZ >= 1.0f)
-                                          : (face is 2 or 3) ? (sizeX >= 1.0f && sizeZ >= 1.0f)
-                                          : (sizeX >= 1.0f && sizeY >= 1.0f);
-
-                if (!IsTransparent(neighbor) && neighborAxisSize >= currentAxisSize && fillsPerpendicular && NeighborFillsPerpendicular(neighbor, face))
-                    continue;
-
-                uint baseIndex = (uint)verts.Count;
-
-                Vector3[] faceVerts = FaceVertices[face];
-                Vector3 normal = FaceNormals[face];
-
-                int texIdx = BlockRegistry.GetTextureIndex(block, face);
-                if (face == 2 && exposedLogTops.Contains((originX + x, originY + y, originZ + z)))
-                    texIdx = LogTopTexIndex;
-                int texCol = texIdx % AtlasConfig.Columns;
-                int texRow = texIdx / AtlasConfig.Columns;
-                float uMin = (float)texCol / AtlasConfig.Columns;
-                float uMax = (float)(texCol + 1) / AtlasConfig.Columns;
-                float vMin = (float)texRow / AtlasConfig.Rows;
-                float vMax = (float)(texRow + 1) / AtlasConfig.Rows;
-                (float u, float v)[] faceUV = FaceUVs[face];
-
-                for (int v = 0; v < 4; v++)
-                {
-                    float ao;
-                    if (BlockClassifier.IsFluid(block))
-                        ao = ComputeFluidDepth(getWorldBlock, originX + x, originY + y, originZ + z);
-                    else
-                        ao = ComputeVertexAO(getWorldBlock, originX + x, originY + y, originZ + z, face, v);
-
-                    float uvU, uvV;
-                    if (BlockClassifier.IsFluid(block) && face == 2)
-                    {
-                        var edgeUV = ComputeFluidTopFaceEdgeUV(getWorldBlock, originX + x, originY + y, originZ + z, v);
-                        uvU = uMin + edgeUV.u * (uMax - uMin);
-                        uvV = vMin + edgeUV.v * (vMax - vMin);
-                    }
-                    else if (BlockClassifier.IsFluid(block))
-                    {
-                        uvU = uMin + faceUV[v].u * (uMax - uMin);
-                        uvV = vMin + faceUV[v].v * (vMax - vMin);
-                    }
-                    else
-                    {
-                        float uvCropX = (1.0f - sizeX) * 0.5f;
-                        float uvCropY = (1.0f - sizeY) * 0.5f;
-                        uvU = uMin + (uvCropX + faceUV[v].u * sizeX) * (uMax - uMin);
-                        uvV = vMin + (uvCropY + faceUV[v].v * sizeY) * (vMax - vMin);
-                    }
-
-                    Vector3 scaledVert = new Vector3(
-                        offsetX + faceVerts[v].X * sizeX,
-                        offsetY + faceVerts[v].Y * sizeY,
-                        offsetZ + faceVerts[v].Z * sizeZ);
-
-                    verts.Add(new Vertex(
-                        worldOrigin + new Vector3(x, y, z) + scaledVert,
-                        normal, color, ao, new Vector2(uvU, uvV)));
-                }
-
-                inds.Add(baseIndex);
-                inds.Add(baseIndex + 1);
-                inds.Add(baseIndex + 3);
-                inds.Add(baseIndex + 1);
-                inds.Add(baseIndex + 2);
-                inds.Add(baseIndex + 3);
-            }
+            strategy.GenerateMesh(verts, inds, worldPos, block,
+                getWorldBlock, originX + x, originY + y, originZ + z,
+                color, 1.0f, faceUVs, variant, exposedLogTops);
         }
 
         return new ChunkMeshData
@@ -548,7 +334,7 @@ public static class ChunkMesher
 
                 int texIdx = BlockRegistry.GetTextureIndex(block, face);
                 if (face == 2 && exposedLogTops.Contains((originX + cx * step, originY + cy * step, originZ + cz * step)))
-                    texIdx = LogTopTexIndex;
+                    texIdx = BlockMeshStrategy.LogTopTexIndex;
                 int texCol = texIdx % AtlasConfig.Columns;
                 int texRow = texIdx / AtlasConfig.Columns;
                 float uMin = (float)texCol / AtlasConfig.Columns;
@@ -624,7 +410,7 @@ public static class ChunkMesher
         return id != BlockId.Air && BlockRegistry.IsSolid(id);
     }
 
-    private static float ComputeFluidDepth(
+    internal static float ComputeFluidDepth(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz)
     {
@@ -640,7 +426,7 @@ public static class ChunkMesher
         return t < 0f ? 0f : (t > 1f ? 1f : t);
     }
 
-    private static (float u, float v) ComputeFluidTopFaceEdgeUV(
+    internal static (float u, float v) ComputeFluidTopFaceEdgeUV(
         Func<int, int, int, BlockId> getWorldBlock,
         int wx, int wy, int wz, int vertex)
     {
