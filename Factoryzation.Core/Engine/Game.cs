@@ -481,7 +481,13 @@ public partial class Game : IDisposable
 			BlockId block = _world.GetBlock(0, scanY, 0);
 			if (block != BlockId.Air && !BlockClassifier.IsFluid(block))
 			{
-				return new Vector3(0.5f, (float)scanY + 2f, 0.5f);
+				BlockId above1 = _world.GetBlock(0, scanY + 2, 0);
+				BlockId above2 = _world.GetBlock(0, scanY + 3, 0);
+				if ((above1 == BlockId.Air || BlockClassifier.IsFluid(above1)) &&
+				    (above2 == BlockId.Air || BlockClassifier.IsFluid(above2)))
+				{
+					return new Vector3(0.5f, (float)scanY + 2f, 0.5f);
+				}
 			}
 		}
 		return new Vector3(0.5f, 80f, 0.5f);
@@ -860,6 +866,7 @@ public partial class Game : IDisposable
 			}
 		_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition(), lookDir);
 		_world.UpdateTreeGrowth(frameDt, _ecs.GetPlayerPosition());
+		_world.UpdateBlockUpdates(frameDt, _ecs.GetPlayerPosition());
 		_profiler.Mark($"Update.WorldChunks(pending gen {_world.PendingGenCount}, mesh {_world.PendingMeshCount})");
 			int prevFallingCount = _fallingTree?.ActiveCount ?? 0;
 			_fallingTree?.Update(frameDt, _world);

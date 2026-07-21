@@ -17,7 +17,7 @@ namespace Factoryzation.Core.Engine;
 public sealed class GLRenderer : IDisposable
 {
     private GL _gl = null!;
-    private uint _shaderProgram;
+    private WorldShader? _worldShader;
     private uint _vao;
 
     private readonly Dictionary<Vector3Int, (uint Vao, uint Vbo, uint Ibo, int VertexCapacity, int IndexCapacity, int IndexCount)> _chunkBuffers = new();
@@ -29,46 +29,21 @@ public sealed class GLRenderer : IDisposable
     private uint _itemVao;
     private uint _itemVbo;
 
-    private int _modelLoc;
-    private int _viewLoc;
-    private int _projLoc;
-    private int _lightDirLoc;
-    private int _fogColorLoc;
-    private int _fogDistLoc;
-    private int _cameraPosLoc;
-    private int _atlasLoc;
-    private int _isOpaqueLoc;
-    private int _timeLoc;
-    private int _ambientLoc;
-    private int _diffuseLoc;
-    private int _rainBlurLoc;
-    private int _holePosLoc;
-    private int _holeNormalLoc;
-    private int _holeAgeLoc;
-    private int _holeCountLoc;
     private float[] _holePosData = new float[BulletHoles.Max * 3];
     private float[] _holeNormalData = new float[BulletHoles.Max * 3];
     private float[] _holeAgeData = new float[BulletHoles.Max];
 
-    private uint _crosshairProgram;
+    private CrosshairShader? _crosshairShader;
     private uint _crosshairVao;
     private uint _crosshairVbo;
 
-    private uint _highlightProgram;
+    private HighlightShader? _highlightShader;
     private uint _highlightVao;
     private uint _highlightVbo;
-    private int _highlightViewLoc;
-    private int _highlightProjLoc;
-    private int _highlightBlockPosLoc;
 
-    private uint _playerProgram;
+    private PlayerShader? _playerShader;
     private uint _playerVao;
     private uint _playerVbo;
-    private int _playerViewLoc;
-    private int _playerProjLoc;
-    private int _playerOffsetLoc;
-    private int _playerScaleLoc;
-    private int _playerColorLoc;
 
     private uint _hudProgram;
     private uint _hudVao;
@@ -79,22 +54,13 @@ public sealed class GLRenderer : IDisposable
     private uint _blockVao;
     private uint _blockVbo;
 
-    private uint _sunProgram;
+    private SunShader? _sunShader;
     private uint _sunVao;
     private uint _sunVbo;
-    private int _sunViewLoc;
-    private int _sunProjLoc;
-    private int _sunDirLoc;
-    private int _sunSkyColorLoc;
-    private int _sunSunsetColorLoc;
-    private int _sunZenithColorLoc;
-    private int _sunDayFactorLoc;
 
-    private uint _afterimageProgram;
+    private AfterimageShader? _afterimageShader;
     private uint _afterimageVao;
     private uint _afterimageVbo;
-    private int _afterimageIntensityLoc;
-    private int _afterimageAspectLoc;
 
     private uint _sceneFbo;
     private uint _sceneColor;
@@ -102,16 +68,8 @@ public sealed class GLRenderer : IDisposable
     private int _fboWidth;
     private int _fboHeight;
 
-    private uint _blurProgram;
+    private BlurShader? _blurShader;
     private uint _blurVao;
-    private int _blurSceneLoc;
-    private int _blurDepthLoc;
-    private int _blurResLoc;
-    private int _blurBlurLoc;
-    private int _blurNearLoc;
-    private int _blurFarLoc;
-    private int _blurMaxRadiusLoc;
-    private int _blurTimeLoc;
 
     private TextureAtlas? _atlas;
 
@@ -181,33 +139,12 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileShaders()
     {
-        _shaderProgram = ShaderHelper.CompileProgram(_gl, "Shaders/shader.vert", "Shaders/shader.frag");
-
-        _modelLoc = _gl.GetUniformLocation(_shaderProgram, "uModel");
-        _viewLoc = _gl.GetUniformLocation(_shaderProgram, "uView");
-        _projLoc = _gl.GetUniformLocation(_shaderProgram, "uProjection");
-        _lightDirLoc = _gl.GetUniformLocation(_shaderProgram, "uLightDir");
-        _fogColorLoc = _gl.GetUniformLocation(_shaderProgram, "uFogColor");
-        _fogDistLoc = _gl.GetUniformLocation(_shaderProgram, "uFogDistance");
-        _cameraPosLoc = _gl.GetUniformLocation(_shaderProgram, "uCameraPos");
-        _atlasLoc = _gl.GetUniformLocation(_shaderProgram, "uAtlas");
-        _isOpaqueLoc = _gl.GetUniformLocation(_shaderProgram, "uIsOpaque");
-        _timeLoc = _gl.GetUniformLocation(_shaderProgram, "uTime");
-        _ambientLoc = _gl.GetUniformLocation(_shaderProgram, "uAmbient");
-        _diffuseLoc = _gl.GetUniformLocation(_shaderProgram, "uDiffuse");
-        _rainBlurLoc = _gl.GetUniformLocation(_shaderProgram, "uRainBlur");
-        _holePosLoc = _gl.GetUniformLocation(_shaderProgram, "uHolePos[0]");
-        if (_holePosLoc < 0) _holePosLoc = _gl.GetUniformLocation(_shaderProgram, "uHolePos");
-        _holeNormalLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleNormal[0]");
-        if (_holeNormalLoc < 0) _holeNormalLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleNormal");
-        _holeAgeLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleAge[0]");
-        if (_holeAgeLoc < 0) _holeAgeLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleAge");
-        _holeCountLoc = _gl.GetUniformLocation(_shaderProgram, "uHoleCount");
+        _worldShader = new WorldShader(_gl);
     }
 
     private void CompileCrosshairShader()
     {
-        _crosshairProgram = ShaderHelper.CompileProgram(_gl, "Shaders/crosshair.vert", "Shaders/crosshair.frag");
+        _crosshairShader = new CrosshairShader(_gl);
     }
 
     private unsafe void SetupCrosshairVAO()
@@ -245,10 +182,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileHighlightShader()
     {
-        _highlightProgram = ShaderHelper.CompileProgram(_gl, "Shaders/highlight.vert", "Shaders/highlight.frag");
-        _highlightViewLoc = _gl.GetUniformLocation(_highlightProgram, "uView");
-        _highlightProjLoc = _gl.GetUniformLocation(_highlightProgram, "uProjection");
-        _highlightBlockPosLoc = _gl.GetUniformLocation(_highlightProgram, "uBlockPos");
+        _highlightShader = new HighlightShader(_gl);
     }
 
     private unsafe void SetupHighlightVAO()
@@ -290,12 +224,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompilePlayerShader()
     {
-        _playerProgram = ShaderHelper.CompileProgram(_gl, "Shaders/player.vert", "Shaders/player.frag");
-        _playerViewLoc = _gl.GetUniformLocation(_playerProgram, "uView");
-        _playerProjLoc = _gl.GetUniformLocation(_playerProgram, "uProjection");
-        _playerOffsetLoc = _gl.GetUniformLocation(_playerProgram, "uOffset");
-        _playerScaleLoc = _gl.GetUniformLocation(_playerProgram, "uScale");
-        _playerColorLoc = _gl.GetUniformLocation(_playerProgram, "uColor");
+        _playerShader = new PlayerShader(_gl);
     }
 
     private unsafe void SetupPlayerVAO()
@@ -337,12 +266,12 @@ public sealed class GLRenderer : IDisposable
     public unsafe void RenderPlayer(Matrix4x4 view, Matrix4x4 projection, Vector3 center, Vector3 size, Vector3 color)
     {
         _gl.Enable(EnableCap.DepthTest);
-        _gl.UseProgram(_playerProgram);
-        _gl.UniformMatrix4(_playerViewLoc, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_playerProjLoc, 1, false, (float*)&projection);
-        _gl.Uniform3(_playerOffsetLoc, center.X - size.X * 0.5f, center.Y - size.Y * 0.5f, center.Z - size.Z * 0.5f);
-        _gl.Uniform3(_playerScaleLoc, size.X, size.Y, size.Z);
-        _gl.Uniform3(_playerColorLoc, color.X, color.Y, color.Z);
+        _playerShader!.Use();
+        _playerShader.SetView(view);
+        _playerShader.SetProjection(projection);
+        _playerShader.SetOffset(center.X - size.X * 0.5f, center.Y - size.Y * 0.5f, center.Z - size.Z * 0.5f);
+        _playerShader.SetScale(size.X, size.Y, size.Z);
+        _playerShader.SetColor(color);
 
         _gl.BindVertexArray(_playerVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _playerVbo);
@@ -377,6 +306,8 @@ public sealed class GLRenderer : IDisposable
         _gl.EnableVertexAttribArray(3);
         _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
         _gl.EnableVertexAttribArray(4);
+        _gl.VertexAttribPointer(5, 2, VertexAttribPointerType.Float, false, stride, (void*)48);
+        _gl.EnableVertexAttribArray(5);
 
         _gl.BindVertexArray(0);
     }
@@ -465,35 +396,33 @@ public sealed class GLRenderer : IDisposable
         if (renderSun)
             RenderSun(view, projection, lightDir, skyColor, sunsetColor, zenithColor);
 
-        _gl.UseProgram(_shaderProgram);
+        _worldShader!.Use();
 
         var model = Matrix4x4.Identity;
-        _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
-        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_projLoc, 1, false, (float*)&projection);
-        _gl.Uniform3(_lightDirLoc, lightDir);
-        _gl.Uniform3(_fogColorLoc, fogColor);
-        _gl.Uniform1(_fogDistLoc, fogDistance);
+        _worldShader.SetModel(model);
+        _worldShader.SetView(view);
+        _worldShader.SetProjection(projection);
+        _worldShader.SetLightDir(lightDir);
+        _worldShader.SetFogColor(fogColor);
+        _worldShader.SetFogDistance(fogDistance);
         Matrix4x4.Invert(view, out var invViewMain);
-        _gl.Uniform3(_cameraPosLoc, invViewMain.Translation);
-        _gl.Uniform1(_atlasLoc, 0);
-        _gl.Uniform1(_timeLoc, time);
-        _gl.Uniform1(_ambientLoc, ambient);
-        _gl.Uniform1(_diffuseLoc, diffuse);
-        _gl.Uniform1(_rainBlurLoc, rainBlur);
+        _worldShader.SetCameraPos(invViewMain.Translation);
+        _worldShader.SetAtlas(0);
+        _worldShader.SetTime(time);
+        _worldShader.SetAmbient(ambient);
+        _worldShader.SetDiffuse(diffuse);
+        _worldShader.SetRainBlur(rainBlur);
 
         int holeCount = BulletHoles.Count;
         if (holeCount > 0)
         {
             BulletHoles.CopyTo(_holePosData, _holeNormalData, _holeAgeData);
-            fixed (float* pPos = _holePosData, pNorm = _holeNormalData, pAge = _holeAgeData)
-            {
-                _gl.Uniform3(_holePosLoc, (uint)holeCount, pPos);
-                _gl.Uniform3(_holeNormalLoc, (uint)holeCount, pNorm);
-                _gl.Uniform1(_holeAgeLoc, (uint)holeCount, pAge);
-            }
+            _worldShader.SetHoleData(_holePosData, _holeNormalData, _holeAgeData, holeCount);
         }
-        _gl.Uniform1(_holeCountLoc, holeCount);
+        else
+        {
+            _worldShader.SetHoleCount(0);
+        }
 
         _atlas?.Bind(TextureUnit.Texture0);
 
@@ -509,13 +438,13 @@ public sealed class GLRenderer : IDisposable
         _gl.PolygonMode(GLEnum.FrontAndBack, _wireframeMode ? GLEnum.Line : GLEnum.Fill);
 
         // Pass 1: opaque — alpha=1.0, depth write ON
-        _gl.Uniform1(_isOpaqueLoc, 1);
+        _worldShader.SetIsOpaque(true);
         _gl.Disable(EnableCap.Blend);
         _gl.DepthMask(true);
         DrawAllChunks();
 
         // Pass 2: transparent — alpha from texture, depth write OFF, blend ON
-        _gl.Uniform1(_isOpaqueLoc, 0);
+        _worldShader.SetIsOpaque(false);
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.DepthMask(false);
@@ -559,20 +488,20 @@ public sealed class GLRenderer : IDisposable
     {
         if (blocks.Count == 0) return;
 
-        _gl.UseProgram(_shaderProgram);
-        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_projLoc, 1, false, (float*)&projection);
-        _gl.Uniform3(_lightDirLoc, lightDir);
-        _gl.Uniform3(_fogColorLoc, fogColor);
-        _gl.Uniform1(_fogDistLoc, fogDistance);
+        _worldShader!.Use();
+        _worldShader.SetView(view);
+        _worldShader.SetProjection(projection);
+        _worldShader.SetLightDir(lightDir);
+        _worldShader.SetFogColor(fogColor);
+        _worldShader.SetFogDistance(fogDistance);
         Matrix4x4.Invert(view, out var invViewFalling);
-        _gl.Uniform3(_cameraPosLoc, invViewFalling.Translation);
-        _gl.Uniform1(_atlasLoc, 0);
-        _gl.Uniform1(_timeLoc, time);
-        _gl.Uniform1(_isOpaqueLoc, 1);
-        _gl.Uniform1(_ambientLoc, ambient);
-        _gl.Uniform1(_diffuseLoc, diffuse);
-        _gl.Uniform1(_rainBlurLoc, rainBlur);
+        _worldShader.SetCameraPos(invViewFalling.Translation);
+        _worldShader.SetAtlas(0);
+        _worldShader.SetTime(time);
+        _worldShader.SetIsOpaque(true);
+        _worldShader.SetAmbient(ambient);
+        _worldShader.SetDiffuse(diffuse);
+        _worldShader.SetRainBlur(rainBlur);
 
         _gl.Disable(EnableCap.Blend);
         _gl.Disable(EnableCap.CullFace);
@@ -628,7 +557,7 @@ public sealed class GLRenderer : IDisposable
             Matrix4x4 rot = Matrix4x4.CreateFromQuaternion(fb.Rotation);
             Matrix4x4 translation = Matrix4x4.CreateTranslation(fb.Position - new Vector3(0.5f, 0.5f, 0.5f));
             Matrix4x4 model = rot * translation;
-            _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+                _worldShader!.SetModel(model);
 
             float sz = data.Size;
             float o = (1.0f - sz) / 2.0f;
@@ -716,7 +645,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);
         var identity = Matrix4x4.Identity;
-        _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&identity);
+        _worldShader!.SetModel(identity);
         _gl.BindVertexArray(0);
     }
 
@@ -724,20 +653,20 @@ public sealed class GLRenderer : IDisposable
     {
         if (items.Count == 0) return;
 
-        _gl.UseProgram(_shaderProgram);
-        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_projLoc, 1, false, (float*)&projection);
-        _gl.Uniform3(_lightDirLoc, lightDir);
-        _gl.Uniform3(_fogColorLoc, fogColor);
-        _gl.Uniform1(_fogDistLoc, fogDistance);
+        _worldShader!.Use();
+        _worldShader.SetView(view);
+        _worldShader.SetProjection(projection);
+        _worldShader.SetLightDir(lightDir);
+        _worldShader.SetFogColor(fogColor);
+        _worldShader.SetFogDistance(fogDistance);
         Matrix4x4.Invert(view, out var invViewDropped);
-        _gl.Uniform3(_cameraPosLoc, invViewDropped.Translation);
-        _gl.Uniform1(_atlasLoc, 0);
-        _gl.Uniform1(_timeLoc, time);
-        _gl.Uniform1(_isOpaqueLoc, 1);
-        _gl.Uniform1(_ambientLoc, ambient);
-        _gl.Uniform1(_diffuseLoc, diffuse);
-        _gl.Uniform1(_rainBlurLoc, rainBlur);
+        _worldShader.SetCameraPos(invViewDropped.Translation);
+        _worldShader.SetAtlas(0);
+        _worldShader.SetTime(time);
+        _worldShader.SetIsOpaque(true);
+        _worldShader.SetAmbient(ambient);
+        _worldShader.SetDiffuse(diffuse);
+        _worldShader.SetRainBlur(rainBlur);
 
         _gl.Disable(EnableCap.Blend);
         _gl.Disable(EnableCap.CullFace);
@@ -808,7 +737,7 @@ public sealed class GLRenderer : IDisposable
                     Vector3 offset = new Vector3(MathF.Cos(a) * r, s * 0.02f, MathF.Sin(a) * r);
                     model = Matrix4x4.CreateTranslation(offset) * baseModel;
                 }
-                _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&model);
+                _worldShader!.SetModel(model);
 
                 var verts = new List<float>();
                 AppendBoxVerts(verts, -h, -h, -h, h * 2, h * 2, h * 2,
@@ -824,7 +753,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);
         var identity = Matrix4x4.Identity;
-        _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&identity);
+        _worldShader!.SetModel(identity);
         _gl.BindVertexArray(0);
     }
 
@@ -938,7 +867,7 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
 
-        _gl.UseProgram(_crosshairProgram);
+        _crosshairShader!.Use();
         _gl.BindVertexArray(_crosshairVao);
 
         _gl.DrawArrays(PrimitiveType.Triangles, 0, 12);
@@ -958,10 +887,10 @@ public sealed class GLRenderer : IDisposable
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.LineWidth(3.0f);
 
-        _gl.UseProgram(_highlightProgram);
-        _gl.UniformMatrix4(_highlightViewLoc, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_highlightProjLoc, 1, false, (float*)&projection);
-        _gl.Uniform3(_highlightBlockPosLoc, blockPos);
+        _highlightShader!.Use();
+        _highlightShader.SetView(view);
+        _highlightShader.SetProjection(projection);
+        _highlightShader.SetBlockPos(blockPos);
 
         float e = -0.02f;
         int vertexCount = wireframe.Length;
@@ -1025,14 +954,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileSunShader()
     {
-        _sunProgram = ShaderHelper.CompileProgram(_gl, "Shaders/sun.vert", "Shaders/sun.frag");
-        _sunViewLoc = _gl.GetUniformLocation(_sunProgram, "uView");
-        _sunProjLoc = _gl.GetUniformLocation(_sunProgram, "uProjection");
-        _sunDirLoc = _gl.GetUniformLocation(_sunProgram, "uSunDir");
-        _sunSkyColorLoc = _gl.GetUniformLocation(_sunProgram, "uSkyColor");
-        _sunSunsetColorLoc = _gl.GetUniformLocation(_sunProgram, "uSunsetColor");
-        _sunZenithColorLoc = _gl.GetUniformLocation(_sunProgram, "uZenithColor");
-        _sunDayFactorLoc = _gl.GetUniformLocation(_sunProgram, "uDayFactor");
+        _sunShader = new SunShader(_gl);
     }
 
     private unsafe void SetupSunVAO()
@@ -1057,14 +979,14 @@ public sealed class GLRenderer : IDisposable
 
     public unsafe void RenderSun(Matrix4x4 view, Matrix4x4 projection, Vector3 sunDir, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor)
     {
-        _gl.UseProgram(_sunProgram);
-        _gl.UniformMatrix4(_sunViewLoc, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_sunProjLoc, 1, false, (float*)&projection);
-        _gl.Uniform3(_sunDirLoc, sunDir);
-        _gl.Uniform3(_sunSkyColorLoc, skyColor);
-        _gl.Uniform3(_sunSunsetColorLoc, sunsetColor);
-        _gl.Uniform3(_sunZenithColorLoc, zenithColor);
-        _gl.Uniform1(_sunDayFactorLoc, MathHelper.Clamp(sunDir.Y * 2.0f + 0.5f, 0.0f, 1.0f));
+        _sunShader!.Use();
+        _sunShader.SetView(view);
+        _sunShader.SetProjection(projection);
+        _sunShader.SetSunDir(sunDir);
+        _sunShader.SetSkyColor(skyColor);
+        _sunShader.SetSunsetColor(sunsetColor);
+        _sunShader.SetZenithColor(zenithColor);
+        _sunShader.SetDayFactor(MathHelper.Clamp(sunDir.Y * 2.0f + 0.5f, 0.0f, 1.0f));
 
         _gl.Disable(EnableCap.DepthTest);
         _gl.Disable(EnableCap.CullFace);
@@ -1082,9 +1004,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileAfterimageShader()
     {
-        _afterimageProgram = ShaderHelper.CompileProgram(_gl, "Shaders/afterimage.vert", "Shaders/afterimage.frag");
-        _afterimageIntensityLoc = _gl.GetUniformLocation(_afterimageProgram, "uIntensity");
-        _afterimageAspectLoc = _gl.GetUniformLocation(_afterimageProgram, "uAspect");
+        _afterimageShader = new AfterimageShader(_gl);
     }
 
     private unsafe void SetupAfterimageVAO()
@@ -1109,15 +1029,7 @@ public sealed class GLRenderer : IDisposable
 
     private void CompileBlurShader()
     {
-        _blurProgram = ShaderHelper.CompileProgram(_gl, "Shaders/blur.vert", "Shaders/blur.frag");
-        _blurSceneLoc = _gl.GetUniformLocation(_blurProgram, "uScene");
-        _blurDepthLoc = _gl.GetUniformLocation(_blurProgram, "uDepth");
-        _blurResLoc = _gl.GetUniformLocation(_blurProgram, "uResolution");
-        _blurBlurLoc = _gl.GetUniformLocation(_blurProgram, "uBlur");
-        _blurNearLoc = _gl.GetUniformLocation(_blurProgram, "uNear");
-        _blurFarLoc = _gl.GetUniformLocation(_blurProgram, "uFar");
-        _blurMaxRadiusLoc = _gl.GetUniformLocation(_blurProgram, "uMaxRadius");
-        _blurTimeLoc = _gl.GetUniformLocation(_blurProgram, "uTime");
+        _blurShader = new BlurShader(_gl);
     }
 
     private unsafe void SetupBlurVAO()
@@ -1180,20 +1092,20 @@ public sealed class GLRenderer : IDisposable
         _gl.DepthMask(false);
         _gl.Disable(EnableCap.Blend);
 
-        _gl.UseProgram(_blurProgram);
+        _blurShader!.Use();
         _gl.ActiveTexture(TextureUnit.Texture0);
         _gl.BindTexture(TextureTarget.Texture2D, _sceneColor);
         _gl.ActiveTexture(TextureUnit.Texture1);
         _gl.BindTexture(TextureTarget.Texture2D, _sceneDepth);
 
-        _gl.Uniform1(_blurSceneLoc, 0);
-        _gl.Uniform1(_blurDepthLoc, 1);
-        _gl.Uniform2(_blurResLoc, (float)_fboWidth, (float)_fboHeight);
-        _gl.Uniform1(_blurBlurLoc, rainBlur);
-        _gl.Uniform1(_blurNearLoc, near);
-        _gl.Uniform1(_blurFarLoc, far);
-        _gl.Uniform1(_blurMaxRadiusLoc, maxRadius);
-        _gl.Uniform1(_blurTimeLoc, time);
+        _blurShader.SetScene(0);
+        _blurShader.SetDepth(1);
+        _blurShader.SetResolution((float)_fboWidth, (float)_fboHeight);
+        _blurShader.SetBlur(rainBlur);
+        _blurShader.SetNear(near);
+        _blurShader.SetFar(far);
+        _blurShader.SetMaxRadius(maxRadius);
+        _blurShader.SetTime(time);
 
         _gl.BindVertexArray(_blurVao);
         _gl.DrawArrays(PrimitiveType.Triangles, 0, 3);
@@ -1211,9 +1123,9 @@ public sealed class GLRenderer : IDisposable
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.One);
 
-        _gl.UseProgram(_afterimageProgram);
-        _gl.Uniform1(_afterimageIntensityLoc, intensity);
-        _gl.Uniform1(_afterimageAspectLoc, aspectRatio);
+        _afterimageShader!.Use();
+        _afterimageShader.SetIntensity(intensity);
+        _afterimageShader.SetAspect(aspectRatio);
 
         _gl.BindVertexArray(_afterimageVao);
         _gl.DrawArrays(PrimitiveType.TriangleFan, 0, 4);
@@ -2151,21 +2063,21 @@ public sealed class GLRenderer : IDisposable
         _chunkBuffers.Clear();
 
         _gl.DeleteVertexArray(_vao);
-        _gl.DeleteProgram(_shaderProgram);
+        _worldShader?.Dispose();
 
         if (_sceneFbo != 0) _gl.DeleteFramebuffer(_sceneFbo);
         if (_sceneColor != 0) _gl.DeleteTexture(_sceneColor);
         if (_sceneDepth != 0) _gl.DeleteTexture(_sceneDepth);
         _gl.DeleteVertexArray(_blurVao);
-        _gl.DeleteProgram(_blurProgram);
+        _blurShader?.Dispose();
 
         _gl.DeleteVertexArray(_crosshairVao);
         _gl.DeleteBuffer(_crosshairVbo);
-        _gl.DeleteProgram(_crosshairProgram);
+        _crosshairShader?.Dispose();
 
         _gl.DeleteVertexArray(_highlightVao);
         _gl.DeleteBuffer(_highlightVbo);
-        _gl.DeleteProgram(_highlightProgram);
+        _highlightShader?.Dispose();
 
         _gl.DeleteVertexArray(_hudVao);
         _gl.DeleteBuffer(_hudVbo);
@@ -2183,7 +2095,7 @@ public sealed class GLRenderer : IDisposable
 
         _gl.DeleteVertexArray(_afterimageVao);
         _gl.DeleteBuffer(_afterimageVbo);
-        _gl.DeleteProgram(_afterimageProgram);
+        _afterimageShader?.Dispose();
 
         _atlas?.Dispose();
     }

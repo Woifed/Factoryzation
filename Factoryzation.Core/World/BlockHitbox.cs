@@ -687,3 +687,55 @@ public sealed class DoorHitbox : BlockHitbox
 
 // ────────────────────────────────────────────────────────────────
 
+public sealed class RockHitbox : BlockHitbox
+{
+    public static readonly RockHitbox Instance = new();
+
+    private static readonly Vector3[] Wireframe =
+    [
+        new(0.25f, 0, 0.25f), new(0.75f, 0, 0.25f),
+        new(0.75f, 0, 0.25f), new(0.75f, 0.5f, 0.25f),
+        new(0.75f, 0.5f, 0.25f), new(0.25f, 0.5f, 0.25f),
+        new(0.25f, 0.5f, 0.25f), new(0.25f, 0, 0.25f),
+        new(0.25f, 0, 0.75f), new(0.75f, 0, 0.75f),
+        new(0.75f, 0, 0.75f), new(0.75f, 0.5f, 0.75f),
+        new(0.75f, 0.5f, 0.75f), new(0.25f, 0.5f, 0.75f),
+        new(0.25f, 0.5f, 0.75f), new(0.25f, 0, 0.75f),
+        new(0.25f, 0, 0.25f), new(0.25f, 0, 0.75f),
+        new(0.75f, 0, 0.25f), new(0.75f, 0, 0.75f),
+        new(0.75f, 0.5f, 0.25f), new(0.75f, 0.5f, 0.75f),
+        new(0.25f, 0.5f, 0.25f), new(0.25f, 0.5f, 0.75f),
+    ];
+
+    public override IReadOnlyList<AABB> GetLocalAABBs(ushort variant = 0) => [];
+
+    public override ReadOnlySpan<Vector3> GetWireframeVertices(ushort variant = 0) => Wireframe;
+
+    public override IReadOnlyList<AABB> GetLocalAABBs(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, ushort variant = 0)
+    {
+        BlockId self = getWorldBlock(wx, wy, wz);
+        float blockSize = BlockRegistry.GetSize(self);
+
+        ChunkMesher.GetRockOffset(wx, wy, wz, blockSize,
+            out float offsetX, out float offsetZ, out float sizeX, out float sizeY, out float sizeZ);
+        float cx = System.Math.Clamp(0.5f - sizeX * 0.5f + offsetX, 0f, 1.0f - sizeX);
+        float cz = System.Math.Clamp(0.5f - sizeZ * 0.5f + offsetZ, 0f, 1.0f - sizeZ);
+
+        return [new AABB(
+            new Vector3(cx, 0, cz),
+            new Vector3(cx + sizeX, sizeY, cz + sizeZ))];
+    }
+
+    public override Vector3[] GetWireframeVertices(
+        Func<int, int, int, BlockId> getWorldBlock,
+        int wx, int wy, int wz, ushort variant = 0)
+    {
+        var aabbs = GetLocalAABBs(getWorldBlock, wx, wy, wz, variant);
+        return BuildWireframeFromAABBs(aabbs);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────
+

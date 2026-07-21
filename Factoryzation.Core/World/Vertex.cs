@@ -9,16 +9,18 @@ public struct Vertex
     public Vector3 Color;
     public float AO;
     public Vector2 UV;
+    public Vector2 UV2;
 
-    public const uint Stride = 48;
+    public const uint Stride = 56;
 
-    public Vertex(Vector3 pos, Vector3 normal, Vector3 color, float ao, Vector2 uv)
+    public Vertex(Vector3 pos, Vector3 normal, Vector3 color, float ao, Vector2 uv, Vector2 uv2 = default)
     {
         Position = pos;
         Normal = normal;
         Color = color;
         AO = ao;
         UV = uv;
+        UV2 = uv2;
     }
 
     public override int GetHashCode()
@@ -31,6 +33,7 @@ public struct Vertex
             hash = hash * 31 + Color.GetHashCode();
             hash = hash * 31 + AO.GetHashCode();
             hash = hash * 31 + UV.GetHashCode();
+            hash = hash * 31 + UV2.GetHashCode();
             return hash;
         }
     }
@@ -41,7 +44,8 @@ public struct Vertex
            Normal == other.Normal &&
            Color == other.Color &&
            System.MathF.Abs(AO - other.AO) < 0.0001f &&
-           UV == other.UV;
+           UV == other.UV &&
+           UV2 == other.UV2;
 }
 
 public struct ChunkMeshData

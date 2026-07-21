@@ -5,6 +5,7 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec3 inColor;
 layout(location = 3) in float inAO;
 layout(location = 4) in vec2 inUV;
+layout(location = 5) in vec2 inUV2;
 
 uniform mat4 uModel;
 uniform mat4 uView;
@@ -19,6 +20,7 @@ out vec3 fragNormal;
 out float fragAO;
 out vec3 fragWorldPos;
 out vec2 fragUV;
+out vec2 fragUV2;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -109,4 +111,5 @@ void main() {
     fragAO = inAO;
     fragWorldPos = worldPos.xyz;
     fragUV = inUV;
+    fragUV2 = inUV2;
 }

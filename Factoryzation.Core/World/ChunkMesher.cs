@@ -128,6 +128,9 @@ public static class ChunkMesher
 
     internal static float Smoothstep(float t) => t * t * (3.0f - 2.0f * t);
 
+    internal static float SnapToPixel(float size)
+        => System.MathF.Round(size * 16f) / 16f;
+
     internal static float ValueNoise3D(float fx, float fy, float fz, uint channel)
     {
         int x0 = (int)System.Math.Floor(fx);
@@ -168,6 +171,40 @@ public static class ChunkMesher
         float maxShift = (1.0f - blockSize) * 0.45f;
         offsetX = ValueNoise3D(fx, fy, fz, 0) * maxShift;
         offsetZ = ValueNoise3D(fx, fy, fz, 8) * maxShift;
+    }
+
+    internal static void GetRockOffset(int wx, int wy, int wz, float blockSize,
+        out float offsetX, out float offsetZ, out float sizeX, out float sizeY, out float sizeZ)
+    {
+        float noiseScale = 1.8f;
+        float fx = wx * noiseScale;
+        float fy = wy * noiseScale;
+        float fz = wz * noiseScale;
+
+        float maxShift = (1.0f - blockSize) * 0.45f;
+        float rawX = ValueNoise3D(fx, fy, fz, 3);
+        float rawZ = ValueNoise3D(fx, fy, fz, 11);
+
+        float steps = 4.0f;
+        rawX = System.MathF.Floor(rawX * steps) / steps;
+        rawZ = System.MathF.Floor(rawZ * steps) / steps;
+
+        offsetX = rawX * maxShift;
+        offsetZ = rawZ * maxShift;
+
+        float rawT = ValueNoise3D(fx, fy, fz, 5);
+        float aspectSteps = 5.0f;
+        rawT = (System.MathF.Floor(rawT * aspectSteps) + 0.5f) / aspectSteps;
+        float aspect = 1.0f + 0.4f * rawT;
+        sizeX = SnapToPixel(blockSize * aspect);
+        sizeZ = SnapToPixel(blockSize * blockSize / sizeX);
+
+        float rawY = ValueNoise3D(fx, fy, fz, 9);
+        float ySteps = 5.0f;
+        rawY = System.MathF.Floor(rawY * ySteps) / ySteps;
+        float minSide = System.MathF.Min(sizeX, sizeZ);
+        sizeY = SnapToPixel(blockSize * (0.6f + 0.4f * rawY));
+        if (sizeY > minSide) sizeY = minSide;
     }
 
     public static ChunkMeshData GenerateMesh(

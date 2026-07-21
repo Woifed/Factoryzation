@@ -33,6 +33,7 @@ public class VoxelWorld : IDisposable
 
     private readonly WorldGenerator _generator;
     private readonly TreeGrowthManager _treeGrowth;
+    private readonly BlockUpdateManager _blockUpdates;
     private readonly object _meshLock = new();
     private readonly Dictionary<Vector3Int, ChunkMeshData> _chunkMeshes = new();
 
@@ -159,6 +160,7 @@ public class VoxelWorld : IDisposable
         _profiler = profiler;
         _generator = new WorldGenerator(settings);
         _treeGrowth = new TreeGrowthManager(settings.Seed);
+        _blockUpdates = new BlockUpdateManager();
 
         int meshThreadCount = System.Math.Min(System.Environment.ProcessorCount, 4);
         _meshThreads = new Thread[meshThreadCount];
@@ -1029,6 +1031,13 @@ public class VoxelWorld : IDisposable
                 }
             }
         }
+    }
+
+    public ICollection<Chunk> GetLoadedChunks() => _chunks.Values;
+
+    public void UpdateBlockUpdates(float deltaTime, Vector3 playerPos)
+    {
+        _blockUpdates.Update(deltaTime, this, playerPos, SimulationDistance);
     }
 
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out Vector3Int hitBlock, out Vector3Int hitNormal, out Vector3 hitPoint)

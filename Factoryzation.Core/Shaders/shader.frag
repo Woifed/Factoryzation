@@ -5,6 +5,7 @@ in vec3 fragNormal;
 in float fragAO;
 in vec3 fragWorldPos;
 in vec2 fragUV;
+in vec2 fragUV2;
 
 uniform mat4 uModel;
 uniform mat4 uView;
@@ -157,7 +158,13 @@ void main() {
     float diffuse = max(dot(normal, lightDir), 0.0) * uDiffuse;
     float lighting = ambient + diffuse;
 
-    vec3 color = (texColor.rgb * fragColor) * lighting;
+    bool hasOverlay = fragUV2.x > 0.0 || fragUV2.y > 0.0;
+    if (hasOverlay) {
+        vec4 overlayTex = texture(uAtlas, fragUV2);
+        texColor = vec4(mix(texColor.rgb, overlayTex.rgb * fragColor, overlayTex.a), texColor.a);
+    }
+
+    vec3 color = (texColor.rgb * (hasOverlay ? vec3(1.0) : fragColor)) * lighting;
     color *= fragAO;
 
     if (uHoleCount > 0)

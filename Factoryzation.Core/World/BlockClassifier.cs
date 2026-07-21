@@ -15,6 +15,10 @@ public static class BlockClassifier
            id == BlockId.Root6 || id == BlockId.Root4;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsRock(BlockId id)
+        => id == BlockId.SmallRock6;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsTrunk(BlockId id)
         => id == BlockId.Trunk16 || id == BlockId.Trunk14 ||
            id == BlockId.Trunk12 || id == BlockId.Trunk10 ||
