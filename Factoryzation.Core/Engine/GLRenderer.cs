@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
 using Silk.NET.Input;
@@ -28,6 +29,9 @@ public sealed class GLRenderer : IDisposable
 
     private uint _itemVao;
     private uint _itemVbo;
+
+    private float[] _highlightBuffer = new float[64 * 3];
+    private int _highlightBufferSize;
 
     private float[] _holePosData = new float[BulletHoles.Max * 3];
     private float[] _holeNormalData = new float[BulletHoles.Max * 3];
@@ -274,9 +278,6 @@ public sealed class GLRenderer : IDisposable
         _playerShader.SetColor(color);
 
         _gl.BindVertexArray(_playerVao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _playerVbo);
-        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, (void*)0);
-        _gl.EnableVertexAttribArray(0);
         _gl.DrawArrays(PrimitiveType.Lines, 0, 24);
         _gl.BindVertexArray(0);
     }
@@ -484,6 +485,8 @@ public sealed class GLRenderer : IDisposable
         }
     }
 
+    private readonly List<float> _fallingVerts = new(1024);
+
     public unsafe void RenderFallingBlocks(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<World.FallingBlock> blocks, float ambient, float diffuse, float rainBlur = 0f)
     {
         if (blocks.Count == 0) return;
@@ -502,6 +505,7 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetAmbient(ambient);
         _worldShader.SetDiffuse(diffuse);
         _worldShader.SetRainBlur(rainBlur);
+        _worldShader.SetModel(Matrix4x4.Identity);
 
         _gl.Disable(EnableCap.Blend);
         _gl.Disable(EnableCap.CullFace);
@@ -527,7 +531,7 @@ public sealed class GLRenderer : IDisposable
         _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, stride, (void*)40);
         _gl.EnableVertexAttribArray(4);
 
-        var verts = new List<float>();
+        _fallingVerts.Clear();
 
         for (int i = 0; i < blocks.Count; i++)
         {
@@ -557,7 +561,6 @@ public sealed class GLRenderer : IDisposable
             Matrix4x4 rot = Matrix4x4.CreateFromQuaternion(fb.Rotation);
             Matrix4x4 translation = Matrix4x4.CreateTranslation(fb.Position - new Vector3(0.5f, 0.5f, 0.5f));
             Matrix4x4 model = rot * translation;
-                _worldShader!.SetModel(model);
 
             float sz = data.Size;
             float o = (1.0f - sz) / 2.0f;
@@ -565,37 +568,35 @@ public sealed class GLRenderer : IDisposable
             float yBot = isTrunk ? 0.0f : o;
             float yTop = isTrunk ? 1.0f : o + sz;
 
+            int startCount = _fallingVerts.Count;
+
             if (isTrunk && fb.Connections != null)
             {
                 float hw = sz * 0.5f;
                 float cx = 0.5f - hw;
                 float cz = 0.5f - hw;
 
-                AppendBoxVertsTiled(verts, cx, 0, cz, sz, 1.0f, sz,
+                AppendBoxVertsTiled(_fallingVerts, cx, 0, cz, sz, 1.0f, sz,
                     sideUMin, sideVMin, sideUMax, sideVMax);
 
                 if (fb.Connections[0])
-                    AppendBoxVertsTiled(verts, cx + sz, 0, cz, 1.0f - cx - sz, sz, sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx + sz, 0, cz, 1.0f - cx - sz, sz, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[1])
-                    AppendBoxVertsTiled(verts, 0, 0, cz, cx, sz, sz,
+                    AppendBoxVertsTiled(_fallingVerts, 0, 0, cz, cx, sz, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[2])
-                    AppendBoxVertsTiled(verts, cx, 0.5f + hw, cz, sz, 0.5f - hw, sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0.5f + hw, cz, sz, 0.5f - hw, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[3])
-                    AppendBoxVertsTiled(verts, cx, 0, cz, sz, 0.5f - hw, sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0, cz, sz, 0.5f - hw, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[4])
-                    AppendBoxVertsTiled(verts, cx, 0, cz + sz, sz, sz, 1.0f - cz - sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0, cz + sz, sz, sz, 1.0f - cz - sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[5])
-                    AppendBoxVertsTiled(verts, cx, 0, 0, sz, sz, cz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0, 0, sz, sz, cz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
-
-                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
-                _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(verts.Count / 12));
-                verts.Clear();
             }
             else if (BlockClassifier.IsBranch(fb.Block) && fb.Connections != null)
             {
@@ -603,51 +604,51 @@ public sealed class GLRenderer : IDisposable
                 float cx = 0.5f - hw;
                 float cz = 0.5f - hw;
 
-                AppendBoxVertsTiled(verts, cx, 0, cz, sz, sz, sz,
+                AppendBoxVertsTiled(_fallingVerts, cx, 0, cz, sz, sz, sz,
                     sideUMin, sideVMin, sideUMax, sideVMax);
 
                 if (fb.Connections[0])
-                    AppendBoxVertsTiled(verts, cx + sz, 0, cz, 1.0f - cx - sz, sz, sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx + sz, 0, cz, 1.0f - cx - sz, sz, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[1])
-                    AppendBoxVertsTiled(verts, 0, 0, cz, cx, sz, sz,
+                    AppendBoxVertsTiled(_fallingVerts, 0, 0, cz, cx, sz, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[2])
-                    AppendBoxVertsTiled(verts, cx, sz, cz, sz, 1.0f - sz, sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, sz, cz, sz, 1.0f - sz, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[3])
-                    AppendBoxVertsTiled(verts, cx, 0, cz, sz, 0.5f - hw, sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0, cz, sz, 0.5f - hw, sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[4])
-                    AppendBoxVertsTiled(verts, cx, 0, cz + sz, sz, sz, 1.0f - cz - sz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0, cz + sz, sz, sz, 1.0f - cz - sz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
                 if (fb.Connections[5])
-                    AppendBoxVertsTiled(verts, cx, 0, 0, sz, sz, cz,
+                    AppendBoxVertsTiled(_fallingVerts, cx, 0, 0, sz, sz, cz,
                         sideUMin, sideVMin, sideUMax, sideVMax);
-
-                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
-                _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(verts.Count / 12));
-                verts.Clear();
             }
             else
             {
-                AppendBoxVerts(verts, o, yBot, o, sz, yTop - yBot, sz,
+                AppendBoxVerts(_fallingVerts, o, yBot, o, sz, yTop - yBot, sz,
                     topUMin, topVMin, topUMax, topVMax,
                     sideUMin, sideVMin, sideUMax, sideVMax,
                     bottomUMin, bottomVMin, bottomUMax, bottomVMax);
-
-                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
-                _gl.DrawArrays(PrimitiveType.Triangles, 0, 36);
-                verts.Clear();
             }
+
+            BakeModelMatrix(_fallingVerts, startCount, model);
+        }
+
+        if (_fallingVerts.Count > 0)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(_fallingVerts.Count * sizeof(float)), CollectionsMarshal.AsSpan(_fallingVerts).ToArray(), BufferUsageARB.StreamDraw);
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_fallingVerts.Count / 12));
         }
 
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);
-        var identity = Matrix4x4.Identity;
-        _worldShader!.SetModel(identity);
         _gl.BindVertexArray(0);
     }
+
+    private readonly List<float> _droppedVerts = new(256);
 
     public unsafe void RenderDroppedItems(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<CDroppedItemRender> items, float ambient, float diffuse, float rainBlur = 0f)
     {
@@ -667,6 +668,7 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetAmbient(ambient);
         _worldShader.SetDiffuse(diffuse);
         _worldShader.SetRainBlur(rainBlur);
+        _worldShader.SetModel(Matrix4x4.Identity);
 
         _gl.Disable(EnableCap.Blend);
         _gl.Disable(EnableCap.CullFace);
@@ -693,6 +695,8 @@ public sealed class GLRenderer : IDisposable
         _gl.EnableVertexAttribArray(4);
 
         float h = 0.125f;
+
+        _droppedVerts.Clear();
 
         for (int i = 0; i < items.Count; i++)
         {
@@ -737,23 +741,24 @@ public sealed class GLRenderer : IDisposable
                     Vector3 offset = new Vector3(MathF.Cos(a) * r, s * 0.02f, MathF.Sin(a) * r);
                     model = Matrix4x4.CreateTranslation(offset) * baseModel;
                 }
-                _worldShader!.SetModel(model);
 
-                var verts = new List<float>();
-                AppendBoxVerts(verts, -h, -h, -h, h * 2, h * 2, h * 2,
+                int startCount = _droppedVerts.Count;
+                AppendBoxVerts(_droppedVerts, -h, -h, -h, h * 2, h * 2, h * 2,
                     topUMin, topVMin, topUMax, topVMax,
                     sideUMin, sideVMin, sideUMax, sideVMax,
                     bottomUMin, bottomVMin, bottomUMax, bottomVMax);
-
-                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Count * sizeof(float)), verts.ToArray(), BufferUsageARB.StreamDraw);
-                _gl.DrawArrays(PrimitiveType.Triangles, 0, 36);
+                BakeModelMatrix(_droppedVerts, startCount, model);
             }
+        }
+
+        if (_droppedVerts.Count > 0)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(_droppedVerts.Count * sizeof(float)), CollectionsMarshal.AsSpan(_droppedVerts).ToArray(), BufferUsageARB.StreamDraw);
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_droppedVerts.Count / 12));
         }
 
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);
-        var identity = Matrix4x4.Identity;
-        _worldShader!.SetModel(identity);
         _gl.BindVertexArray(0);
     }
 
@@ -860,6 +865,35 @@ public sealed class GLRenderer : IDisposable
         verts.AddRange([x0,y1,z0, -1,0,0, 1,1,1,1, uMin+z0*uRange, vMin+y1*vRange]);
     }
 
+    private static unsafe void BakeModelMatrix(List<float> verts, int startCount, Matrix4x4 model)
+    {
+        float m00 = model.M11, m01 = model.M21, m02 = model.M31, m03 = model.M41;
+        float m10 = model.M12, m11 = model.M22, m12 = model.M32, m13 = model.M42;
+        float m20 = model.M13, m21 = model.M23, m22 = model.M33, m23 = model.M43;
+
+        var arr = CollectionsMarshal.AsSpan(verts);
+        int count = (arr.Length - startCount) / 12;
+        for (int v = 0; v < count; v++)
+        {
+            int i = startCount + v * 12;
+            float px = arr[i], py = arr[i + 1], pz = arr[i + 2];
+            float nx = arr[i + 3], ny = arr[i + 4], nz = arr[i + 5];
+
+            arr[i]     = m00 * px + m01 * py + m02 * pz + m03;
+            arr[i + 1] = m10 * px + m11 * py + m12 * pz + m13;
+            arr[i + 2] = m20 * px + m21 * py + m22 * pz + m23;
+
+            float rnx = m00 * nx + m01 * ny + m02 * nz;
+            float rny = m10 * nx + m11 * ny + m12 * nz;
+            float rnz = m20 * nx + m21 * ny + m22 * nz;
+            float len = MathF.Sqrt(rnx * rnx + rny * rny + rnz * rnz);
+            if (len > 1e-6f) { rnx /= len; rny /= len; rnz /= len; }
+            arr[i + 3] = rnx;
+            arr[i + 4] = rny;
+            arr[i + 5] = rnz;
+        }
+    }
+
     public unsafe void RenderCrosshair()
     {
         _gl.Disable(EnableCap.DepthTest);
@@ -894,24 +928,25 @@ public sealed class GLRenderer : IDisposable
 
         float e = -0.02f;
         int vertexCount = wireframe.Length;
-        float[] vertices = new float[vertexCount * 3];
+        int needed = vertexCount * 3;
+        if (needed > _highlightBuffer.Length)
+            _highlightBuffer = new float[needed];
+        _highlightBufferSize = needed;
+
         for (int i = 0; i < vertexCount; i++)
         {
-            vertices[i * 3 + 0] = wireframe[i].X + (wireframe[i].X < 0.5f ? e : -e);
-            vertices[i * 3 + 1] = wireframe[i].Y + (wireframe[i].Y < 0.5f ? e : -e);
-            vertices[i * 3 + 2] = wireframe[i].Z + (wireframe[i].Z < 0.5f ? e : -e);
+            _highlightBuffer[i * 3 + 0] = wireframe[i].X + (wireframe[i].X < 0.5f ? e : -e);
+            _highlightBuffer[i * 3 + 1] = wireframe[i].Y + (wireframe[i].Y < 0.5f ? e : -e);
+            _highlightBuffer[i * 3 + 2] = wireframe[i].Z + (wireframe[i].Z < 0.5f ? e : -e);
         }
 
         _gl.BindVertexArray(_highlightVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _highlightVbo);
 
-        fixed (float* ptr = vertices)
+        fixed (float* ptr = _highlightBuffer)
         {
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(vertices.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(_highlightBufferSize * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
         }
-
-        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 12, (void*)0);
-        _gl.EnableVertexAttribArray(0);
 
         _gl.DrawArrays(PrimitiveType.Lines, 0, (uint)vertexCount);
 
@@ -1140,6 +1175,8 @@ public sealed class GLRenderer : IDisposable
         return ((x - z) * 0.866f, y - (x + z) * 0.5f);
     }
 
+    private float[] _boxVertsBuffer = new float[18 * 5];
+
     private unsafe void DrawBoxFaces(
         float centerX, float centerY, float s,
         float ox, float oy, float oz, float sx, float sy, float sz,
@@ -1161,32 +1198,32 @@ public sealed class GLRenderer : IDisposable
         var (lx2, ly2) = IsoProject(ox + sx, oy + sy, oz + sz);
         var (lx3, ly3) = IsoProject(ox + sx, oy, oz + sz);
 
-        float[] verts = [
-            tx0 * s + centerX, ty0 * s + centerY, topUMin, topVMin, 2f,
-            tx1 * s + centerX, ty1 * s + centerY, topUMax, topVMin, 2f,
-            tx2 * s + centerX, ty2 * s + centerY, topUMax, topVMax, 2f,
-            tx0 * s + centerX, ty0 * s + centerY, topUMin, topVMin, 2f,
-            tx2 * s + centerX, ty2 * s + centerY, topUMax, topVMax, 2f,
-            tx3 * s + centerX, ty3 * s + centerY, topUMin, topVMax, 2f,
+        float[] v = _boxVertsBuffer;
+        int o = 0;
+        v[o++] = tx0 * s + centerX; v[o++] = ty0 * s + centerY; v[o++] = topUMin; v[o++] = topVMin; v[o++] = 2f;
+        v[o++] = tx1 * s + centerX; v[o++] = ty1 * s + centerY; v[o++] = topUMax; v[o++] = topVMin; v[o++] = 2f;
+        v[o++] = tx2 * s + centerX; v[o++] = ty2 * s + centerY; v[o++] = topUMax; v[o++] = topVMax; v[o++] = 2f;
+        v[o++] = tx0 * s + centerX; v[o++] = ty0 * s + centerY; v[o++] = topUMin; v[o++] = topVMin; v[o++] = 2f;
+        v[o++] = tx2 * s + centerX; v[o++] = ty2 * s + centerY; v[o++] = topUMax; v[o++] = topVMax; v[o++] = 2f;
+        v[o++] = tx3 * s + centerX; v[o++] = ty3 * s + centerY; v[o++] = topUMin; v[o++] = topVMax; v[o++] = 2f;
 
-            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMax, 1f,
-            rx1 * s + centerX, ry1 * s + centerY, sideUMin, sideVMin, 1f,
-            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMin, 1f,
-            rx0 * s + centerX, ry0 * s + centerY, sideUMin, sideVMax, 1f,
-            rx2 * s + centerX, ry2 * s + centerY, sideUMax, sideVMin, 1f,
-            rx3 * s + centerX, ry3 * s + centerY, sideUMax, sideVMax, 1f,
+        v[o++] = rx0 * s + centerX; v[o++] = ry0 * s + centerY; v[o++] = sideUMin; v[o++] = sideVMax; v[o++] = 1f;
+        v[o++] = rx1 * s + centerX; v[o++] = ry1 * s + centerY; v[o++] = sideUMin; v[o++] = sideVMin; v[o++] = 1f;
+        v[o++] = rx2 * s + centerX; v[o++] = ry2 * s + centerY; v[o++] = sideUMax; v[o++] = sideVMin; v[o++] = 1f;
+        v[o++] = rx0 * s + centerX; v[o++] = ry0 * s + centerY; v[o++] = sideUMin; v[o++] = sideVMax; v[o++] = 1f;
+        v[o++] = rx2 * s + centerX; v[o++] = ry2 * s + centerY; v[o++] = sideUMax; v[o++] = sideVMin; v[o++] = 1f;
+        v[o++] = rx3 * s + centerX; v[o++] = ry3 * s + centerY; v[o++] = sideUMax; v[o++] = sideVMax; v[o++] = 1f;
 
-            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMax, 0f,
-            lx1 * s + centerX, ly1 * s + centerY, sideUMin, sideVMin, 0f,
-            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMin, 0f,
-            lx0 * s + centerX, ly0 * s + centerY, sideUMin, sideVMax, 0f,
-            lx2 * s + centerX, ly2 * s + centerY, sideUMax, sideVMin, 0f,
-            lx3 * s + centerX, ly3 * s + centerY, sideUMax, sideVMax, 0f
-        ];
+        v[o++] = lx0 * s + centerX; v[o++] = ly0 * s + centerY; v[o++] = sideUMin; v[o++] = sideVMax; v[o++] = 0f;
+        v[o++] = lx1 * s + centerX; v[o++] = ly1 * s + centerY; v[o++] = sideUMin; v[o++] = sideVMin; v[o++] = 0f;
+        v[o++] = lx2 * s + centerX; v[o++] = ly2 * s + centerY; v[o++] = sideUMax; v[o++] = sideVMin; v[o++] = 0f;
+        v[o++] = lx0 * s + centerX; v[o++] = ly0 * s + centerY; v[o++] = sideUMin; v[o++] = sideVMax; v[o++] = 0f;
+        v[o++] = lx2 * s + centerX; v[o++] = ly2 * s + centerY; v[o++] = sideUMax; v[o++] = sideVMin; v[o++] = 0f;
+        v[o++] = lx3 * s + centerX; v[o++] = ly3 * s + centerY; v[o++] = sideUMax; v[o++] = sideVMax; v[o++] = 0f;
 
-        fixed (float* ptr = verts)
+        fixed (float* ptr = v)
         {
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(o * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
         }
 
         _gl.DrawArrays(PrimitiveType.Triangles, 0, 18);
@@ -1313,29 +1350,32 @@ public sealed class GLRenderer : IDisposable
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        for (int i = 0; i < HotbarSize; i++)
         {
-            float x = startX + i * (slotW + gap);
-            float y = startY;
-
-            float bgR = 0.2f, bgG = 0.2f, bgB = 0.2f, bgA = 0.7f;
-            if (i == selectedSlot)
+            const int vertsPerSlot = 6 * 6;
+            float[] allBgVerts = new float[HotbarSize * vertsPerSlot];
+            for (int i = 0; i < HotbarSize; i++)
             {
-                bgR = 0.9f; bgG = 0.9f; bgB = 0.9f; bgA = 0.9f;
+                float x = startX + i * (slotW + gap);
+                float y = startY;
+
+                float bgR = 0.2f, bgG = 0.2f, bgB = 0.2f, bgA = 0.7f;
+                if (i == selectedSlot)
+                {
+                    bgR = 0.9f; bgG = 0.9f; bgB = 0.9f; bgA = 0.9f;
+                }
+
+                int o = i * vertsPerSlot;
+                allBgVerts[o +  0] = x;         allBgVerts[o +  1] = y;         allBgVerts[o +  2] = bgR; allBgVerts[o +  3] = bgG; allBgVerts[o +  4] = bgB; allBgVerts[o +  5] = bgA;
+                allBgVerts[o +  6] = x + slotW; allBgVerts[o +  7] = y;         allBgVerts[o +  8] = bgR; allBgVerts[o +  9] = bgG; allBgVerts[o + 10] = bgB; allBgVerts[o + 11] = bgA;
+                allBgVerts[o + 12] = x + slotW; allBgVerts[o + 13] = y + slotH; allBgVerts[o + 14] = bgR; allBgVerts[o + 15] = bgG; allBgVerts[o + 16] = bgB; allBgVerts[o + 17] = bgA;
+                allBgVerts[o + 18] = x;         allBgVerts[o + 19] = y;         allBgVerts[o + 20] = bgR; allBgVerts[o + 21] = bgG; allBgVerts[o + 22] = bgB; allBgVerts[o + 23] = bgA;
+                allBgVerts[o + 24] = x + slotW; allBgVerts[o + 25] = y + slotH; allBgVerts[o + 26] = bgR; allBgVerts[o + 27] = bgG; allBgVerts[o + 28] = bgB; allBgVerts[o + 29] = bgA;
+                allBgVerts[o + 30] = x;         allBgVerts[o + 31] = y + slotH; allBgVerts[o + 32] = bgR; allBgVerts[o + 33] = bgG; allBgVerts[o + 34] = bgB; allBgVerts[o + 35] = bgA;
             }
 
-            float[] bgVerts = [
-                x, y, bgR, bgG, bgB, bgA,
-                x + slotW, y, bgR, bgG, bgB, bgA,
-                x + slotW, y + slotH, bgR, bgG, bgB, bgA,
-                x, y, bgR, bgG, bgB, bgA,
-                x + slotW, y + slotH, bgR, bgG, bgB, bgA,
-                x, y + slotH, bgR, bgG, bgB, bgA
-            ];
-
-            fixed (float* ptr = bgVerts)
+            fixed (float* ptr = allBgVerts)
             {
-                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(bgVerts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(allBgVerts.Length * sizeof(float)), ptr, BufferUsageARB.StreamDraw);
             }
 
             _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 24, (void*)0);
@@ -1343,7 +1383,7 @@ public sealed class GLRenderer : IDisposable
             _gl.VertexAttribPointer(1, 4, VertexAttribPointerType.Float, false, 24, (void*)8);
             _gl.EnableVertexAttribArray(1);
 
-            _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
+            _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(HotbarSize * 6));
         }
 
         for (int i = 0; i < HotbarSize; i++)

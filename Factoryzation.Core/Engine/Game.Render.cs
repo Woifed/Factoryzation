@@ -118,7 +118,7 @@ public partial class Game
 			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur);
 				_profiler.Mark("Render.World");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
-				if (_weather != WeatherType.Clear && _rainRenderer != null)
+				if (_weather != WeatherType.Clear && _rainRenderer != null && _rainDensity > 0.001f)
 				{
 					float streakScale = ((_weather == WeatherType.SuperRain) ? 2.4f : 1f);
 					_rainRenderer.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value, fogDistance, (float)dt, _rainSpeed, _rainDensity, _rainWind, _world, streakScale);
