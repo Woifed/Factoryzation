@@ -55,9 +55,14 @@ public partial class Game
 						{
 							_renderer.DestroyChunkBuffer(coord);
 						}
-					}
-					_profiler.Mark($"Render.UploadMeshes(x{_meshUpdateBuffer.Count},pending {_world.PendingMeshCount})");
 				}
+			_profiler.Mark($"Render.UploadMeshes(x{_meshUpdateBuffer.Count},pending {_world.PendingMeshCount})");
+
+			CEyePosition grassEyePos = _ecs.GetPlayerEyePosition();
+			int grassPX = (int)MathF.Floor(grassEyePos.Value.X);
+			int grassPZ = (int)MathF.Floor(grassEyePos.Value.Z);
+			_renderer.RebuildGrass((wx2, wy2, wz2) => _world.GetBlock(wx2, wy2, wz2), _totalTime, grassPX, grassPZ);
+			}
 				else
 				{
 					_profiler.Mark($"Render.NoMeshUpload(pending {_world.PendingMeshCount})");
@@ -115,7 +120,58 @@ public partial class Game
 			_renderer.SetClearColor(skyColor.X, skyColor.Y, skyColor.Z);
 			float superRainTarget = ((_weather == WeatherType.SuperRain) ? 1f : 0f);
 			_superRainBlur += (superRainTarget - _superRainBlur) * (1f - MathF.Exp((0f - (float)dt) * 2f));
-			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur);
+
+			if (_ecs != null)
+			{
+				Vector3 localPos = _ecs.GetPlayerPosition();
+				Vector3 localVel = _ecs.GetPlayerEntity().Get<CVelocity>().Value;
+				var localInput = _ecs.GetPlayerEntity().Get<CMoveInput>();
+				var localScale = _ecs.GetPlayerEntity().Get<CPlayerScale>();
+				var localPhys = _ecs.GetPlayerEntity().Get<CPhysics>();
+				float ls = localScale.Value;
+				float localH = (localInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * ls;
+				float localW = CollisionSystem.DefaultWidth * ls;
+
+				int trailCount = 1;
+				if (_isMultiplayer)
+				{
+					int localId = _multiplayer?.LocalPlayerId ?? 0;
+					foreach (var kv in _ecs.Players)
+					{
+						if (kv.Key == localId) continue;
+						if (_ecs.IsPlayerDead(kv.Key)) continue;
+						trailCount++;
+					}
+				}
+
+				Span<EntityTrailEntry> trailEntries = stackalloc EntityTrailEntry[trailCount];
+				trailEntries[0] = new EntityTrailEntry(localPos, localVel, localW, localH, localPhys.IsGrounded);
+				int trailIdx = 1;
+
+				if (_isMultiplayer)
+				{
+					int localId = _multiplayer?.LocalPlayerId ?? 0;
+					foreach (var kv in _ecs.Players)
+					{
+						if (kv.Key == localId) continue;
+						if (_ecs.IsPlayerDead(kv.Key)) continue;
+						Vector3 pPos = kv.Value.Get<CPosition>().Value;
+						Vector3 pVel = kv.Value.Get<CVelocity>().Value;
+						var pInput = kv.Value.Get<CMoveInput>();
+						var pScale = kv.Value.Get<CPlayerScale>();
+						var pPhys = kv.Value.Get<CPhysics>();
+						float ps = pScale.Value;
+						float pH = (pInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * ps;
+						float pW = CollisionSystem.DefaultWidth * ps;
+						trailEntries[trailIdx++] = new EntityTrailEntry(pPos, pVel, pW, pH, pPhys.IsGrounded);
+					}
+				}
+
+				_renderer.UpdateGrassTrail(trailEntries, localPos, (float)dt);
+			}
+
+			Vector3 renderPlayerPos = _ecs != null ? _ecs.GetPlayerPosition() : Vector3.Zero;
+			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur, renderPlayerPos);
 				_profiler.Mark("Render.World");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
 				if (_weather != WeatherType.Clear && _rainRenderer != null && _rainDensity > 0.001f)

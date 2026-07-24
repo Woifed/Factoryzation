@@ -1,0 +1,151 @@
+using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using Silk.NET.OpenGL;
+
+namespace Factoryzation.Core.Engine;
+
+public class GrassShader : ShaderProgram
+{
+    private readonly int _viewLoc;
+    private readonly int _projLoc;
+    private readonly int _lightDirLoc;
+    private readonly int _timeLoc;
+    private readonly int _windDirLoc;
+    private readonly int _grassBrightnessLoc;
+    private readonly int _bladeGradientBottomLoc;
+    private readonly int _bladeGradientTopLoc;
+    private readonly int _bladeGradientCurveLoc;
+    private readonly int _styleVanillaLoc;
+
+    private readonly int _noiseScrollOffsetLoc;
+    private readonly int _windStrengthLoc;
+    private readonly int _windDirectionLoc;
+    private readonly int _plantBobPhaseLoc;
+    private readonly int _trailParamsLoc;
+    private readonly int _trailNoiseOriginLoc;
+
+    private readonly int _bladeVisualHeightLoc;
+    private readonly int _bladeWidthLoc;
+
+    private readonly int _sampler3Loc;
+    private readonly int _sampler4Loc;
+
+    public GrassShader(GL gl) : base(gl, "Shaders/grass.vert", "Shaders/grass.frag")
+    {
+        _viewLoc = GetLocation("uView");
+        _projLoc = GetLocation("uProjection");
+        _lightDirLoc = GetLocation("uLightDir");
+        _timeLoc = GetLocation("uTime");
+        _windDirLoc = GetLocation("uWindDir");
+        _grassBrightnessLoc = GetLocationSafe("uGrassBrightness");
+        _bladeGradientBottomLoc = GetLocationSafe("uBladeGradientBottom");
+        _bladeGradientTopLoc = GetLocationSafe("uBladeGradientTop");
+        _bladeGradientCurveLoc = GetLocationSafe("uBladeGradientCurve");
+        _styleVanillaLoc = GetLocationSafe("uStyleVanilla");
+
+        _noiseScrollOffsetLoc = GetLocationSafe("uNoiseScrollOffset");
+        _windStrengthLoc = GetLocationSafe("uWindStrength");
+        _windDirectionLoc = GetLocationSafe("uWindDirection");
+        _plantBobPhaseLoc = GetLocationSafe("uPlantBobPhase");
+        _trailParamsLoc = GetLocationSafe("uTrailParams");
+        _trailNoiseOriginLoc = GetLocationSafe("uTrailNoiseOrigin");
+
+        _bladeVisualHeightLoc = GetLocationSafe("uBladeVisualHeight");
+        _bladeWidthLoc = GetLocationSafe("uBladeWidth");
+
+        _sampler3Loc = GetLocationSafe("Sampler3");
+        _sampler4Loc = GetLocationSafe("Sampler4");
+    }
+
+    public unsafe void SetView(Matrix4x4 view)
+    {
+        float* ptr = (float*)Unsafe.AsPointer(ref Unsafe.AsRef(in view.M11));
+        Gl.UniformMatrix4(_viewLoc, 1, false, ptr);
+    }
+
+    public unsafe void SetProjection(Matrix4x4 projection)
+    {
+        float* ptr = (float*)Unsafe.AsPointer(ref Unsafe.AsRef(in projection.M11));
+        Gl.UniformMatrix4(_projLoc, 1, false, ptr);
+    }
+
+    public void SetLightDir(Vector3 dir) => Gl.Uniform3(_lightDirLoc, dir);
+    public void SetTime(float time) => Gl.Uniform1(_timeLoc, time);
+    public void SetWindDir(Vector3 dir) => Gl.Uniform3(_windDirLoc, dir);
+
+    public void SetGrassBrightness(float v)
+    {
+        if (_grassBrightnessLoc >= 0) Gl.Uniform1(_grassBrightnessLoc, v);
+    }
+
+    public void SetBladeGradientBottom(float v)
+    {
+        if (_bladeGradientBottomLoc >= 0) Gl.Uniform1(_bladeGradientBottomLoc, v);
+    }
+
+    public void SetBladeGradientTop(float v)
+    {
+        if (_bladeGradientTopLoc >= 0) Gl.Uniform1(_bladeGradientTopLoc, v);
+    }
+
+    public void SetBladeGradientCurve(float v)
+    {
+        if (_bladeGradientCurveLoc >= 0) Gl.Uniform1(_bladeGradientCurveLoc, v);
+    }
+
+    public void SetStyleVanilla(float v)
+    {
+        if (_styleVanillaLoc >= 0) Gl.Uniform1(_styleVanillaLoc, v);
+    }
+
+    public void SetNoiseScrollOffset(Vector2 v)
+    {
+        if (_noiseScrollOffsetLoc >= 0) Gl.Uniform2(_noiseScrollOffsetLoc, v);
+    }
+
+    public void SetWindStrength(float v)
+    {
+        if (_windStrengthLoc >= 0) Gl.Uniform1(_windStrengthLoc, v);
+    }
+
+    public void SetWindDirection(Vector2 v)
+    {
+        if (_windDirectionLoc >= 0) Gl.Uniform2(_windDirectionLoc, v);
+    }
+
+    public void SetPlantBobPhase(float v)
+    {
+        if (_plantBobPhaseLoc >= 0) Gl.Uniform1(_plantBobPhaseLoc, v);
+    }
+
+    public void SetTrailParams(Vector4 v)
+    {
+        if (_trailParamsLoc >= 0) Gl.Uniform4(_trailParamsLoc, v);
+    }
+
+    public void SetTrailNoiseOrigin(Vector2 v)
+    {
+        if (_trailNoiseOriginLoc >= 0) Gl.Uniform2(_trailNoiseOriginLoc, v);
+    }
+
+    public void SetSampler3(int unit)
+    {
+        if (_sampler3Loc >= 0) Gl.Uniform1(_sampler3Loc, unit);
+    }
+
+    public void SetSampler4(int unit)
+    {
+        if (_sampler4Loc >= 0) Gl.Uniform1(_sampler4Loc, unit);
+    }
+
+    public void SetBladeVisualHeight(float v)
+    {
+        if (_bladeVisualHeightLoc >= 0) Gl.Uniform1(_bladeVisualHeightLoc, v);
+    }
+
+    public void SetBladeWidth(float v)
+    {
+        if (_bladeWidthLoc >= 0) Gl.Uniform1(_bladeWidthLoc, v);
+    }
+}

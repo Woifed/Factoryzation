@@ -80,6 +80,9 @@ public sealed class GLRenderer : IDisposable
     private bool _wireframeMode;
     private TextRenderer? _text;
     private Frustum _frustum;
+    private GrassRenderer? _grassRenderer;
+    private double _lastGrassRebuildTime;
+    private const double GrassRebuildCooldown = 0.5;
 
     public TextureAtlas? Atlas => _atlas;
 
@@ -112,6 +115,8 @@ public sealed class GLRenderer : IDisposable
         SetupBlurVAO();
         CompilePlayerShader();
         SetupPlayerVAO();
+
+        _grassRenderer = new GrassRenderer(_gl);
 
         _fallingVao = _gl.GenVertexArray();
         _fallingVbo = _gl.GenBuffer();
@@ -388,7 +393,19 @@ public sealed class GLRenderer : IDisposable
         }
     }
 
-    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f)
+    public void UpdateGrassTrail(ReadOnlySpan<EntityTrailEntry> entities, Vector3 playerPos, float dt)
+    {
+        _grassRenderer?.UpdateTrail(entities, playerPos, dt);
+    }
+
+    public void RebuildGrass(Func<int, int, int, BlockId> getWorldBlock, double currentTime, int centerX, int centerZ)
+    {
+        if (currentTime - _lastGrassRebuildTime < GrassRebuildCooldown) return;
+        _lastGrassRebuildTime = currentTime;
+        _grassRenderer?.Rebuild(getWorldBlock, centerX, centerZ);
+    }
+
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f, Vector3 playerPos = default)
     {
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
         _gl.Viewport(0, 0, (uint)_fboWidth, (uint)_fboHeight);
@@ -451,6 +468,13 @@ public sealed class GLRenderer : IDisposable
         _gl.DepthMask(false);
         _gl.DepthFunc(DepthFunction.Lequal);
         DrawAllChunks();
+
+        // Grass pass: render procedural grass blades on top of grass blocks
+        if (_grassRenderer != null)
+        {
+            Matrix4x4.Invert(view, out var invViewGrass);
+            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos);
+        }
 
         _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);
 
@@ -2104,6 +2128,8 @@ public sealed class GLRenderer : IDisposable
 
         _gl.DeleteVertexArray(_vao);
         _worldShader?.Dispose();
+
+        _grassRenderer?.Dispose();
 
         if (_sceneFbo != 0) _gl.DeleteFramebuffer(_sceneFbo);
         if (_sceneColor != 0) _gl.DeleteTexture(_sceneColor);

@@ -1,0 +1,361 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Silk.NET.OpenGL;
+using Factoryzation.Core.Math;
+using Factoryzation.Core.World;
+
+namespace Factoryzation.Core.Engine;
+
+public sealed class GrassRenderer : IDisposable
+{
+    private readonly GL _gl;
+    private GrassShader? _shader;
+    private uint _vao;
+    private uint _vbo;
+    private uint _windNoiseTex;
+    private EntityTrailField? _trailField;
+
+    private readonly List<float> _vertices = new(8192);
+    private float[] _vertexCache = Array.Empty<float>();
+
+    private const int BladesPerBlock = 12;
+    private const float BladeHeight = 0.4f;
+    private const float BladeWidth = 0.04f;
+
+    private const int ClumpsPerCell = 4;
+    private const float ClumpCellSize = 4.0f;
+
+    private const uint Stride = 64;
+
+    private const int NoiseSize = 128;
+    private const float NoiseScale = 0.08f;
+
+    public GrassRenderer(GL gl)
+    {
+        _gl = gl;
+        _shader = new GrassShader(gl);
+        SetupVAO();
+        CreateWindNoiseTexture();
+        _trailField = new EntityTrailField(gl);
+    }
+
+    private unsafe void SetupVAO()
+    {
+        _vao = _gl.GenVertexArray();
+        _vbo = _gl.GenBuffer();
+        _gl.BindVertexArray(_vao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, Stride, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, Stride, (void*)12);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, Stride, (void*)24);
+        _gl.EnableVertexAttribArray(2);
+        _gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, Stride, (void*)36);
+        _gl.EnableVertexAttribArray(3);
+        _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, Stride, (void*)40);
+        _gl.EnableVertexAttribArray(4);
+        _gl.VertexAttribPointer(5, 4, VertexAttribPointerType.Float, false, Stride, (void*)48);
+        _gl.EnableVertexAttribArray(5);
+
+        _gl.BindVertexArray(0);
+    }
+
+    private static float Hash21(float x, float z)
+    {
+        float n = MathF.Sin(x * 127.1f + z * 311.7f) * 43758.5453f;
+        return n - MathF.Floor(n);
+    }
+
+    private static float Hash21Vec2(Vector2 p)
+    {
+        float n = MathF.Sin(p.X * 127.1f + p.Y * 311.7f) * 43758.5453f;
+        return n - MathF.Floor(n);
+    }
+
+    private static float NoiseFast(Vector2 p)
+    {
+        Vector2 i = new(MathF.Floor(p.X), MathF.Floor(p.Y));
+        Vector2 f = p - i;
+        f = f * f * (new Vector2(3.0f) - f * 2.0f);
+        float a = Hash21Vec2(i);
+        float b = Hash21Vec2(i + Vector2.UnitX);
+        float c = Hash21Vec2(i + Vector2.UnitY);
+        float d = Hash21Vec2(i + Vector2.One);
+        return MathHelper.Lerp(MathHelper.Lerp(a, b, f.X), MathHelper.Lerp(c, d, f.X), f.Y);
+    }
+
+    private static float VoronoiNoise(Vector2 p)
+    {
+        Vector2 i = new(MathF.Floor(p.X), MathF.Floor(p.Y));
+        Vector2 f = p - i;
+
+        float minDist = 1.0f;
+        for (int x = -1; x <= 1; x++)
+        for (int y = -1; y <= 1; y++)
+        {
+            Vector2 neighbor = new(x, y);
+            Vector2 cell = i + neighbor;
+            Vector2 point = new(
+                Hash21Vec2(cell) * 0.5f + 0.25f + MathF.Sin(Hash21Vec2(cell + new Vector2(31.7f, 17.3f)) * 6.2831f) * 0.25f,
+                Hash21Vec2(cell + new Vector2(91.1f, 63.7f)) * 0.5f + 0.25f + MathF.Cos(Hash21Vec2(cell + new Vector2(47.3f, 83.9f)) * 6.2831f) * 0.25f
+            );
+            Vector2 diff = neighbor + point - f;
+            float dist = diff.LengthSquared();
+            minDist = MathF.Min(minDist, dist);
+        }
+        return minDist;
+    }
+
+    private unsafe void CreateWindNoiseTexture()
+    {
+        byte[] data = new byte[NoiseSize * NoiseSize * 4];
+
+        for (int y = 0; y < NoiseSize; y++)
+        for (int x = 0; x < NoiseSize; x++)
+        {
+            float fx = x * NoiseScale;
+            float fy = y * NoiseScale;
+
+            float voronoi = VoronoiNoise(new Vector2(fx, fy));
+            float perlin = NoiseFast(new Vector2(fx * 0.5f, fy * 0.5f));
+            float combined = MathHelper.Clamp(voronoi * 0.6f + perlin * 0.4f, 0.0f, 1.0f);
+
+            byte val = (byte)(combined * 255);
+            int idx = (y * NoiseSize + x) * 4;
+            data[idx + 0] = val;
+            data[idx + 1] = val;
+            data[idx + 2] = val;
+            data[idx + 3] = 255;
+        }
+
+        _windNoiseTex = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, _windNoiseTex);
+
+        int wrapRepeat = (int)TextureWrapMode.Repeat;
+        int filterLinear = (int)TextureMinFilter.Linear;
+        int filterLinearMag = (int)TextureMagFilter.Linear;
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterLinear);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterLinearMag);
+
+        fixed (byte* ptr = data)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
+                NoiseSize, NoiseSize, 0, PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+        }
+
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+    }
+
+    public void UpdateTrail(ReadOnlySpan<EntityTrailEntry> entities, Vector3 playerPos, float dt)
+    {
+        _trailField?.Update(entities, playerPos, dt);
+    }
+
+    private void EmitVertex(float px, float py, float pz, float nx, float ny, float nz,
+        float r, float g, float b, float seed, float u, float v,
+        float clumpOffX, float clumpOffZ, float clumpCoherence, float clumpRestCurve)
+    {
+        _vertices.Add(px);
+        _vertices.Add(py);
+        _vertices.Add(pz);
+        _vertices.Add(nx);
+        _vertices.Add(ny);
+        _vertices.Add(nz);
+        _vertices.Add(r);
+        _vertices.Add(g);
+        _vertices.Add(b);
+        _vertices.Add(seed);
+        _vertices.Add(u);
+        _vertices.Add(v);
+        _vertices.Add(clumpOffX);
+        _vertices.Add(clumpOffZ);
+        _vertices.Add(clumpCoherence);
+        _vertices.Add(clumpRestCurve);
+    }
+
+    private void FindNearestClump(float bx, float bz,
+        out float offX, out float offZ, out float coherence, out float restCurve)
+    {
+        float cellX = MathF.Floor(bx / ClumpCellSize) * ClumpCellSize;
+        float cellZ = MathF.Floor(bz / ClumpCellSize) * ClumpCellSize;
+
+        float bestDist = float.MaxValue;
+        offX = 0; offZ = 0; coherence = 0.5f; restCurve = 0;
+
+        for (int i = 0; i < ClumpsPerCell; i++)
+        {
+            float cx = cellX + Hash21(cellX + i * 7.31f, cellZ + i * 13.17f) * ClumpCellSize;
+            float cz = cellZ + Hash21(cellZ + i * 11.23f, cellX + i * 5.71f) * ClumpCellSize;
+
+            float dx = bx - cx;
+            float dz = bz - cz;
+            float dist = dx * dx + dz * dz;
+
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                offX = dx;
+                offZ = dz;
+                coherence = 0.5f + Hash21(cx + i * 3.17f, cz + i * 7.91f) * 0.5f;
+                restCurve = (Hash21(cx + i * 19.31f, cz + i * 23.77f) - 0.5f) * 0.9f;
+            }
+        }
+    }
+
+    private void AppendBlade(float bx, float by, float bz, float heightMul, float seed, float angle)
+    {
+        float h = BladeHeight * heightMul;
+
+        float green = 0.45f + seed * 0.20f;
+
+        FindNearestClump(bx, bz, out float offX, out float offZ, out float coherence, out float restCurve);
+
+        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 0.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
+
+        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, 1.0f, 1.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
+    }
+
+    public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ)
+    {
+        _vertices.Clear();
+
+        int range = 32;
+        int minX = centerX - range;
+        int minZ = centerZ - range;
+        int maxX = centerX + range;
+        int maxZ = centerZ + range;
+        for (int wx = minX; wx < maxX; wx++)
+        for (int wz = minZ; wz < maxZ; wz++)
+        {
+            for (int wy = 63; wy >= 0; wy--)
+            {
+                BlockId block = getWorldBlock(wx, wy, wz);
+                if (block == BlockId.Air) continue;
+
+                if (block != BlockId.Grass) break;
+
+                BlockId above = getWorldBlock(wx, wy + 1, wz);
+                if (above != BlockId.Air) break;
+
+                for (int b = 0; b < BladesPerBlock; b++)
+                {
+                    float seed = Hash21(wx * 7 + wz * 13 + b * 37, wy * 11 + b * 59);
+                    float seed2 = Hash21(wx * 19 + wz * 7 + b * 41, wy * 3 + b * 67);
+
+                    float fx = Hash21(wx + b * 0.1f, wz + b * 0.3f);
+                    float fz = Hash21(wz + b * 0.2f, wx + b * 0.7f);
+
+                    float px = wx + 0.10f + fx * 0.80f;
+                    float pz = wz + 0.10f + fz * 0.80f;
+                    float py = wy + 1.0f;
+
+                    float heightMul = 0.65f + seed * 0.70f;
+                    float angle = seed2 * MathF.Tau;
+
+                    AppendBlade(px, py, pz, heightMul, seed, angle);
+                }
+
+                break;
+            }
+        }
+    }
+
+    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos)
+    {
+        if (_vertices.Count == 0) return;
+
+        _shader!.Use();
+        _shader.SetView(view);
+        _shader.SetProjection(projection);
+        _shader.SetLightDir(lightDir);
+        _shader.SetTime(time);
+        _shader.SetWindDir(windDir);
+        _shader.SetGrassBrightness(1.0f);
+        _shader.SetBladeGradientBottom(0.85f);
+        _shader.SetBladeGradientTop(1.15f);
+        _shader.SetBladeGradientCurve(1.4f);
+        _shader.SetStyleVanilla(0.0f);
+        _shader.SetBladeVisualHeight(BladeHeight);
+        _shader.SetBladeWidth(1.0f);
+
+        Vector2 windDir2D = new(windDir.X, windDir.Z);
+        if (windDir2D.LengthSquared() > 0.001f)
+            windDir2D = Vector2.Normalize(windDir2D);
+        else
+            windDir2D = Vector2.UnitX;
+
+        _shader.SetNoiseScrollOffset(new Vector2(time * 0.03f, time * 0.02f));
+        _shader.SetWindStrength(windDir.Length());
+        _shader.SetWindDirection(windDir2D);
+        _shader.SetPlantBobPhase(time * 1.1f);
+
+        if (_trailField != null)
+        {
+            _shader.SetTrailParams(_trailField.GetTrailParams(playerPos));
+            _shader.SetTrailNoiseOrigin(_trailField.GetTrailNoiseOrigin(playerPos));
+            _trailField.Bind(TextureUnit.Texture4);
+            _shader.SetSampler4(4);
+        }
+        else
+        {
+            _shader.SetTrailParams(new Vector4(0, 0, 0.020833334f, 0));
+            _shader.SetTrailNoiseOrigin(Vector2.Zero);
+        }
+
+        _gl.ActiveTexture(TextureUnit.Texture3);
+        _gl.BindTexture(TextureTarget.Texture2D, _windNoiseTex);
+        _shader.SetSampler3(3);
+
+        _gl.ActiveTexture(TextureUnit.Texture0);
+
+        _gl.BindVertexArray(_vao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+
+        int count = _vertices.Count;
+        if (_vertexCache.Length < count)
+            _vertexCache = new float[count];
+        _vertices.CopyTo(_vertexCache);
+
+        unsafe
+        {
+            fixed (float* ptr = _vertexCache)
+            {
+                _gl.BufferData(BufferTargetARB.ArrayBuffer,
+                    (nuint)(count * sizeof(float)),
+                    ptr,
+                    BufferUsageARB.StreamDraw);
+            }
+        }
+
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        _gl.Disable(EnableCap.CullFace);
+        _gl.DepthMask(true);
+        _gl.DepthFunc(DepthFunction.Lequal);
+
+        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_vertices.Count / 16));
+
+        _gl.Enable(EnableCap.CullFace);
+        _gl.DepthFunc(DepthFunction.Less);
+        _gl.Disable(EnableCap.Blend);
+        _gl.BindVertexArray(0);
+    }
+
+    public void Dispose()
+    {
+        _shader?.Dispose();
+        if (_vao != 0) { _gl.DeleteVertexArray(_vao); _vao = 0; }
+        if (_vbo != 0) { _gl.DeleteBuffer(_vbo); _vbo = 0; }
+        if (_windNoiseTex != 0) { _gl.DeleteTexture(_windNoiseTex); _windNoiseTex = 0; }
+        _trailField?.Dispose();
+    }
+}

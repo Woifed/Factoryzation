@@ -1,0 +1,98 @@
+#version 330 core
+
+in vec3 fragColor;
+in float fragAO;
+in vec3 fragWorldPos;
+in float fragHeight;
+in float fragSide;
+in float fragSeed;
+in float fragWindWave;
+in float fragHueJitter;
+in float fragColorWave;
+in vec2 fragNoiseCoord;
+in vec2 fragUV;
+
+uniform vec3 uLightDir;
+uniform float uGrassBrightness;
+uniform float uBladeGradientBottom;
+uniform float uBladeGradientTop;
+uniform float uBladeGradientCurve;
+uniform float uStyleVanilla;
+
+out vec4 outColor;
+
+const float HUE_JITTER_MAX = 0.04;
+
+const float WAVE_DARK_MULTIPLIER = 0.85;
+const float WAVE_BRIGHT_MULTIPLIER = 1.0;
+const float TAPERED_GRADIENT_BASE_SCALE = 0.75;
+const float SEGMENT_MAX_COUNT = 4.0;
+const float SEGMENT_BAND_VARIANTS = 8.0;
+
+float hash21(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float bladeGradient(float height, float bottomMultiplier) {
+    float shaped = pow(clamp(height, 0.0, 1.0), max(uBladeGradientCurve, 0.001));
+    return mix(uBladeGradientBottom * bottomMultiplier, uBladeGradientTop, shaped);
+}
+
+void main() {
+    float h = clamp(fragHeight, 0.0, 1.0);
+    float side = fragSide;
+    float wind = clamp(fragColorWave, 0.0, 1.0);
+
+    float alpha = 1.0;
+    vec3 shapeColor = vec3(1.0);
+    float gradientBase;
+
+    if (uStyleVanilla > 0.5) {
+        float segmentCount = clamp(floor(h * SEGMENT_MAX_COUNT), 1.0, SEGMENT_MAX_COUNT);
+        float bandV = h * segmentCount / SEGMENT_MAX_COUNT;
+        float variant = fract(sin(dot(fragNoiseCoord, vec2(12.9898, 78.233))) * 43758.5453);
+        float bandPhase = floor(bandV * SEGMENT_BAND_VARIANTS + variant * 2.0);
+        float bandBrightness = mix(0.82, 1.0, mod(bandPhase, 2.0));
+
+        shapeColor = vec3(bandBrightness);
+        gradientBase = 1.0;
+    } else {
+        gradientBase = TAPERED_GRADIENT_BASE_SCALE;
+    }
+
+    vec3 baseGreen = vec3(0.60, 0.47, 0.27);
+    vec3 tipGreen = vec3(1.00, 0.85, 0.50);
+    vec3 darkGreen = vec3(0.30, 0.23, 0.14);
+
+    float colorVar = hash21(floor(fragWorldPos.xz * 0.5));
+    float heightGrad = pow(h, 0.65);
+
+    vec3 grassColor = mix(baseGreen, tipGreen, heightGrad);
+    grassColor = mix(grassColor, darkGreen, colorVar * 0.25);
+
+    float hueShift = (fragHueJitter - 0.5) * HUE_JITTER_MAX;
+    grassColor.r *= 1.0 + hueShift;
+    grassColor.g *= 1.0 + hueShift * 0.5;
+    grassColor *= mix(0.92, 1.08, fragHueJitter);
+
+    float gradient = bladeGradient(h, gradientBase);
+    float waveMultiplier = mix(WAVE_DARK_MULTIPLIER, WAVE_BRIGHT_MULTIPLIER, wind);
+
+    vec3 decorativeMultiplier = shapeColor * gradient * waveMultiplier;
+    vec3 color = grassColor * decorativeMultiplier;
+
+    vec3 normal = normalize(vec3(fragSide * 0.3, 1.0, 0.0));
+    float diffuse = max(dot(normal, uLightDir), 0.0) * 0.55;
+    float lighting = 0.55 + diffuse;
+
+    color *= lighting;
+
+    float edgeDarken = 1.0 - abs(fragSide) * 0.15;
+    color *= edgeDarken;
+
+    color = clamp(color * uGrassBrightness, 0.0, 1.0);
+
+    outColor = vec4(color, alpha);
+}
