@@ -1,18 +1,16 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    "opencode-plugin-llama.cpp@latest"
+  ],
   "provider": {
-    "local-gemma": {
+    "llama.cpp": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "Local Gemma",
+      "name": "llama.cpp (local)",
       "options": {
-        "baseURL": "http://127.0.0.1:5000/v1"
-      },
-      "models": {
-        "gemma-local": {
-          "name": "gemma-local"
-        }
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "sk-dummy"
       }
     }
-  },
-  "model": "local-gemma/gemma-local"
+  }
 }

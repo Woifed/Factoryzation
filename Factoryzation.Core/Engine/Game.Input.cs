@@ -39,6 +39,22 @@ public partial class Game
 				_gameState = GameState.MainMenu;
 				_menu.State = GameState.MainMenu;
 			}
+			if (key == Key.Escape && _gameState == GameState.Settings)
+			{
+				_gameState = GameState.Paused;
+				_menu.State = GameState.Paused;
+			}
+			if (key == Key.Escape && _gameState == GameState.Paused)
+			{
+				_gameState = GameState.Playing;
+				_menu.State = GameState.Playing;
+				_mouseCaptured = true;
+				if (_mouse != null)
+				{
+					_lastMousePos = _mouse.Position;
+					_mouse.Cursor.CursorMode = CursorMode.Disabled;
+				}
+			}
 			if (_gameState == GameState.MultiplayerConnect && _menu != null && key == Key.Backspace)
 			{
 				if (_menu.ConnectIpFocused && _menu.ConnectIp.Length > 0)
@@ -174,10 +190,21 @@ public partial class Game
 					_mouse.Cursor.CursorMode = CursorMode.Disabled;
 				}
 			}
+			else if (_gameState == GameState.Paused)
+			{
+				_gameState = GameState.Playing;
+				_menu.State = GameState.Playing;
+				_mouseCaptured = true;
+				if (_mouse != null)
+				{
+					_lastMousePos = _mouse.Position;
+					_mouse.Cursor.CursorMode = CursorMode.Disabled;
+				}
+			}
 			else
 			{
-				_gameState = GameState.MainMenu;
-				_menu.State = GameState.MainMenu;
+				_gameState = GameState.Paused;
+				_menu.State = GameState.Paused;
 				_mouseCaptured = false;
 				if (_mouse != null)
 				{
@@ -343,35 +370,84 @@ public partial class Game
 		}
 		if (_gameState != GameState.Playing)
 		{
-			if (button != MouseButton.Left)
-			{
-				return;
-			}
-			Vector2 position = mouse.Position;
-			_menu?.HandleMouseDown(position.X, position.Y, _window.Size.X, _window.Size.Y);
-			MenuUI? menu = _menu;
-			if (menu != null && menu.QuitRequested)
-			{
-				_window.Close();
-				return;
-			}
-		MenuUI? startMenu = _menu;
-		if (startMenu != null && startMenu.StartGameRequested)
+		if (button != MouseButton.Left)
 		{
-			_menu.StartGameRequested = false;
-			StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
+			return;
 		}
-		MenuUI? multiplayerMenu = _menu;
-		if (multiplayerMenu != null && multiplayerMenu.MultiplayerRequested)
+		Vector2 position = mouse.Position;
+		_menu?.HandleMouseDown(position.X, position.Y, _window.Size.X, _window.Size.Y);
+		MenuUI? menu = _menu;
+		if (menu != null && menu.QuitRequested)
 		{
-			_menu.MultiplayerRequested = false;
-			StartMultiplayer(false, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+			_window.Close();
+			return;
 		}
-		if (multiplayerMenu != null && multiplayerMenu.HostGameRequested)
+	MenuUI? startMenu = _menu;
+	if (startMenu != null && startMenu.StartGameRequested)
+	{
+		_menu.StartGameRequested = false;
+		StartGame(_menu.StartGameSeed ?? 42, _menu.SelectedGameMode);
+	}
+	MenuUI? loadMenu = _menu;
+	if (loadMenu != null && loadMenu.LoadSaveRequested)
+	{
+		_menu.LoadSaveRequested = false;
+		string saveName = _menu.LoadSaveName ?? "";
+		LoadGame(saveName);
+	}
+	MenuUI? multiplayerMenu = _menu;
+	if (multiplayerMenu != null && multiplayerMenu.MultiplayerRequested)
+	{
+		_menu.MultiplayerRequested = false;
+		StartMultiplayer(false, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+	}
+	if (multiplayerMenu != null && multiplayerMenu.HostGameRequested)
+	{
+		_menu.HostGameRequested = false;
+		StartMultiplayer(true, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+	}
+	MenuUI pauseMenu = _menu;
+	if (pauseMenu != null && pauseMenu.ResumeRequested)
+	{
+		_menu.ResumeRequested = false;
+		_gameState = GameState.Playing;
+		_menu.State = GameState.Playing;
+		_mouseCaptured = true;
+		if (_mouse != null)
 		{
-			_menu.HostGameRequested = false;
-			StartMultiplayer(true, _menu.ConnectIp, ParsePort(_menu.ConnectPort));
+			_lastMousePos = _mouse.Position;
+			_mouse.Cursor.CursorMode = CursorMode.Disabled;
 		}
+	}
+	if (pauseMenu != null && pauseMenu.ReturnToMainMenuRequested)
+	{
+		_menu.ReturnToMainMenuRequested = false;
+		SaveGame();
+		_gameState = GameState.MainMenu;
+		_menu.State = GameState.MainMenu;
+		_mouseCaptured = false;
+		if (_mouse != null)
+		{
+			_mouse.Cursor.CursorMode = CursorMode.Normal;
+		}
+	}
+	if (pauseMenu != null && pauseMenu.SettingsRequested)
+	{
+		_menu.SettingsRequested = false;
+		_gameState = GameState.Settings;
+		_menu.State = GameState.Settings;
+	}
+	if (pauseMenu != null && pauseMenu.SettingsBackRequested)
+	{
+		_menu.SettingsBackRequested = false;
+		_gameState = GameState.Paused;
+		_menu.State = GameState.Paused;
+	}
+	if (_menu != null && _menu.SettingsChanged)
+	{
+		_menu.SettingsChanged = false;
+		ApplySettings(_menu.Settings);
+	}
 	}
 		else if (_inventoryOpen && button == MouseButton.Left)
 		{
@@ -440,8 +516,9 @@ public partial class Game
 		{
 			float deltaX = position.X - _lastMousePos.X;
 			float deltaY = position.Y - _lastMousePos.Y;
-			_yaw += deltaX * 0.2f;
-			_pitch -= deltaY * 0.2f;
+			float sens = _gameSettings?.MouseSensitivity ?? 0.2f;
+			_yaw += deltaX * sens;
+			_pitch -= deltaY * sens;
 			_pitch = MathHelper.Clamp(_pitch, -89f, 89f);
 		}
 		_lastMousePos = position;
@@ -492,6 +569,28 @@ public partial class Game
 		_isFullscreen = !_isFullscreen;
 		_window.WindowState = (_isFullscreen ? WindowState.Fullscreen : WindowState.Normal);
 		UpdateViewport();
+	}
+
+	private void ApplySettings(GameSettings settings)
+	{
+		if (_isFullscreen != settings.Fullscreen)
+		{
+			_isFullscreen = settings.Fullscreen;
+			_window.WindowState = (_isFullscreen ? WindowState.Fullscreen : WindowState.Normal);
+			UpdateViewport();
+		}
+		CameraSyncSystem.BaseFov = settings.Fov;
+		if (_world != null)
+		{
+			_world.RenderDistance = settings.SimulationDistance;
+			_world.SimulationDistance = settings.SimulationDistance;
+			_world.LodDistance = settings.LodDistance;
+		}
+		if (_renderer != null)
+		{
+			_renderer.GrassDistance = settings.GrassDistance;
+		}
+		_gameSettings.Save();
 	}
 
 	private void OnResize(Vector2D<int> size)

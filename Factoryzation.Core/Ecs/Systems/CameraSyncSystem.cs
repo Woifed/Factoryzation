@@ -9,7 +9,7 @@ public static class CameraSyncSystem
 {
     public const float EyeHeight = 1.62f;
     public const float CrouchEyeOffset = 0.4f;
-    public const float BaseFov = 70f;
+    public static float BaseFov = 70f;
     public static bool AimActive;
     public const float NearPlane = 0.1f;
     public const float FarPlane = 2000f;

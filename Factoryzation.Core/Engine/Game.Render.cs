@@ -29,7 +29,7 @@ public partial class Game
 		{
 			_gameState = _menu.State;
 		}
-		if (_gameState != GameState.Playing)
+		if (_gameState != GameState.Playing && _gameState != GameState.Paused && _gameState != GameState.Settings)
 		{
 				_gl.Clear(ClearBufferMask.DepthBufferBit | ClearBufferMask.ColorBufferBit);
 				_menu?.Render(_totalTime);
@@ -265,10 +265,14 @@ public partial class Game
 				{
 					_renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount, _dayTime, _playerSpeed);
 				}
-			string[] suggestions = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
-			int selectedIndex = ((suggestions.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1) : 0);
-			_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selectedIndex);
-			}
+		string[] suggestions = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
+		int selectedIndex = ((suggestions.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1) : 0);
+		_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selectedIndex);
+		if (_gameState == GameState.Paused || _gameState == GameState.Settings)
+		{
+			_menu?.Render(_totalTime);
+		}
+		}
 			_profiler.EndRenderFrame();
 		}
 		catch (Exception ex)

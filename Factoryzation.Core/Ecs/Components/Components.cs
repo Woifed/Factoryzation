@@ -2,6 +2,7 @@ using System.Numerics;
 using Factoryzation.Core.Math;
 using Factoryzation.Core.World;
 using Factoryzation.Core.Items;
+using Factoryzation.Core.Engine;
 
 namespace Factoryzation.Core.Ecs;
 
@@ -179,4 +180,9 @@ public struct CDroppedItemRender
     public float Age;
     public int Count;
     public bool Visible;
+}
+
+public record struct CInventory
+{
+    public Inventory Value;
 }

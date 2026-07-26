@@ -300,7 +300,7 @@ public static class MovementSystem
 
         if (parkour.State == PlayerMovementState.Flying)
         {
-            if (input.CrouchHeld && phys.IsGrounded)
+            if (input.CrouchHeld && phys.IsGrounded && !input.FlyDownHeld)
             {
                 MovementState.Exit(ref parkour);
             }

@@ -172,4 +172,11 @@ public sealed class Inventory
     public BlockId[] GetGridBlocks() => _storage.GetBlocks();
     public ItemId[] GetGridItems() => _storage.GetItems();
     public int[] GetGridCounts() => _storage.GetCounts();
+
+    public void RestoreGrid(BlockId[] blocks, ItemId[] items, int[] counts)
+    {
+        int size = System.Math.Min(System.Math.Min(blocks.Length, items.Length), counts.Length);
+        for (int i = 0; i < size && i < _storage.Size; i++)
+            _storage.RestoreSlot(i, blocks[i], items[i], counts[i]);
+    }
 }

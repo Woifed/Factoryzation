@@ -224,11 +224,10 @@ public sealed class GrassRenderer : IDisposable
         EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
     }
 
-    public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ)
+    public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ, int range)
     {
         _vertices.Clear();
 
-        int range = 32;
         int minX = centerX - range;
         int minZ = centerZ - range;
         int maxX = centerX + range;

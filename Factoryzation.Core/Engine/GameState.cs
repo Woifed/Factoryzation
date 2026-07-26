@@ -6,5 +6,7 @@ public enum GameState
     WorldSelect,
     CreateWorld,
     MultiplayerConnect,
-    Playing
+    Playing,
+    Paused,
+    Settings
 }

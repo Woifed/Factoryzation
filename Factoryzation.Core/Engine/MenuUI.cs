@@ -31,10 +31,12 @@ public sealed class MenuUI : IDisposable
     public string WorldName { get; set; } = "New World";
     public int WorldSeed { get; set; } = 42;
 
-    public bool StartGameRequested { get; set; }
-    public int? StartGameSeed { get; set; }
-    public GameMode SelectedGameMode { get; set; } = GameMode.Survival;
-    public bool QuitRequested { get; set; }
+	public bool StartGameRequested { get; set; }
+	public int? StartGameSeed { get; set; }
+	public GameMode SelectedGameMode { get; set; } = GameMode.Survival;
+	public bool LoadSaveRequested { get; set; }
+	public string? LoadSaveName { get; set; }
+	public bool QuitRequested { get; set; }
 
     public bool MultiplayerRequested { get; set; }
     public bool HostGameRequested { get; set; }
@@ -44,10 +46,21 @@ public sealed class MenuUI : IDisposable
     public bool ConnectPortFocused { get; set; }
     public string MultiplayerStatus { get; set; } = "";
 
+	public bool ResumeRequested { get; set; }
+	public bool ReturnToMainMenuRequested { get; set; }
+	public bool SettingsRequested { get; set; }
+    public bool SettingsBackRequested { get; set; }
+    public bool SettingsChanged { get; set; }
+    public bool ResetDefaultsRequested { get; set; }
+
+    public GameSettings Settings { get; set; } = new GameSettings();
+
     private float _scrollOffset;
 
     private bool _draggingSlider;
     private int _draggingSliderIndex = -1;
+    private bool _draggingSettingsSlider;
+    private int _draggingSettingsSliderIndex = -1;
 
     private readonly List<string> _worldNames = new();
 
@@ -82,11 +95,21 @@ public sealed class MenuUI : IDisposable
 
         _previewTexture = _gl.GenTexture();
 
-        _text = new TextRenderer(_gl, _hudProgram, _hudVao, _hudVbo);
+		_text = new TextRenderer(_gl, _hudProgram, _hudVao, _hudVbo);
 
-        _worldNames.Add("Survival World");
-        _worldNames.Add("Creative World");
-    }
+		_worldNames.Clear();
+		string[] savedNames = WorldSaveManager.GetSaveNames();
+		if (savedNames.Length > 0)
+		{
+			for (int i = 0; i < savedNames.Length; i++)
+				_worldNames.Add(savedNames[i]);
+		}
+		else
+		{
+			_worldNames.Add("Survival World");
+			_worldNames.Add("Creative World");
+		}
+	}
 
     public void HandleMouseMove(float x, float y, int screenWidth, int screenHeight)
     {
@@ -142,16 +165,25 @@ public sealed class MenuUI : IDisposable
                 }
             }
 
-            if (SelectedWorldIndex >= 0)
-            {
-                if (HitTest(nx, ny, 0.1f, -0.55f, 0.25f, 0.07f))
-                {
-                    SelectedGameMode = SelectedWorldIndex == 0 ? GameMode.Survival : GameMode.Creative;
-                    StartGameRequested = true;
-                    StartGameSeed = WorldSeed;
-                    return true;
-                }
-            }
+		if (SelectedWorldIndex >= 0)
+		{
+			if (HitTest(nx, ny, 0.1f, -0.55f, 0.25f, 0.07f))
+			{
+				string selectedName = _worldNames[SelectedWorldIndex];
+				if (WorldSaveManager.SaveExists(selectedName))
+				{
+					LoadSaveRequested = true;
+					LoadSaveName = selectedName;
+				}
+				else
+				{
+					SelectedGameMode = SelectedWorldIndex == 0 ? GameMode.Survival : GameMode.Creative;
+					StartGameRequested = true;
+					StartGameSeed = WorldSeed;
+				}
+				return true;
+			}
+		}
         }
         else if (State == GameState.CreateWorld)
         {
@@ -254,6 +286,139 @@ public sealed class MenuUI : IDisposable
                 return true;
             }
         }
+        else if (State == GameState.Paused)
+        {
+		if (HitTest(nx, ny, -0.18f, 0.06f, 0.36f, 0.09f))
+		{
+			ResumeRequested = true;
+			return true;
+		}
+		if (HitTest(nx, ny, -0.18f, -0.06f, 0.36f, 0.09f))
+		{
+			SettingsRequested = true;
+			return true;
+		}
+		if (HitTest(nx, ny, -0.18f, -0.18f, 0.36f, 0.09f))
+		{
+			ReturnToMainMenuRequested = true;
+			return true;
+		}
+        }
+        else if (State == GameState.Settings)
+        {
+            float panelX = -0.4f;
+            float rowH = 0.09f;
+            float rowStartY = 0.55f;
+            float rowGap = 0.11f;
+            float sliderX = 0.12f;
+            float sliderW = 0.45f;
+
+            // VSync toggle (row 0)
+            if (HitTest(nx, ny, panelX, rowStartY - 0.02f, 0.72f, rowH))
+            {
+                Settings.VSync = !Settings.VSync;
+                SettingsChanged = true;
+                return true;
+            }
+            // FOV slider (row 1)
+            {
+                float sy = rowStartY - rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.Fov = 60f + t * 60f;
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 0;
+                    return true;
+                }
+            }
+            // Render Distance slider (row 2)
+            {
+                float sy = rowStartY - 2 * rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.SimulationDistance = (int)(2 + t * 30);
+                    Settings.GrassDistance = System.Math.Min(Settings.GrassDistance, Settings.SimulationDistance);
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 1;
+                    return true;
+                }
+            }
+            // Mouse Sensitivity slider (row 3)
+            {
+                float sy = rowStartY - 3 * rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.MouseSensitivity = 0.05f + t * 0.95f;
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 2;
+                    return true;
+                }
+            }
+            // Master Volume slider (row 4)
+            {
+                float sy = rowStartY - 4 * rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.MasterVolume = t;
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 3;
+                    return true;
+                }
+            }
+            // Grass Distance slider (row 5)
+            {
+                float sy = rowStartY - 5 * rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.GrassDistance = (int)(t * Settings.SimulationDistance);
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 5;
+                    return true;
+                }
+            }
+            // LOD Distance slider (row 6)
+            {
+                float sy = rowStartY - 6 * rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.LodDistance = (int)(2 + t * 14);
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 4;
+                    return true;
+                }
+            }
+            // BACK button
+            if (HitTest(nx, ny, panelX + 0.02f, -0.72f, 0.2f, 0.07f))
+            {
+                SettingsBackRequested = true;
+                return true;
+            }
+            // DEFAULTS button
+            if (HitTest(nx, ny, panelX + 0.26f, -0.72f, 0.2f, 0.07f))
+            {
+                Settings.ResetToDefaults();
+                SettingsChanged = true;
+                return true;
+            }
+        }
 
         return false;
     }
@@ -262,30 +427,50 @@ public sealed class MenuUI : IDisposable
     {
         _draggingSlider = false;
         _draggingSliderIndex = -1;
+        _draggingSettingsSlider = false;
+        _draggingSettingsSliderIndex = -1;
     }
 
     public void HandleMouseDrag(float x, float y, int screenWidth, int screenHeight)
     {
-        if (!_draggingSlider) return;
-
         float nx = (x / screenWidth) * 2f - 1f;
-
         float sliderBaseX = -0.35f;
         float sliderWidth = 0.55f;
 
-        float t = (nx - sliderBaseX) / sliderWidth;
-        t = MathHelper.Clamp(t, 0f, 1f);
+        if (_draggingSettingsSlider)
+        {
+            float settingsSliderX = 0.12f;
+            float settingsSliderW = 0.45f;
+            float t = (nx - settingsSliderX) / settingsSliderW;
+            t = MathHelper.Clamp(t, 0f, 1f);
+            switch (_draggingSettingsSliderIndex)
+            {
+                case 0: Settings.Fov = 60f + t * 60f; break;
+                case 1: Settings.SimulationDistance = (int)(2 + t * 30); Settings.GrassDistance = System.Math.Min(Settings.GrassDistance, Settings.SimulationDistance); break;
+                case 2: Settings.MouseSensitivity = 0.05f + t * 0.95f; break;
+                case 3: Settings.MasterVolume = t; break;
+                case 4: Settings.LodDistance = (int)(2 + t * 14); break;
+                case 5: Settings.GrassDistance = (int)(t * Settings.SimulationDistance); break;
+            }
+            SettingsChanged = true;
+            return;
+        }
+
+        if (!_draggingSlider) return;
+
+        float t2 = (nx - sliderBaseX) / sliderWidth;
+        t2 = MathHelper.Clamp(t2, 0f, 1f);
 
         if (_draggingSliderIndex < 5)
         {
             float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity];
             float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity];
-            float val = sliderMins[_draggingSliderIndex] + t * (sliderMaxs[_draggingSliderIndex] - sliderMins[_draggingSliderIndex]);
+            float val = sliderMins[_draggingSliderIndex] + t2 * (sliderMaxs[_draggingSliderIndex] - sliderMins[_draggingSliderIndex]);
             ApplySliderValue(_draggingSliderIndex, val);
         }
         else if (_draggingSliderIndex == 5)
         {
-            int val = (int)(SliderMinOctaves + t * (SliderMaxOctaves - SliderMinOctaves));
+            int val = (int)(SliderMinOctaves + t2 * (SliderMaxOctaves - SliderMinOctaves));
             _preview.Octaves = val;
         }
 
@@ -350,7 +535,10 @@ public sealed class MenuUI : IDisposable
         _gl.BindVertexArray(_hudVao);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
 
-        _text.DrawQuad(-1f, -1f, 2f, 2f, 0.12f, 0.12f, 0.18f, 1f);
+        if (State != GameState.Paused && State != GameState.Settings)
+        {
+            _text.DrawQuad(-1f, -1f, 2f, 2f, 0.12f, 0.12f, 0.18f, 1f);
+        }
 
         switch (State)
         {
@@ -365,6 +553,12 @@ public sealed class MenuUI : IDisposable
                 break;
             case GameState.MultiplayerConnect:
                 RenderMultiplayerConnect(time);
+                break;
+            case GameState.Paused:
+                RenderPauseMenu(time);
+                break;
+            case GameState.Settings:
+                RenderSettings(time);
                 break;
         }
 
@@ -535,6 +729,117 @@ public sealed class MenuUI : IDisposable
         }
 
         DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
+    }
+
+	private unsafe void RenderPauseMenu(float time)
+	{
+		_text.DrawQuad(-1f, -1f, 2f, 2f, 0f, 0f, 0f, 0.5f);
+
+		string title = "PAUSED";
+		float titleScale = 0.024f;
+		float titleWidth = TextHelper.MeasureWidth(title, titleScale);
+		_text.DrawText(title, -titleWidth / 2f, 0.35f + _text.LineHeight(titleScale) / 2f, titleScale, 0.9f, 0.9f, 0.9f);
+
+		DrawButton("RESUME", -0.18f, 0.06f, 0.36f, 0.09f, 0.2f, 0.6f, 0.3f, time);
+		DrawButton("SETTINGS", -0.18f, -0.06f, 0.36f, 0.09f, 0.4f, 0.4f, 0.8f, time);
+		DrawButton("EXIT", -0.18f, -0.18f, 0.36f, 0.09f, 0.6f, 0.2f, 0.2f, time);
+	}
+
+    private unsafe void RenderSettings(float time)
+    {
+        string header = "GRAPHICS SETTINGS";
+        float headerScale = 0.022f;
+        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.75f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
+
+        float panelX = -0.4f;
+        float rowStartY = 0.55f;
+        float rowGap = 0.11f;
+        float rowH = 0.09f;
+        float sliderX = 0.12f;
+        float sliderW = 0.45f;
+        float labelScale = 0.01f;
+        float valScale = 0.009f;
+
+        // Row 0: VSync
+        {
+            float ry = rowStartY;
+            _text.DrawText("VSYNC", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawToggle(sliderX, ry, 0.14f, rowH, Settings.VSync, time);
+        }
+        // Row 1: FOV
+        {
+            float ry = rowStartY - rowGap;
+            _text.DrawText("FOV", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.Fov - 60f) / 60f);
+            string valText = $"{Settings.Fov:F0}";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+        // Row 2: Render Distance
+        {
+            float ry = rowStartY - 2 * rowGap;
+            _text.DrawText("SIM DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.SimulationDistance - 2f) / 30f);
+            string valText = $"{Settings.SimulationDistance} chunks";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+        // Row 3: Mouse Sensitivity
+        {
+            float ry = rowStartY - 3 * rowGap;
+            _text.DrawText("MOUSE SENS.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.MouseSensitivity - 0.05f) / 0.95f);
+            string valText = $"{Settings.MouseSensitivity:F2}";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+        // Row 4: Master Volume
+        {
+            float ry = rowStartY - 4 * rowGap;
+            _text.DrawText("MASTER VOLUME", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawSlider(sliderX, ry, sliderW, rowH, Settings.MasterVolume);
+            string valText = $"{(int)(Settings.MasterVolume * 100)}%";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+        // Row 5: Grass Distance
+        {
+            float ry = rowStartY - 5 * rowGap;
+            _text.DrawText("GRASS DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            float maxDist = System.Math.Max(1, Settings.SimulationDistance);
+            DrawSlider(sliderX, ry, sliderW, rowH, (float)Settings.GrassDistance / maxDist);
+            string valText = Settings.GrassDistance == 0 ? "OFF" : $"{Settings.GrassDistance} chunks";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+        // Row 6: LOD Distance
+        {
+            float ry = rowStartY - 6 * rowGap;
+            _text.DrawText("LOD DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.LodDistance - 2f) / 14f);
+            string valText = $"{Settings.LodDistance} chunks";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+
+        DrawButton("BACK", panelX + 0.02f, -0.72f, 0.2f, 0.07f, 0.4f, 0.4f, 0.5f, time);
+        DrawButton("DEFAULTS", panelX + 0.26f, -0.72f, 0.2f, 0.07f, 0.6f, 0.4f, 0.2f, time);
+    }
+
+    private unsafe void DrawToggle(float x, float y, float w, float h, bool value, float time)
+    {
+        float bgR = value ? 0.25f : 0.18f;
+        float bgG = value ? 0.55f : 0.18f;
+        float bgB = value ? 0.35f : 0.22f;
+        _text.DrawQuad(x, y, w, h, bgR * 0.7f, bgG * 0.7f, bgB * 0.7f, 0.9f);
+        _text.DrawQuad(x + 0.003f, y + 0.003f, w - 0.006f, h - 0.006f, bgR, bgG, bgB, 0.95f);
+
+        string label = value ? "ON" : "OFF";
+        float labelScale = 0.01f;
+        float textWidth = TextHelper.MeasureWidth(label, labelScale);
+        _text.DrawText(label, x + (w - textWidth) / 2f, y + h / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 1f, 1f, 1f);
+    }
+
+    private unsafe void DrawSlider(float x, float y, float w, float h, float t)
+    {
+        t = MathHelper.Clamp(t, 0f, 1f);
+        _text.DrawQuad(x, y, w, h, 0.18f, 0.18f, 0.22f, 1f);
+        _text.DrawQuad(x, y, w * t, h, 0.3f, 0.5f, 0.8f, 1f);
+        _text.DrawQuad(x + w * t - 0.008f, y - 0.01f, 0.016f, h + 0.02f, 0.9f, 0.9f, 0.9f, 1f);
     }
 
     private unsafe void DrawInputField(string text, float x, float y, float w, float h, bool focused)

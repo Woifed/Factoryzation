@@ -217,19 +217,6 @@ public partial class Game
 			_inventory.SetMode(mode);
 			if (mode == GameMode.Creative)
 			{
-				_inventory.SetHotbarBlocks(new BlockId[9]
-				{
-					BlockId.Dustone,
-					BlockId.Dirt,
-					BlockId.Grass,
-					BlockId.Wood,
-					BlockId.Leaves,
-					BlockId.Sand,
-					BlockId.Glass,
-					BlockId.Water,
-					BlockId.DoorDown
-				});
-				_inventory.SetSlotItem(0, ItemId.MP5);
 				_openStorage = CreativeStorage.Create();
 			}
 			else

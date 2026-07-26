@@ -118,6 +118,14 @@ public sealed class Storage
         _counts[slot] = 0;
     }
 
+    public void RestoreSlot(int slot, BlockId block, ItemId item, int count)
+    {
+        if (!InRange(slot)) return;
+        _blocks[slot] = block;
+        _items[slot] = item;
+        _counts[slot] = count;
+    }
+
     public void SetHotbarBlocks(BlockId[] blocks, int fillCount = MaxStackSize)
     {
         for (int i = 0; i < HotbarSize && i < blocks.Length; i++)

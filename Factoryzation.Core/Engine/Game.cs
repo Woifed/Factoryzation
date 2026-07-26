@@ -226,6 +226,8 @@ public partial class Game : IDisposable
 
 	private GameState _gameState = GameState.MainMenu;
 
+	private GameSettings _gameSettings = null!;
+
 	private MultiplayerPeer? _multiplayer;
 	private bool _isMultiplayer;
 	private bool _isHost;
@@ -249,6 +251,8 @@ public partial class Game : IDisposable
 	private FallingTreeManager? _fallingTree;
 
 	private RainRenderer? _rainRenderer;
+
+	private string _currentWorldName = "";
 
 	private readonly WeatherManager _weatherManager;
 
@@ -317,12 +321,15 @@ public partial class Game : IDisposable
 
 	public void Run()
 	{
+		_gameSettings = GameSettings.Load();
+		_isFullscreen = _gameSettings.Fullscreen;
+		CameraSyncSystem.BaseFov = _gameSettings.Fov;
 		WindowOptions windowOptions = WindowOptions.Default;
 		windowOptions.Size = new Vector2D<int>(1280, 720);
 		windowOptions.Title = "Factoryzation";
 		windowOptions.API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.Default, new APIVersion(4, 1));
-		windowOptions.VSync = true;
-		windowOptions.WindowState = WindowState.Normal;
+		windowOptions.VSync = _gameSettings.VSync;
+		windowOptions.WindowState = _gameSettings.Fullscreen ? WindowState.Fullscreen : WindowState.Normal;
 		WindowOptions options = windowOptions;
 		_window = Window.Create(options);
 		_window.Load += OnInit;
@@ -347,6 +354,7 @@ public partial class Game : IDisposable
 			_renderer = new GLRenderer();
 			_renderer.Initialize(_gl);
 			_renderer.Resize(size.X, size.Y);
+			_renderer.GrassDistance = _gameSettings.GrassDistance;
 			_rainRenderer = new RainRenderer();
 			_rainRenderer.Initialize(_gl);
 			_weaponRenderer = new WeaponRenderer(new ResourceLocator());
@@ -362,6 +370,7 @@ public partial class Game : IDisposable
 				_droppedItemRenderer.LoadItem(itemData.Id, itemData.ModelPath);
 			}
 			_menu = new MenuUI(_gl);
+			_menu.Settings = _gameSettings;
 			_sprayPatterns = SprayPatternSet.Load();
 			_inputContext = _window.CreateInput();
 			_keyboard = ((_inputContext.Keyboards.Count > 0) ? _inputContext.Keyboards[0] : null);
@@ -393,16 +402,32 @@ public partial class Game : IDisposable
 	}
 
 	private void StartGame(int seed, GameMode mode)
+		=> StartGame(seed, mode, null);
+
+	private void StartGame(int seed, GameMode mode, SaveHeader? saveHeader)
 	{
 		_gameMode = mode;
 		_world?.Dispose();
 		_world = new VoxelWorld(new WorldGeneratorSettings { Seed = seed }, _profiler);
+		_world.LodDistance = _gameSettings.LodDistance;
+		_world.SimulationDistance = _gameSettings.SimulationDistance;
 		_world.OnChunkUnloaded += delegate(Vector3Int coord)
 		{
 			_renderer?.DestroyChunkBuffer(coord);
 		};
 		_world.BlockChanged += OnWorldBlockChanged;
-		_world.UpdateChunksAroundPlayer(Vector3.Zero);
+
+		List<(Vector3Int Coord, uint[] VoxelData)> savedChunks = null;
+		if (saveHeader != null)
+		{
+			_currentWorldName = _menu?.WorldName ?? "world";
+			WorldSaveManager.LoadWorld(_currentWorldName, out _, out savedChunks);
+		}
+		else
+		{
+			_currentWorldName = _menu?.WorldName ?? "New World";
+		}
+
 		_fallingTree?.Clear();
 		_fallingTree = new FallingTreeManager();
 		_ecs?.Dispose();
@@ -411,7 +436,7 @@ public partial class Game : IDisposable
 		_ecs.SetCurrentTick(0);
 		int localId = _isMultiplayer ? (_multiplayer?.LocalPlayerId ?? 0) : 0;
 		Vector3 spawnPosition = GetDeterministicSpawn(localId);
-		_ecs.CreatePlayer(spawnPosition, localId);
+		_ecs.CreatePlayer(spawnPosition, localId, mode);
 		_ecs.SetLocalPlayer(localId);
 		_knownPlayers.Clear();
 		_knownPlayers[localId] = true;
@@ -419,7 +444,7 @@ public partial class Game : IDisposable
 		_pendingLocalJump = false;
 		_yaw = -90f;
 		_pitch = 0f;
-		_inventory = new Inventory(mode);
+		_inventory = _ecs.GetPlayerInventory()!;
 		_openStorage = ((mode == GameMode.Creative) ? CreativeStorage.Create() : null);
 		_openScrollOffset = 0;
 		_weaponRenderer?.LoadWeapon(ItemId.MP5, "Models/mp5_bb.bbmodel");
@@ -461,6 +486,39 @@ public partial class Game : IDisposable
 			_ecs.SetPlayerFlying(true);
 		}
 		_selectedSlot = 0;
+
+		if (saveHeader != null)
+		{
+			spawnPosition = new Vector3(saveHeader.PlayerX, saveHeader.PlayerY, saveHeader.PlayerZ);
+			_ecs.RespawnPlayer(localId, spawnPosition);
+			_yaw = saveHeader.Yaw;
+			_pitch = saveHeader.Pitch;
+			_ecs.SetPlayerHealth(localId, saveHeader.Health);
+			_selectedSlot = saveHeader.SelectedSlot;
+
+			if (saveHeader.HotbarBlocks != null && saveHeader.HotbarBlocks.Length == Inventory.HotbarSize)
+				_inventory.SetHotbarBlocks(saveHeader.HotbarBlocks);
+			if (saveHeader.HotbarCounts != null && saveHeader.HotbarItems != null)
+			{
+				for (int i = 0; i < System.Math.Min(saveHeader.HotbarCounts.Length, Inventory.HotbarSize); i++)
+					if (saveHeader.HotbarCounts[i] > 0)
+						_inventory.SetSlot(i, saveHeader.HotbarBlocks[i], saveHeader.HotbarCounts[i]);
+			}
+
+			if (saveHeader.GridBlocks != null && saveHeader.GridItems != null && saveHeader.GridCounts != null)
+				_inventory.RestoreGrid(saveHeader.GridBlocks, saveHeader.GridItems, saveHeader.GridCounts);
+
+			if (saveHeader.IsFlying && _ecs != null)
+				_ecs.SetPlayerFlying(true);
+
+			if (savedChunks != null)
+			{
+				_world.StoreSavedChunks(savedChunks);
+			}
+
+			_dayTime = saveHeader.DayTime;
+		}
+
 		_gameState = GameState.Playing;
 		_menu.State = GameState.Playing;
 		_mouseCaptured = true;
@@ -471,26 +529,49 @@ public partial class Game : IDisposable
 		}
 	}
 
+	private void SaveGame()
+	{
+		if (_world == null || _ecs == null || _inventory == null) return;
+
+		int localId = _isMultiplayer ? (_multiplayer?.LocalPlayerId ?? 0) : 0;
+		Vector3 pos = _ecs.GetPlayerPosition();
+		float health = _ecs.GetPlayerHealth(localId);
+		var genSettings = _world.GeneratorSettings;
+
+		WorldSaveManager.SaveWorld(
+			_currentWorldName,
+			_world,
+			genSettings,
+			pos,
+			_yaw,
+			_pitch,
+			health,
+			100f,
+			_inventory,
+			_dayTime,
+			_gameMode,
+			_selectedSlot,
+			_ecs.IsPlayerFlying());
+	}
+
+	private void LoadGame(string worldName)
+	{
+		if (!WorldSaveManager.LoadWorld(worldName, out var header, out _))
+		{
+			Console.Error.WriteLine($"[Game] Failed to load world '{worldName}'");
+			return;
+		}
+		if (header == null) return;
+
+		_menu.WorldName = worldName;
+		GameMode mode = Enum.TryParse<GameMode>(header.GameMode, true, out var m) ? m : GameMode.Survival;
+		StartGame(header.Seed, mode, header);
+	}
+
 	private Vector3 FindSpawnPosition()
 	{
-		int x = (int)MathF.Floor(0f);
-		int z = (int)MathF.Floor(0f);
-		_world.GenerateColumnSync(new Vector3Int(x, 0, z));
-		for (int scanY = 128; scanY >= 0; scanY--)
-		{
-			BlockId block = _world.GetBlock(0, scanY, 0);
-			if (block != BlockId.Air && !BlockClassifier.IsFluid(block))
-			{
-				BlockId above1 = _world.GetBlock(0, scanY + 2, 0);
-				BlockId above2 = _world.GetBlock(0, scanY + 3, 0);
-				if ((above1 == BlockId.Air || BlockClassifier.IsFluid(above1)) &&
-				    (above2 == BlockId.Air || BlockClassifier.IsFluid(above2)))
-				{
-					return new Vector3(0.5f, (float)scanY + 2f, 0.5f);
-				}
-			}
-		}
-		return new Vector3(0.5f, 80f, 0.5f);
+		int surfaceHeight = _world!.GetSurfaceHeight(0, 0);
+		return new Vector3(0.5f, (float)surfaceHeight + 2f, 0.5f);
 	}
 
 	private Vector3 GetDeterministicSpawn(int playerId)
@@ -543,8 +624,9 @@ public partial class Game : IDisposable
 			{
 				_gameState = _menu.State;
 			}
-			_profiler.Mark("Update.PreGame");
-			if (_gameState != GameState.Playing || _ecs == null || _world == null)
+		_profiler.Mark("Update.PreGame");
+		bool isPaused = _gameState == GameState.Paused;
+		if ((_gameState != GameState.Playing && !isPaused && _gameState != GameState.Settings) || _ecs == null || _world == null)
 			{
 				_profiler.EndFrame();
 				return;
@@ -565,7 +647,7 @@ public partial class Game : IDisposable
 				}
 			}
 
-			if (!_chat.IsOpen && _keyboard != null)
+			if (!isPaused && !_chat.IsOpen && _keyboard != null)
 			{
 				if (_keyboard.IsKeyPressed(Key.W))
 				{
@@ -584,7 +666,7 @@ public partial class Game : IDisposable
 					moveDir.X += 1f;
 				}
 			}
-			bool spaceHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.Space) ?? false);
+			bool spaceHeld = !isPaused && !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.Space) ?? false);
 			bool spacePressed = spaceHeld && !_lastSpaceState;
 			_lastSpaceState = spaceHeld;
 			bool flyHeld = false;
@@ -617,8 +699,8 @@ public partial class Game : IDisposable
 					flyHeld = true;
 				}
 			}
-			bool sprintHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ControlLeft) ?? false);
-			bool crouchHeld = !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
+			bool sprintHeld = !isPaused && !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ControlLeft) ?? false);
+			bool crouchHeld = !isPaused && !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
 			bool flyUpHeld = false;
 			bool flyDownHeld = false;
 			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null && _ecs.IsPlayerFlying())
@@ -626,7 +708,7 @@ public partial class Game : IDisposable
 				flyUpHeld = spaceHeld;
 				flyDownHeld = crouchHeld;
 			}
-			if (spacePressed && !flyHeld && !localDead)
+			if (!isPaused && spacePressed && !flyHeld && !localDead)
 			{
 				_pendingLocalJump = true;
 			}
@@ -642,12 +724,12 @@ public partial class Game : IDisposable
 				Yaw = _yaw + _recoilYaw,
 				Pitch = _pitch + _recoilPitch
 			};
-			if (!localDead)
+			if (!isPaused && !localDead)
 				_ecs.SetPlayerInput(playerInput);
 			int localId = _isMultiplayer && _multiplayer != null ? _multiplayer.LocalPlayerId : 0;
 			if (_isMultiplayer && _multiplayer != null)
 			{
-				if (!localDead)
+				if (!isPaused && !localDead)
 				{
 					if (spacePressed && !flyHeld)
 					{
@@ -885,11 +967,14 @@ public partial class Game : IDisposable
 					}
 				}
 			}
-			ProcessMining(frameDt);
-			UpdateTargetedBlock();
-			UpdateWeapon(frameDt);
-			UpdateCombatState(frameDt);
-			BulletHoles.Update(frameDt);
+			if (!isPaused)
+			{
+				ProcessMining(frameDt);
+				UpdateTargetedBlock();
+				UpdateWeapon(frameDt);
+				UpdateCombatState(frameDt);
+				BulletHoles.Update(frameDt);
+			}
 			_profiler.Mark("Update.MiningWeaponCombat");
 		}
 		catch (Exception ex)
@@ -907,6 +992,7 @@ public partial class Game : IDisposable
 
 	private void OnClose()
 	{
+		SaveGame();
 		Dispose();
 	}
 

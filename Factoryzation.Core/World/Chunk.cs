@@ -19,6 +19,7 @@ public sealed class Chunk
     public Vector3Int ChunkCoord { get; }
     public Vector3 WorldOrigin { get; }
     public bool IsDirty { get; set; } = true;
+    public bool IsModified { get; set; }
     public bool IsEmpty => _nonAirCount == 0;
 
     private readonly uint[] _voxels = new uint[Volume];

@@ -40,8 +40,9 @@ public sealed class WorldFacade : IDisposable
         get => _players.TryGetValue(_localPlayerId, out var e) ? e : default;
     }
 
-    public Entity CreatePlayer(Vector3 spawnPosition, int playerId = 0)
+    public Entity CreatePlayer(Vector3 spawnPosition, int playerId = 0, GameMode mode = GameMode.Survival)
     {
+        var inventory = new Inventory(mode);
         var entity = ArchWorld.Create(
             new CPlayerTag(),
             new CCamera(),
@@ -55,7 +56,8 @@ public sealed class WorldFacade : IDisposable
             CArmor.Default,
             CPlayerScale.Default,
             CGravity.Default,
-            CHealth.Default
+            CHealth.Default,
+            new CInventory { Value = inventory }
         );
         _players[playerId] = entity;
         if (!_orderedPlayerIds.Contains(playerId))
@@ -89,6 +91,12 @@ public sealed class WorldFacade : IDisposable
     }
 
     public Entity GetPlayerEntity() => _playerEntity;
+
+    public Inventory? GetPlayerInventory()
+    {
+        if (!_playerEntity.IsAlive()) return null;
+        return _playerEntity.Get<CInventory>().Value;
+    }
 
     public bool RemovePlayer(int playerId)
     {

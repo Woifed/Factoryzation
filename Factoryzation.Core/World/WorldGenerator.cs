@@ -30,12 +30,15 @@ public class WorldGenerator
     private readonly CaveGenerator _caveGenerator;
     private readonly OreGenerator _oreGenerator;
 
+    public WorldGeneratorSettings Settings { get; }
+
     public WorldGenerator(int seed) : this(new WorldGeneratorSettings { Seed = seed })
     {
     }
 
     public WorldGenerator(WorldGeneratorSettings settings)
     {
+        Settings = settings;
         _seed = settings.Seed;
         _rng = new Random(settings.Seed);
         _terrainFrequency = settings.TerrainFrequency;
@@ -49,7 +52,7 @@ public class WorldGenerator
         _oreGenerator = new OreGenerator(settings.Seed);
     }
 
-    private int GetSurfaceHeight(int x, int z)
+    public int GetSurfaceHeight(int x, int z)
     {
         double nx = (x + _seed) * _terrainFrequency;
         double nz = (z + _seed) * _terrainFrequency;
@@ -136,6 +139,39 @@ public class WorldGenerator
         if (y <= -64) return BlockId.Air;
 
         return BlockId.Dustone;
+    }
+
+    /// <summary>
+    /// Упрощённая генерация чанка для удалённых LOD-уровней.
+    /// Только ландшафт по хайтмапу (камень/земля/трава/вода) без пещер,
+    /// руд и деревьев. Каждая супер-ячейка (step×step×step) заполняется
+    /// одним доминирующим блоком — этого достаточно для LOD-мешинга.
+    /// </summary>
+    public Chunk GenerateLodChunk(Vector3Int coord, int lodLevel)
+    {
+        int step = 1 << lodLevel;
+        var chunk = new Chunk(coord);
+
+        for (int cz = 0; cz < Chunk.Size; cz += step)
+        for (int cy = 0; cy < Chunk.Size; cy += step)
+        for (int cx = 0; cx < Chunk.Size; cx += step)
+        {
+            int worldX = coord.X * Chunk.Size + cx + step / 2;
+            int worldY = coord.Y * Chunk.Size + cy + step / 2;
+            int worldZ = coord.Z * Chunk.Size + cz + step / 2;
+
+            int surfaceHeight = GetSurfaceHeight(worldX, worldZ);
+            BlockId block = GenerateBaseBlock(worldX, worldY, worldZ, surfaceHeight);
+
+            for (int lz = 0; lz < step && cz + lz < Chunk.Size; lz++)
+            for (int ly = 0; ly < step && cy + ly < Chunk.Size; ly++)
+            for (int lx = 0; lx < step && cx + lx < Chunk.Size; lx++)
+                chunk.SetVoxel(cx + lx, cy + ly, cz + lz, block);
+        }
+
+        chunk.RecalculateEmpty();
+        chunk.IsDirty = true;
+        return chunk;
     }
 
     private void GenerateTrees(Chunk chunk, Vector3Int chunkCoord)

@@ -224,183 +224,180 @@ public static class ChunkMesher
         int originZ = (int)worldOrigin.Z;
 
         if (lodLevel > 0)
-            return GenerateLodMesh(chunk, getWorldBlock, exposedLogTops, lodLevel);
-
-        for (int z = 0; z < Chunk.Size; z++)
-        for (int y = 0; y < Chunk.Size; y++)
-        for (int x = 0; x < Chunk.Size; x++)
         {
-            BlockId block = chunk.GetVoxel(x, y, z);
-            if (block == BlockId.Air) continue;
+            int step = 1 << lodLevel;
+            int cells = Chunk.Size / step;
+            if (cells * step != Chunk.Size)
+                step = 1;
 
-            var strategy = BlockRegistry.GetMeshStrategy(block) ?? CubeMeshStrategy.Instance;
+            Span<uint> dominant = stackalloc uint[cells * cells * cells];
+            Span<bool> anyAir = stackalloc bool[cells * cells * cells];
 
-            Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
-            Vector3 color = BlockRegistry.GetColor(block);
-            ushort variant = chunk.GetVariant(x, y, z);
-
-            BlockId texSource = block;
-            if (BlockClassifier.IsCoverTarget(block))
+            int cellIndex = 0;
+            for (int cz = 0; cz < cells; cz++)
+            for (int cy = 0; cy < cells; cy++)
+            for (int cx = 0; cx < cells; cx++)
             {
-                BlockId mat = chunk.GetMaterial(x, y, z);
-                if (mat != BlockId.Air) texSource = mat;
+                Dictionary<BlockId, int> solidCounts = new();
+                Dictionary<BlockId, int> fluidCounts = new();
+                bool airFound = false;
+                for (int lz = 0; lz < step; lz++)
+                for (int ly = 0; ly < step; ly++)
+                for (int lx = 0; lx < step; lx++)
+                {
+                    BlockId b = chunk.GetVoxel(cx * step + lx, cy * step + ly, cz * step + lz);
+                    if (b == BlockId.Air)
+                    {
+                        airFound = true;
+                        continue;
+                    }
+                    if (BlockClassifier.IsFluid(b))
+                    {
+                        airFound = true;
+                        fluidCounts.TryGetValue(b, out int fc);
+                        fluidCounts[b] = fc + 1;
+                        continue;
+                    }
+                    solidCounts.TryGetValue(b, out int sc);
+                    solidCounts[b] = sc + 1;
+                }
+
+                BlockId best = BlockId.Air;
+                int bestCount = 0;
+                foreach (var kv in solidCounts)
+                {
+                    if (kv.Value > bestCount)
+                    {
+                        bestCount = kv.Value;
+                        best = kv.Key;
+                    }
+                }
+
+                if (best == BlockId.Air)
+                {
+                    foreach (var kv in fluidCounts)
+                    {
+                        if (kv.Value > bestCount)
+                        {
+                            bestCount = kv.Value;
+                            best = kv.Key;
+                        }
+                    }
+                }
+
+                dominant[cellIndex] = (uint)best;
+                anyAir[cellIndex] = airFound;
+                cellIndex++;
             }
 
-            Vector4[] faceUVs = new Vector4[6];
-            for (int f = 0; f < 6; f++)
-                faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
+            float cellWorld = step;
+            for (int cz = 0; cz < cells; cz++)
+            for (int cy = 0; cy < cells; cy++)
+            for (int cx = 0; cx < cells; cx++)
+            {
+                int idx = cx + cy * cells + cz * cells * cells;
+                BlockId block = (BlockId)dominant[idx];
+                if (block == BlockId.Air) continue;
 
-            strategy.GenerateMesh(verts, inds, worldPos, block,
-                getWorldBlock, originX + x, originY + y, originZ + z,
-                color, 1.0f, faceUVs, variant, exposedLogTops);
+                Vector3 color = Vector3.One;
+                Vector3 cellOrigin = new Vector3(
+                    originX + cx * step,
+                    originY + cy * step,
+                    originZ + cz * step);
+
+                for (int face = 0; face < 6; face++)
+                {
+                    var (nx, ny, nz) = NeighborOffsets[face];
+                    int lx = cx + nx, ly = cy + ny, lz = cz + nz;
+
+                    BlockId neighbor;
+                    bool neighborHasAir;
+                    if (lx < 0 || ly < 0 || lz < 0 || lx >= cells || ly >= cells || lz >= cells)
+                    {
+                        neighbor = getWorldBlock(
+                            originX + lx * step + step / 2,
+                            originY + ly * step + step / 2,
+                            originZ + lz * step + step / 2);
+                        neighborHasAir = false;
+                    }
+                    else
+                    {
+                        int nIdx = lx + ly * cells + lz * cells * cells;
+                        neighbor = (BlockId)dominant[nIdx];
+                        neighborHasAir = anyAir[nIdx];
+                    }
+
+                    if (neighbor != BlockId.Air && !neighborHasAir) continue;
+                    if (BlockClassifier.IsFluid(block) && BlockClassifier.IsFluid(neighbor) && !neighborHasAir) continue;
+
+                    uint baseIndex = (uint)verts.Count;
+                    Vector3[] faceVerts = FaceVertices[face];
+                    Vector3 normal = FaceNormals[face];
+
+                    int texIdx = BlockRegistry.GetTextureIndex(block, face);
+                    if (face == 2 && exposedLogTops.Contains((originX + cx * step, originY + cy * step, originZ + cz * step)))
+                        texIdx = BlockMeshStrategy.LogTopTexIndex;
+                    int texCol = texIdx % AtlasConfig.Columns;
+                    int texRow = texIdx / AtlasConfig.Columns;
+                    float uMin = (float)texCol / AtlasConfig.Columns;
+                    float uMax = (float)(texCol + 1) / AtlasConfig.Columns;
+                    float vMin = (float)texRow / AtlasConfig.Rows;
+                    float vMax = (float)(texRow + 1) / AtlasConfig.Rows;
+                    (float u, float v)[] faceUV = FaceUVs[face];
+
+                    for (int v = 0; v < 4; v++)
+                    {
+                        float uvU = uMin + faceUV[v].u * (uMax - uMin);
+                        float uvV = vMin + faceUV[v].v * (vMax - vMin);
+
+                        Vector3 scaledVert = new Vector3(
+                            faceVerts[v].X * cellWorld,
+                            faceVerts[v].Y * cellWorld,
+                            faceVerts[v].Z * cellWorld);
+
+                        verts.Add(new Vertex(
+                            cellOrigin + scaledVert,
+                            normal, color, 1.0f, new Vector2(uvU, uvV)));
+                    }
+
+                    inds.Add(baseIndex);
+                    inds.Add(baseIndex + 1);
+                    inds.Add(baseIndex + 3);
+                    inds.Add(baseIndex + 1);
+                    inds.Add(baseIndex + 2);
+                    inds.Add(baseIndex + 3);
+                }
+            }
         }
-
-        return new ChunkMeshData
+        else
         {
-            Vertices = verts.Count > 0 ? verts.ToArray() : [],
-            Indices = inds.Count > 0 ? inds.ToArray() : [],
-            VertexCount = verts.Count,
-            IndexCount = inds.Count
-        };
-    }
-
-    private static ChunkMeshData GenerateLodMesh(
-        Chunk chunk,
-        Func<int, int, int, BlockId> getWorldBlock,
-        HashSet<(int X, int Y, int Z)> exposedLogTops,
-        int lodLevel)
-    {
-        int step = 1 << lodLevel;
-        int cells = Chunk.Size / step;
-        if (cells * step != Chunk.Size)
-            step = 1;
-
-        Vector3 worldOrigin = chunk.WorldOrigin;
-        int originX = (int)worldOrigin.X;
-        int originY = (int)worldOrigin.Y;
-        int originZ = (int)worldOrigin.Z;
-
-        Span<uint> dominant = stackalloc uint[cells * cells * cells];
-        Span<bool> anyAir = stackalloc bool[cells * cells * cells];
-
-        int cellIndex = 0;
-        for (int cz = 0; cz < cells; cz++)
-        for (int cy = 0; cy < cells; cy++)
-        for (int cx = 0; cx < cells; cx++)
-        {
-            Dictionary<BlockId, int> counts = new();
-            bool airFound = false;
-            for (int lz = 0; lz < step; lz++)
-            for (int ly = 0; ly < step; ly++)
-            for (int lx = 0; lx < step; lx++)
+            for (int z = 0; z < Chunk.Size; z++)
+            for (int y = 0; y < Chunk.Size; y++)
+            for (int x = 0; x < Chunk.Size; x++)
             {
-                BlockId b = chunk.GetVoxel(cx * step + lx, cy * step + ly, cz * step + lz);
-                if (b == BlockId.Air || BlockClassifier.IsFluid(b))
+                BlockId block = chunk.GetVoxel(x, y, z);
+                if (block == BlockId.Air) continue;
+
+                var strategy = BlockRegistry.GetMeshStrategy(block) ?? CubeMeshStrategy.Instance;
+
+                Vector3 worldPos = new Vector3(originX + x, originY + y, originZ + z);
+                Vector3 color = BlockRegistry.GetColor(block);
+                ushort variant = chunk.GetVariant(x, y, z);
+
+                BlockId texSource = block;
+                if (BlockClassifier.IsCoverTarget(block))
                 {
-                    airFound = true;
-                    continue;
-                }
-                counts.TryGetValue(b, out int c);
-                counts[b] = c + 1;
-            }
-
-            BlockId best = BlockId.Air;
-            int bestCount = 0;
-            foreach (var kv in counts)
-            {
-                if (kv.Value > bestCount)
-                {
-                    bestCount = kv.Value;
-                    best = kv.Key;
-                }
-            }
-
-            dominant[cellIndex] = (uint)best;
-            anyAir[cellIndex] = airFound;
-            cellIndex++;
-        }
-
-        var verts = _vertBuf ??= new List<Vertex>(4096);
-        var inds = _idxBuf ??= new List<uint>(8192);
-        verts.Clear();
-        inds.Clear();
-
-        float cellWorld = step;
-        for (int cz = 0; cz < cells; cz++)
-        for (int cy = 0; cy < cells; cy++)
-        for (int cx = 0; cx < cells; cx++)
-        {
-            int idx = cx + cy * cells + cz * cells * cells;
-            BlockId block = (BlockId)dominant[idx];
-            if (block == BlockId.Air) continue;
-
-            Vector3 color = BlockRegistry.GetColor(block);
-            Vector3 cellOrigin = new Vector3(
-                originX + cx * step,
-                originY + cy * step,
-                originZ + cz * step);
-
-            for (int face = 0; face < 6; face++)
-            {
-                var (nx, ny, nz) = NeighborOffsets[face];
-                int lx = cx + nx, ly = cy + ny, lz = cz + nz;
-
-                BlockId neighbor;
-                bool neighborHasAir;
-                if (lx < 0 || ly < 0 || lz < 0 || lx >= cells || ly >= cells || lz >= cells)
-                {
-                    neighbor = getWorldBlock(
-                        originX + lx * step + step / 2,
-                        originY + ly * step + step / 2,
-                        originZ + lz * step + step / 2);
-                    neighborHasAir = false;
-                }
-                else
-                {
-                    int nIdx = lx + ly * cells + lz * cells * cells;
-                    neighbor = (BlockId)dominant[nIdx];
-                    neighborHasAir = anyAir[nIdx];
+                    BlockId mat = chunk.GetMaterial(x, y, z);
+                    if (mat != BlockId.Air) texSource = mat;
                 }
 
-                if (neighbor != BlockId.Air && !neighborHasAir) continue;
-                if (BlockClassifier.IsFluid(block) && BlockClassifier.IsFluid(neighbor) && !neighborHasAir) continue;
+                Vector4[] faceUVs = new Vector4[6];
+                for (int f = 0; f < 6; f++)
+                    faceUVs[f] = MeshBuilder.GetUVRect(BlockRegistry.GetTextureIndex(texSource, f));
 
-                uint baseIndex = (uint)verts.Count;
-                Vector3[] faceVerts = FaceVertices[face];
-                Vector3 normal = FaceNormals[face];
-
-                int texIdx = BlockRegistry.GetTextureIndex(block, face);
-                if (face == 2 && exposedLogTops.Contains((originX + cx * step, originY + cy * step, originZ + cz * step)))
-                    texIdx = BlockMeshStrategy.LogTopTexIndex;
-                int texCol = texIdx % AtlasConfig.Columns;
-                int texRow = texIdx / AtlasConfig.Columns;
-                float uMin = (float)texCol / AtlasConfig.Columns;
-                float uMax = (float)(texCol + 1) / AtlasConfig.Columns;
-                float vMin = (float)texRow / AtlasConfig.Rows;
-                float vMax = (float)(texRow + 1) / AtlasConfig.Rows;
-                (float u, float v)[] faceUV = FaceUVs[face];
-
-                for (int v = 0; v < 4; v++)
-                {
-                    float uvU = uMin + faceUV[v].u * (uMax - uMin);
-                    float uvV = vMin + faceUV[v].v * (vMax - vMin);
-
-                    Vector3 scaledVert = new Vector3(
-                        faceVerts[v].X * cellWorld,
-                        faceVerts[v].Y * cellWorld,
-                        faceVerts[v].Z * cellWorld);
-
-                    verts.Add(new Vertex(
-                        cellOrigin + scaledVert,
-                        normal, color, 1.0f, new Vector2(uvU, uvV)));
-                }
-
-                inds.Add(baseIndex);
-                inds.Add(baseIndex + 1);
-                inds.Add(baseIndex + 3);
-                inds.Add(baseIndex + 1);
-                inds.Add(baseIndex + 2);
-                inds.Add(baseIndex + 3);
+                strategy.GenerateMesh(verts, inds, worldPos, block,
+                    getWorldBlock, originX + x, originY + y, originZ + z,
+                    color, 1.0f, faceUVs, variant, exposedLogTops);
             }
         }
 
