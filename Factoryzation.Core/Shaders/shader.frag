@@ -20,6 +20,7 @@ uniform float uTime;
 uniform float uAmbient;
 uniform float uDiffuse;
 uniform float uRainBlur;
+uniform float uSaturation;
 
 #define MAX_BULLET_HOLES 64
 uniform vec3 uHolePos[MAX_BULLET_HOLES];
@@ -28,6 +29,11 @@ uniform float uHoleAge[MAX_BULLET_HOLES];
 uniform int uHoleCount;
 
 out vec4 outColor;
+
+vec3 applySaturation(vec3 c, float s) {
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(lum), c, s);
+}
 
 // Bullet-hole decals: flat dark squares drawn in the fragment shader,
 // no extra vertices. Holes stack - overlapping squares darken further
@@ -354,10 +360,10 @@ void main() {
 
     if (uIsOpaque == 1) {
         if (alpha < 0.99) discard;
-        outColor = vec4(color, 1.0);
+        outColor = vec4(applySaturation(color, uSaturation), 1.0);
     } else {
         if (alpha >= 0.99) discard;
         if (alpha < 0.02) discard;
-        outColor = vec4(color, alpha);
+        outColor = vec4(applySaturation(color, uSaturation), alpha);
     }
 }

@@ -66,7 +66,7 @@ public class WorldGenerator
     /// <summary>
     /// Генерация чанка: ландшафт (камень/земля/трава) + вода на уровне моря.
     /// </summary>
-    public Chunk GenerateChunk(Vector3Int coord)
+    public Chunk GenerateChunk(Vector3Int coord, out List<(int x, int y, int z)> saplings)
     {
         var chunk = new Chunk(coord);
 
@@ -78,6 +78,7 @@ public class WorldGenerator
             int worldZ = coord.Z * Chunk.Size + z;
 
             int surfaceHeight = GetSurfaceHeight(worldX, worldZ);
+            double depthJitter = _caveGenerator.GetDepthJitter(worldX, worldZ);
 
             for (int y = 0; y < Chunk.Size; y++)
             {
@@ -86,7 +87,7 @@ public class WorldGenerator
 
                 if (block == BlockId.Dustone)
                 {
-                    if (_caveGenerator.IsCaveCarved(worldX, worldY, worldZ, surfaceHeight))
+                    if (_caveGenerator.IsCaveCarved(worldX, worldY, worldZ, surfaceHeight, depthJitter))
                     {
                         block = BlockId.Air;
                     }
@@ -100,12 +101,15 @@ public class WorldGenerator
             }
         }
 
-        GenerateTrees(chunk, coord);
+        saplings = GenerateTrees(chunk, coord);
 
         chunk.RecalculateEmpty();
         chunk.IsDirty = true;
         return chunk;
     }
+
+    public Chunk GenerateChunk(Vector3Int coord)
+        => GenerateChunk(coord, out _);
 
     private BlockId GenerateBaseBlock(int x, int y, int z, int surfaceHeight)
     {
@@ -143,11 +147,11 @@ public class WorldGenerator
 
     /// <summary>
     /// Упрощённая генерация чанка для удалённых LOD-уровней.
-    /// Только ландшафт по хайтмапу (камень/земля/трава/вода) без пещер,
-    /// руд и деревьев. Каждая супер-ячейка (step×step×step) заполняется
-    /// одним доминирующим блоком — этого достаточно для LOD-мешинга.
+    /// Ландшафт по хайтмапу (камень/земля/трава/вода) без пещер и руд,
+    /// но С деревьями — чтобы деревья были видны на LOD-уровнях.
+    /// Каждая супер-ячейка (step×step×step) заполняется одним блоком.
     /// </summary>
-    public Chunk GenerateLodChunk(Vector3Int coord, int lodLevel)
+    public Chunk GenerateLodChunk(Vector3Int coord, int lodLevel, out List<(int x, int y, int z)> saplings)
     {
         int step = 1 << lodLevel;
         var chunk = new Chunk(coord);
@@ -169,13 +173,19 @@ public class WorldGenerator
                 chunk.SetVoxel(cx + lx, cy + ly, cz + lz, block);
         }
 
+        saplings = GenerateTrees(chunk, coord);
+
         chunk.RecalculateEmpty();
         chunk.IsDirty = true;
         return chunk;
     }
 
-    private void GenerateTrees(Chunk chunk, Vector3Int chunkCoord)
+    public Chunk GenerateLodChunk(Vector3Int coord, int lodLevel)
+        => GenerateLodChunk(coord, lodLevel, out _);
+
+    public List<(int x, int y, int z)> GenerateTrees(Chunk chunk, Vector3Int chunkCoord)
     {
+        var saplings = new List<(int, int, int)>();
         var treeRng = new Random(_seed + chunkCoord.X * 1000 + chunkCoord.Z);
 
         int treeCount = treeRng.Next(0, 4);
@@ -199,6 +209,8 @@ public class WorldGenerator
             if (chunk.GetVoxel(tx, localY, tz) != BlockId.Grass) continue;
 
             chunk.SetVoxel(tx, localY + 1, tz, BlockId.Sapling);
+            saplings.Add((worldX, localY + 1 + chunkCoord.Y * Chunk.Size, worldZ));
         }
+        return saplings;
     }
 }

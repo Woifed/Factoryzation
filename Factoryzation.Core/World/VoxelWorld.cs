@@ -148,7 +148,14 @@ public class VoxelWorld : IDisposable
 
     private bool _forceLodRecalc;
 
-    private readonly Dictionary<Vector3Int, int> _chunkLod = new();
+    private readonly ConcurrentDictionary<Vector3Int, int> _chunkLod = new();
+
+    // Чанки, ожидающие апгрейда с LOD > 0 на LOD 0.
+    // Старый LOD-чанк остаётся в _chunks и продолжает рендериться,
+    // пока генератор не создаст полную версию и не подменит её.
+    // ConcurrentDictionary для потокобезопасного доступа из main + gen worker threads.
+    private readonly ConcurrentDictionary<Vector3Int, byte> _pendingLodZero = new();
+    private const int MaxLodTransitionsPerFrame = 32;
 
     private Vector3Int _genCursorCenter;
 
@@ -291,51 +298,74 @@ public class VoxelWorld : IDisposable
                         _genQueueSet.Remove(coord);
                     }
 
-                    // If another path (GetOrCreateChunk for a spawn column,
-                    // SetBlock, etc.) already generated this coord while it
-                    // was still buffered, just drop it. Skipping this let
-                    // the coord linger in _genQueueSet forever.
-                    if (_chunks.ContainsKey(coord))
+                    bool isLodUpgrade = _pendingLodZero.ContainsKey(coord);
+                    bool existsInChunks = _chunks.ContainsKey(coord);
+
+                    if (existsInChunks && !isLodUpgrade)
                         continue;
 
-                    if (!_chunks.ContainsKey(coord))
+                    if (!existsInChunks || isLodUpgrade)
                     {
                         try
                         {
                             var sw = Stopwatch.StartNew();
                             Chunk chunk;
+                            List<(int x, int y, int z)>? saplings = null;
                             if (_savedChunkData.TryRemove(coord, out var voxelData))
                             {
                                 chunk = new Chunk(coord);
                                 chunk.SetVoxelBatch(voxelData);
                             }
+                            else if (isLodUpgrade)
+                                chunk = _generator.GenerateChunk(coord, out saplings);
                             else if (lodLevel > 0)
-                                chunk = _generator.GenerateLodChunk(coord, lodLevel);
+                                chunk = _generator.GenerateLodChunk(coord, lodLevel, out saplings);
                             else
-                                chunk = _generator.GenerateChunk(coord);
+                                chunk = _generator.GenerateChunk(coord, out saplings);
                             sw.Stop();
                             _profiler?.AddBackground("Gen", sw.Elapsed.TotalMilliseconds);
                             _profiler?.AddGenTotal();
+
+                            if (isLodUpgrade)
+                                _pendingLodZero.TryRemove(coord, out _);
+
                             _chunks[coord] = chunk;
+                            if (isLodUpgrade)
+                                _chunkLod.TryRemove(coord, out _);
+                            else if (lodLevel > 0)
+                                _chunkLod[coord] = lodLevel;
+                            else
+                                _chunkLod.TryRemove(coord, out _);
+
+                            if (saplings != null && saplings.Count > 0)
+                                GrowWorldTrees(chunk, coord, saplings);
+                            EnqueueMesh(chunk);
+
+                            if (isLodUpgrade && !chunk.IsEmpty)
                             {
-                                lock (_chunkLod)
+                                for (int i = 0; i < NeighborOffsets.Length; i++)
                                 {
-                                    _chunkLod[coord] = lodLevel;
+                                    var neighbor = coord + NeighborOffsets[i];
+                                    if (_pendingLodZero.ContainsKey(neighbor)) continue;
+                                    if (_chunkLod.TryGetValue(neighbor, out var nLod) && nLod > 0) continue;
+                                    if (_chunks.TryGetValue(neighbor, out var nChunk))
+                                    {
+                                        nChunk.IsDirty = true;
+                                        EnqueueMesh(nChunk);
+                                    }
                                 }
                             }
-                            GrowWorldTrees(chunk, coord);
-                            EnqueueMesh(chunk);
-                            // Помечаем уже загруженных соседей dirty, чтобы они
-                            // перестроили грани на границе: иначе на стыке чанков
-                            // остаются лишние грани (сосед при мешинге этого чанка
-                            // ещё не был сгенерирован и вернул Air).
-                            for (int i = 0; i < NeighborOffsets.Length; i++)
+                            else
                             {
-                                var neighbor = coord + NeighborOffsets[i];
-                                if (_chunks.TryGetValue(neighbor, out var nChunk))
+                                for (int i = 0; i < NeighborOffsets.Length; i++)
                                 {
-                                    nChunk.IsDirty = true;
-                                    EnqueueMesh(nChunk);
+                                    var neighbor = coord + NeighborOffsets[i];
+                                    if (_pendingLodZero.ContainsKey(neighbor)) continue;
+                                    if (_chunks.TryGetValue(neighbor, out var nChunk))
+                                    {
+                                        nChunk.IsDirty = true;
+                                        EnqueueMesh(nChunk);
+                                    }
                                 }
                             }
                             didWork = true;
@@ -346,16 +376,16 @@ public class VoxelWorld : IDisposable
                             Console.Error.WriteLine($"[VoxelWorld] chunk gen failed {coord}: {ex}");
                         }
                     }
-        else
-        {
-            // Already loaded (e.g. requested concurrently). Drop the
-            // duplicate offer so the backpressure counter stays honest.
-            _profiler?.AddGenDuplicate();
-            lock (_genQueueSet)
-            {
-                _genQueueSet.Remove(coord);
-            }
-        }
+                    else
+                    {
+                        // Already loaded (e.g. requested concurrently). Drop the
+                        // duplicate offer so the backpressure counter stays honest.
+                        _profiler?.AddGenDuplicate();
+                        lock (_genQueueSet)
+                        {
+                            _genQueueSet.Remove(coord);
+                        }
+                    }
                 }
 
                 if (didWork)
@@ -377,12 +407,13 @@ public class VoxelWorld : IDisposable
         if (_chunks.TryGetValue(coord, out var existing))
             return existing;
 
-        var chunk = _generator.GenerateChunk(coord);
+        var chunk = _generator.GenerateChunk(coord, out var saplings);
         var added = _chunks.GetOrAdd(coord, chunk);
         if (added != chunk)
             return added;
 
-        GrowWorldTrees(chunk, coord);
+        if (saplings != null && saplings.Count > 0)
+            GrowWorldTrees(chunk, coord, saplings);
         EnqueueMesh(chunk);
         return chunk;
     }
@@ -670,6 +701,13 @@ public class VoxelWorld : IDisposable
         // хотя вокруг всё уже сгенерировано. Это и было причиной 80% CPU.
         if (!movedChunk && _fullyLoadedR >= SimulationDistance + LodDistance)
         {
+            // Если есть чанки, ожидающие апгрейда с LOD > 0 на LOD 0,
+            // продолжаем обработку даже без смены чанка — иначе они застрянут
+            // навсегда (UpdateChunkLod вызывается только при movedChunk).
+            if (_pendingLodZero.Count > 0)
+            {
+                UpdateChunkLod(playerChunk);
+            }
             RequeueDirtyChunks();
             return;
         }
@@ -802,6 +840,10 @@ public class VoxelWorld : IDisposable
         int minY = System.Math.Max(MinChunkY, playerChunk.Y - 2);
         int maxY = System.Math.Min(MaxChunkY, playerChunk.Y + 2);
         int lodRadius = SimulationDistance + LodDistance;
+
+        Span<(Vector3Int coord, int distSq)> transitions = stackalloc (Vector3Int, int)[2048];
+        int transitionCount = 0;
+
         for (int x = -lodRadius; x <= lodRadius; x++)
         for (int y = minY; y <= maxY; y++)
         for (int z = -lodRadius; z <= lodRadius; z++)
@@ -809,59 +851,64 @@ public class VoxelWorld : IDisposable
             if (x * x + z * z > lodRadius * lodRadius) continue;
 
             var coord = new Vector3Int(playerChunk.X + x, playerChunk.Y + y, playerChunk.Z + z);
-            if (!_chunks.ContainsKey(coord)) continue;
+
+            int currentLod = _chunkLod.GetValueOrDefault(coord);
 
             int distSq = x * x + z * z;
             int desiredLod = LodForDistance(distSq);
             if (desiredLod > MaxLodLevel) desiredLod = MaxLodLevel;
 
-            int currentLod;
-            lock (_chunkLod)
+            if (currentLod == desiredLod) continue;
+
+            if (desiredLod == 0 && _pendingLodZero.ContainsKey(coord)) continue;
+            if (currentLod == 0 && desiredLod > 0)
             {
-                _chunkLod.TryGetValue(coord, out currentLod);
+                _chunkLod[coord] = desiredLod;
+                if (_chunks.TryGetValue(coord, out var existing))
+                {
+                    existing.IsDirty = true;
+                    EnqueueMesh(existing);
+                }
+                continue;
             }
 
-            if (currentLod != desiredLod)
+            if (currentLod > 0 && desiredLod == 0 && !_pendingLodZero.ContainsKey(coord))
             {
-                if (currentLod > 0 && desiredLod == 0)
+                if (transitionCount < 2048)
+                    transitions[transitionCount++] = (coord, distSq);
+            }
+            else if (currentLod > 0 && desiredLod > 0 && currentLod != desiredLod)
+            {
+                _chunkLod[coord] = desiredLod;
+                if (_chunks.TryGetValue(coord, out var existing))
                 {
-                    // Чанк был сгенерирован с LOD > 0 (без пещер/руд/деревьев).
-                    // Нужно перегенерировать его с полной детализацией.
-                    if (_chunks.TryRemove(coord, out _))
-                    {
-                        lock (_meshLock) { _chunkMeshes.Remove(coord); }
-                        lock (_meshQueueSet) { _meshQueueSet.Remove(coord); }
-                        lock (_dirtyPending) { _dirtyPending.Remove(coord); }
-                        OnChunkUnloaded?.Invoke(coord);
-                    }
-                    lock (_chunkLod) { _chunkLod.Remove(coord); }
-                    EnqueueGeneration(coord, 0);
-                }
-                else
-                {
-                    lock (_chunkLod)
-                    {
-                        _chunkLod[coord] = desiredLod;
-                    }
-                    if (_chunks.TryGetValue(coord, out var existing))
-                    {
-                        existing.IsDirty = true;
-                        EnqueueMesh(existing);
-                    }
+                    existing.IsDirty = true;
+                    EnqueueMesh(existing);
                 }
             }
+        }
+
+        if (transitionCount > 1)
+        {
+            var span = transitions.Slice(0, transitionCount);
+            span.Sort((a, b) => a.distSq.CompareTo(b.distSq));
+        }
+
+        int processed = 0;
+        for (int i = 0; i < transitionCount && processed < MaxLodTransitionsPerFrame; i++)
+        {
+            var coord = transitions[i].coord;
+            if (_pendingLodZero.ContainsKey(coord)) continue;
+
+            _pendingLodZero[coord] = 0;
+            EnqueueGeneration(coord, 0);
+            processed++;
         }
     }
 
     private void EnqueueGeneration(Vector3Int coord, int lodLevel)
     {
-        // Guard against a coord that is ALREADY generated (e.g. created
-        // synchronously by GetOrCreateChunk for SetBlock). Without this,
-        // ProcessChunkColumn can re-offer such a coord every frame for the
-        // far ring, and the worker drops it in the "already loaded" branch
-        // -> it never leaves the dedup set -> pending gen never drains ->
-        // infinite gen spin at 2.5+ cores.
-        if (_chunks.ContainsKey(coord))
+        if (_chunks.ContainsKey(coord) && !_pendingLodZero.ContainsKey(coord))
             return;
         bool added;
         lock (_genQueueSet)
@@ -943,10 +990,8 @@ public class VoxelWorld : IDisposable
                         {
                             _genQueueSet.Remove(key);
                         }
-                        lock (_chunkLod)
-                        {
-                            _chunkLod.Remove(key);
-                        }
+                        _chunkLod.TryRemove(key, out _);
+                        _pendingLodZero.TryRemove(key, out _);
                         OnChunkUnloaded?.Invoke(key);
                     }
         }
@@ -956,6 +1001,9 @@ public class VoxelWorld : IDisposable
 
     private ChunkMeshData GenerateChunkMesh(Chunk chunk)
     {
+        if (_chunks.TryGetValue(chunk.ChunkCoord, out var current) && current != chunk)
+            return new ChunkMeshData { Vertices = [], Indices = [] };
+
         HashSet<(int X, int Y, int Z)> snapshot;
         lock (_exposedLogTopsLock)
         {
@@ -975,15 +1023,14 @@ public class VoxelWorld : IDisposable
                 return chunk.GetVoxel(lx, ly, lz);
             return GetBlock(wx, wy, wz);
         }
-        return ChunkMesher.GenerateMesh(chunk, LocalGet, snapshot, lod);
+        var mesh = ChunkMesher.GenerateMesh(chunk, LocalGet, snapshot, lod);
+        mesh.LodLevel = lod;
+        return mesh;
     }
 
     private int GetLod(Vector3Int coord)
     {
-        lock (_chunkLod)
-        {
-            return _chunkLod.TryGetValue(coord, out int lod) ? lod : 0;
-        }
+        return _chunkLod.GetValueOrDefault(coord);
     }
 
     public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> output)
@@ -1031,8 +1078,24 @@ public class VoxelWorld : IDisposable
         }
     }
 
-    private void GrowWorldTrees(Chunk chunk, Vector3Int coord)
+    private void GrowWorldTrees(Chunk chunk, Vector3Int coord, List<(int x, int y, int z)>? saplings = null)
     {
+        if (saplings != null)
+        {
+            foreach (var (wx, wy, wz) in saplings)
+            {
+                int lx = wx - coord.X * ChunkSize;
+                int ly = wy - coord.Y * ChunkSize;
+                int lz = wz - coord.Z * ChunkSize;
+                if (chunk.GetVoxel(lx, ly, lz) == BlockId.Sapling)
+                {
+                    chunk.SetVoxel(lx, ly, lz, BlockId.Air);
+                    _treeGrowth.InstantGrowTree(wx, wy, wz, chunk);
+                }
+            }
+            return;
+        }
+
         int originX = coord.X * ChunkSize;
         int originY = coord.Y * ChunkSize;
         int originZ = coord.Z * ChunkSize;
@@ -1071,6 +1134,15 @@ public class VoxelWorld : IDisposable
     public int GetSurfaceHeight(int x, int z) => _generator.GetSurfaceHeight(x, z);
 
     public ICollection<Chunk> GetLoadedChunks() => _chunks.Values;
+
+    public IEnumerable<Chunk> GetLodZeroChunks()
+    {
+        foreach (var kv in _chunks)
+        {
+            if (!_chunkLod.ContainsKey(kv.Key))
+                yield return kv.Value;
+        }
+    }
 
     public WorldGeneratorSettings GeneratorSettings => _generator.Settings;
 

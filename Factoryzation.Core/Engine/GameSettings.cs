@@ -22,6 +22,7 @@ public sealed class GameSettings
     public float MasterVolume { get; set; } = 1.0f;
     public int GrassDistance { get; set; }
     public int LodDistance { get; set; } = 6;
+    public float WorldSaturation { get; set; } = 1.4f;
 
     public static GameSettings Load()
     {
@@ -52,6 +53,7 @@ public sealed class GameSettings
         MasterVolume = 1.0f;
         GrassDistance = 0;
         LodDistance = 6;
+        WorldSaturation = 1.4f;
     }
 
     public void Save()

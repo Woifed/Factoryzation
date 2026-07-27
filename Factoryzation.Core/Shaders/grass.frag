@@ -1,6 +1,5 @@
 #version 330 core
 
-in vec3 fragColor;
 in float fragAO;
 in vec3 fragWorldPos;
 in float fragHeight;
@@ -18,8 +17,14 @@ uniform float uBladeGradientBottom;
 uniform float uBladeGradientTop;
 uniform float uBladeGradientCurve;
 uniform float uStyleVanilla;
+uniform float uSaturation;
 
 out vec4 outColor;
+
+vec3 applySaturation(vec3 c, float s) {
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(lum), c, s);
+}
 
 const float HUE_JITTER_MAX = 0.04;
 
@@ -94,5 +99,5 @@ void main() {
 
     color = clamp(color * uGrassBrightness, 0.0, 1.0);
 
-    outColor = vec4(color, alpha);
+    outColor = vec4(applySaturation(color, uSaturation), alpha);
 }

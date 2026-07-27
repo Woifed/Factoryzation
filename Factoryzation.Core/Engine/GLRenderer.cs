@@ -36,6 +36,7 @@ public sealed class GLRenderer : IDisposable
     private double _lastGrassRebuildTime;
     private const double GrassRebuildCooldown = 0.5;
     public int GrassDistance { get; set; }
+    public float WorldSaturation { get; set; } = 1.4f;
     private Vector3 _cameraPos;
 
     public TextureAtlas? Atlas => _atlas;
@@ -161,6 +162,7 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetAmbient(ambient);
         _worldShader.SetDiffuse(diffuse);
         _worldShader.SetRainBlur(rainBlur);
+        _worldShader.SetSaturation(WorldSaturation);
 
         int holeCount = BulletHoles.Count;
         if (holeCount > 0)
@@ -185,19 +187,19 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetIsOpaque(true);
         _gl.Disable(EnableCap.Blend);
         _gl.DepthMask(true);
-        _chunkRenderer!.DrawAllChunks(_frustum);
+        _chunkRenderer!.DrawAllChunks(_frustum, playerPos);
 
         _worldShader.SetIsOpaque(false);
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.DepthMask(false);
         _gl.DepthFunc(DepthFunction.Lequal);
-        _chunkRenderer.DrawAllChunks(_frustum);
+        _chunkRenderer.DrawAllChunks(_frustum, playerPos);
 
         if (GrassDistance > 0 && _grassRenderer != null)
         {
             Matrix4x4.Invert(view, out var invViewGrass);
-            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos);
+            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation);
         }
 
         _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);

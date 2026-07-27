@@ -2,10 +2,9 @@
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec3 inColor;
-layout(location = 3) in float inAO;
-layout(location = 4) in vec2 inUV;
-layout(location = 5) in vec4 inClumpData;
+layout(location = 2) in float inAO;
+layout(location = 3) in vec2 inUV;
+layout(location = 4) in vec4 inClumpData;
 
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -25,7 +24,6 @@ uniform vec2 uTrailNoiseOrigin;
 uniform float uBladeVisualHeight;
 uniform float uBladeWidth;
 
-out vec3 fragColor;
 out float fragAO;
 out vec3 fragWorldPos;
 out float fragHeight;
@@ -347,7 +345,6 @@ void main() {
     fragNoiseCoord = floor(bladePos2D * 0.5);
 
     fragWorldPos = pos;
-    fragColor = inColor;
     fragAO = seed;
     fragHeight = heightT;
     fragSide = side;

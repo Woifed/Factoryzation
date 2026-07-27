@@ -355,6 +355,7 @@ public partial class Game : IDisposable
 			_renderer.Initialize(_gl);
 			_renderer.Resize(size.X, size.Y);
 			_renderer.GrassDistance = _gameSettings.GrassDistance;
+			_renderer.WorldSaturation = _gameSettings.WorldSaturation;
 			_rainRenderer = new RainRenderer();
 			_rainRenderer.Initialize(_gl);
 			_weaponRenderer = new WeaponRenderer(new ResourceLocator());

@@ -589,6 +589,7 @@ public partial class Game
 		if (_renderer != null)
 		{
 			_renderer.GrassDistance = settings.GrassDistance;
+			_renderer.WorldSaturation = settings.WorldSaturation;
 		}
 		_gameSettings.Save();
 	}

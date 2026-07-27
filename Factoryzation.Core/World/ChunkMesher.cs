@@ -238,9 +238,12 @@ public static class ChunkMesher
             for (int cy = 0; cy < cells; cy++)
             for (int cx = 0; cx < cells; cx++)
             {
+                int totalSolid = 0;
+                int totalVoxels = step * step * step;
                 Dictionary<BlockId, int> solidCounts = new();
                 Dictionary<BlockId, int> fluidCounts = new();
                 bool airFound = false;
+                int treeCount = 0;
                 for (int lz = 0; lz < step; lz++)
                 for (int ly = 0; ly < step; ly++)
                 for (int lx = 0; lx < step; lx++)
@@ -260,16 +263,38 @@ public static class ChunkMesher
                     }
                     solidCounts.TryGetValue(b, out int sc);
                     solidCounts[b] = sc + 1;
+                    totalSolid++;
+                    if (BlockClassifier.IsTreeWood(b) || b == BlockId.Leaves)
+                        treeCount++;
                 }
 
                 BlockId best = BlockId.Air;
                 int bestCount = 0;
-                foreach (var kv in solidCounts)
+
+                if (treeCount > 0)
                 {
-                    if (kv.Value > bestCount)
+                    foreach (var kv in solidCounts)
                     {
-                        bestCount = kv.Value;
-                        best = kv.Key;
+                        if (BlockClassifier.IsTreeWood(kv.Key) || kv.Key == BlockId.Leaves)
+                        {
+                            if (kv.Value > bestCount)
+                            {
+                                bestCount = kv.Value;
+                                best = kv.Key;
+                            }
+                        }
+                    }
+                }
+
+                if (best == BlockId.Air)
+                {
+                    foreach (var kv in solidCounts)
+                    {
+                        if (kv.Value > bestCount)
+                        {
+                            bestCount = kv.Value;
+                            best = kv.Key;
+                        }
                     }
                 }
 
@@ -318,7 +343,7 @@ public static class ChunkMesher
                             originX + lx * step + step / 2,
                             originY + ly * step + step / 2,
                             originZ + lz * step + step / 2);
-                        neighborHasAir = false;
+                        neighborHasAir = neighbor == BlockId.Air;
                     }
                     else
                     {

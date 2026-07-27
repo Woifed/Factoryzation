@@ -54,6 +54,7 @@ public struct ChunkMeshData
     public uint[] Indices;
     public int VertexCount;
     public int IndexCount;
+    public int LodLevel;
 
     public bool IsValid => VertexCount > 0;
 }

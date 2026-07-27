@@ -12,7 +12,7 @@ internal sealed class ChunkRenderer : IDisposable
     private readonly GL _gl;
     private uint _vao;
 
-    private readonly Dictionary<Vector3Int, (uint Vao, uint Vbo, uint Ibo, int VertexCapacity, int IndexCapacity, int IndexCount)> _chunkBuffers = new();
+    private readonly Dictionary<Vector3Int, (uint Vao, uint Vbo, uint Ibo, int VertexCapacity, int IndexCapacity, int IndexCount, int LodLevel)> _chunkBuffers = new();
     private int _totalIndexCount;
 
     public int TotalIndexCount => _totalIndexCount;
@@ -90,7 +90,7 @@ internal sealed class ChunkRenderer : IDisposable
 
             int newVCap = vboFit ? existing.VertexCapacity : mesh.VertexCount;
             int newICap = iboFit ? existing.IndexCapacity : mesh.IndexCount;
-            _chunkBuffers[coord] = (existing.Vao, existing.Vbo, existing.Ibo, newVCap, newICap, mesh.IndexCount);
+            _chunkBuffers[coord] = (existing.Vao, existing.Vbo, existing.Ibo, newVCap, newICap, mesh.IndexCount, mesh.LodLevel);
             _totalIndexCount += mesh.IndexCount;
         }
         else
@@ -113,7 +113,7 @@ internal sealed class ChunkRenderer : IDisposable
 
             ConfigureChunkAttribs(vao, vbo, ibo);
 
-            _chunkBuffers[coord] = (vao, vbo, ibo, mesh.VertexCount, mesh.IndexCount, mesh.IndexCount);
+            _chunkBuffers[coord] = (vao, vbo, ibo, mesh.VertexCount, mesh.IndexCount, mesh.IndexCount, mesh.LodLevel);
             _totalIndexCount += mesh.IndexCount;
         }
     }
@@ -130,11 +130,17 @@ internal sealed class ChunkRenderer : IDisposable
         }
     }
 
-    public unsafe void DrawAllChunks(Frustum frustum)
+    public unsafe void DrawAllChunks(Frustum frustum, Vector3 playerPos)
     {
+        int playerChunkX = (int)MathF.Floor(playerPos.X / ChunkSize);
+        int playerChunkZ = (int)MathF.Floor(playerPos.Z / ChunkSize);
+
         foreach (var (coord, buf) in _chunkBuffers)
         {
             if (buf.IndexCount == 0) continue;
+
+            if (buf.LodLevel > 0 && coord.X == playerChunkX && coord.Z == playerChunkZ && coord.Y * ChunkSize < playerPos.Y)
+                continue;
 
             Vector3 min = new Vector3(coord.X * ChunkSize, coord.Y * ChunkSize, coord.Z * ChunkSize);
             Vector3 max = min + new Vector3(ChunkSize, ChunkSize, ChunkSize);

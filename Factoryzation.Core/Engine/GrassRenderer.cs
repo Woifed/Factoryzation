@@ -26,7 +26,7 @@ public sealed class GrassRenderer : IDisposable
     private const int ClumpsPerCell = 4;
     private const float ClumpCellSize = 4.0f;
 
-    private const uint Stride = 64;
+    private const uint Stride = 52;
 
     private const int NoiseSize = 128;
     private const float NoiseScale = 0.08f;
@@ -51,14 +51,12 @@ public sealed class GrassRenderer : IDisposable
         _gl.EnableVertexAttribArray(0);
         _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, Stride, (void*)12);
         _gl.EnableVertexAttribArray(1);
-        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, Stride, (void*)24);
+        _gl.VertexAttribPointer(2, 1, VertexAttribPointerType.Float, false, Stride, (void*)24);
         _gl.EnableVertexAttribArray(2);
-        _gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, Stride, (void*)36);
+        _gl.VertexAttribPointer(3, 2, VertexAttribPointerType.Float, false, Stride, (void*)28);
         _gl.EnableVertexAttribArray(3);
-        _gl.VertexAttribPointer(4, 2, VertexAttribPointerType.Float, false, Stride, (void*)40);
+        _gl.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, Stride, (void*)36);
         _gl.EnableVertexAttribArray(4);
-        _gl.VertexAttribPointer(5, 4, VertexAttribPointerType.Float, false, Stride, (void*)48);
-        _gl.EnableVertexAttribArray(5);
 
         _gl.BindVertexArray(0);
     }
@@ -157,7 +155,7 @@ public sealed class GrassRenderer : IDisposable
     }
 
     private void EmitVertex(float px, float py, float pz, float nx, float ny, float nz,
-        float r, float g, float b, float seed, float u, float v,
+        float seed, float u, float v,
         float clumpOffX, float clumpOffZ, float clumpCoherence, float clumpRestCurve)
     {
         _vertices.Add(px);
@@ -166,9 +164,6 @@ public sealed class GrassRenderer : IDisposable
         _vertices.Add(nx);
         _vertices.Add(ny);
         _vertices.Add(nz);
-        _vertices.Add(r);
-        _vertices.Add(g);
-        _vertices.Add(b);
         _vertices.Add(seed);
         _vertices.Add(u);
         _vertices.Add(v);
@@ -211,17 +206,15 @@ public sealed class GrassRenderer : IDisposable
     {
         float h = BladeHeight * heightMul;
 
-        float green = 0.45f + seed * 0.20f;
-
         FindNearestClump(bx, bz, out float offX, out float offZ, out float coherence, out float restCurve);
 
-        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 0.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 0.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
 
-        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, 1.0f, 1.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, 0.2f, green, 0.15f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 1.0f, offX, offZ, coherence, restCurve);
+        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
     }
 
     public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ, int range)
@@ -268,7 +261,7 @@ public sealed class GrassRenderer : IDisposable
         }
     }
 
-    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos)
+    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f)
     {
         if (_vertices.Count == 0) return;
 
@@ -279,6 +272,7 @@ public sealed class GrassRenderer : IDisposable
         _shader.SetTime(time);
         _shader.SetWindDir(windDir);
         _shader.SetGrassBrightness(1.0f);
+        _shader.SetSaturation(saturation);
         _shader.SetBladeGradientBottom(0.85f);
         _shader.SetBladeGradientTop(1.15f);
         _shader.SetBladeGradientCurve(1.4f);
@@ -341,7 +335,7 @@ public sealed class GrassRenderer : IDisposable
         _gl.DepthMask(true);
         _gl.DepthFunc(DepthFunction.Lequal);
 
-        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_vertices.Count / 16));
+        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_vertices.Count / 13));
 
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);

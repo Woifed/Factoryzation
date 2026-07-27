@@ -62,9 +62,6 @@ public sealed class CaveGenerator
         if (y >= surfaceHeight - 1) return false;
         if (y < WorldBottom) return false;
 
-        // Плавный вертикальный вес: 0 у самой поверхности и у дна мира,
-        // 1 в основной толще. Границы дополнительно «шумятся», чтобы не было
-        // ровных горизонтальных отсечек на фиксированных Y.
         double depthWeight = DepthWeight(x, y, z, surfaceHeight);
         if (depthWeight <= 0.0) return false;
 
@@ -72,6 +69,36 @@ public sealed class CaveGenerator
         if (IsCheese(x, y, z, depthWeight)) return true;
 
         return false;
+    }
+
+    /// <summary>
+    /// Возвращает true, если блок должен быть вырезан для пещеры.
+    /// Принимает предвычисленный jitter для колонки (x,z), чтобы не
+    /// пересчитывать DepthWeight для каждого Y заново.
+    /// </summary>
+    public bool IsCaveCarved(int x, int y, int z, int surfaceHeight, double jitter)
+    {
+        if (y >= surfaceHeight - 1) return false;
+        if (y < WorldBottom) return false;
+
+        double depthWeight = DepthWeightFromJitter(y, surfaceHeight, jitter);
+        if (depthWeight <= 0.0) return false;
+
+        if (IsSpaghetti(x, y, z, depthWeight)) return true;
+        if (IsCheese(x, y, z, depthWeight)) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Предвычисляет jitter для колонки (x,z). Используется совместно
+    /// с IsCaveCarved overload, принимающим jitter.
+    /// </summary>
+    public double GetDepthJitter(int x, int z)
+    {
+        double bx = (x + _seed * 3) * 0.03;
+        double bz = (z + _seed * 3) * 0.03;
+        return Noise.OctaveNoise(bx, 0, bz, 2, 0.5, 2.0);
     }
 
     /// <summary>
@@ -142,19 +169,19 @@ public sealed class CaveGenerator
     /// </summary>
     private double DepthWeight(int x, int y, int z, int surfaceHeight)
     {
-        // Шумовое смещение границ (± несколько блоков), чтобы потолок/дно
-        // пещер были неровными.
-        double bx = (x + _seed * 3) * 0.03;
-        double bz = (z + _seed * 3) * 0.03;
-        double jitter = Noise.OctaveNoise(bx, 0, bz, 2, 0.5, 2.0); // -1..1
+        double jitter = GetDepthJitter(x, z);
+        return DepthWeightFromJitter(y, surfaceHeight, jitter);
+    }
 
-        // Верхняя граница: пещеры начинаются на несколько блоков ниже
-        // поверхности, с неровным «потолком».
+    /// <summary>
+    /// Вычисляет вес глубины по уже готовому jitter-значению для колонки.
+    /// </summary>
+    private double DepthWeightFromJitter(int y, int surfaceHeight, double jitter)
+    {
         double topEdge = surfaceHeight - 6 + jitter * 4.0;
         double topFade = 6.0;
         double top = (topEdge - y) / topFade;
 
-        // Нижняя граница у дна мира, тоже размытая.
         double bottomEdge = WorldBottom + 5 + jitter * 3.0;
         double bottomFade = 6.0;
         double bottom = (y - bottomEdge) / bottomFade;

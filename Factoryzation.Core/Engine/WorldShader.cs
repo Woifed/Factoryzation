@@ -24,6 +24,7 @@ public class WorldShader : ShaderProgram
     private readonly int _holeNormalLoc;
     private readonly int _holeAgeLoc;
     private readonly int _holeCountLoc;
+    private readonly int _saturationLoc;
 
     public WorldShader(GL gl) : base(gl, "Shaders/shader.vert", "Shaders/shader.frag")
     {
@@ -47,6 +48,7 @@ public class WorldShader : ShaderProgram
         _holeAgeLoc = GetLocationSafe("uHoleAge[0]");
         if (_holeAgeLoc < 0) _holeAgeLoc = GetLocationSafe("uHoleAge");
         _holeCountLoc = GetLocation("uHoleCount");
+        _saturationLoc = GetLocationSafe("uSaturation");
     }
 
     public unsafe void SetModel(Matrix4x4 model)
@@ -90,4 +92,9 @@ public class WorldShader : ShaderProgram
     }
 
     public void SetHoleCount(int count) => Gl.Uniform1(_holeCountLoc, count);
+
+    public void SetSaturation(float v)
+    {
+        if (_saturationLoc >= 0) Gl.Uniform1(_saturationLoc, v);
+    }
 }

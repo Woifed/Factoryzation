@@ -405,6 +405,20 @@ public sealed class MenuUI : IDisposable
                     return true;
                 }
             }
+            // World Saturation slider (row 7)
+            {
+                float sy = rowStartY - 7 * rowGap;
+                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                {
+                    float t = (nx - sliderX) / sliderW;
+                    t = MathHelper.Clamp(t, 0f, 1f);
+                    Settings.WorldSaturation = t * 2f;
+                    SettingsChanged = true;
+                    _draggingSettingsSlider = true;
+                    _draggingSettingsSliderIndex = 6;
+                    return true;
+                }
+            }
             // BACK button
             if (HitTest(nx, ny, panelX + 0.02f, -0.72f, 0.2f, 0.07f))
             {
@@ -451,6 +465,7 @@ public sealed class MenuUI : IDisposable
                 case 3: Settings.MasterVolume = t; break;
                 case 4: Settings.LodDistance = (int)(2 + t * 14); break;
                 case 5: Settings.GrassDistance = (int)(t * Settings.SimulationDistance); break;
+                case 6: Settings.WorldSaturation = t * 2f; break;
             }
             SettingsChanged = true;
             return;
@@ -813,6 +828,14 @@ public sealed class MenuUI : IDisposable
             _text.DrawText("LOD DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
             DrawSlider(sliderX, ry, sliderW, rowH, (Settings.LodDistance - 2f) / 14f);
             string valText = $"{Settings.LodDistance} chunks";
+            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
+        }
+        // Row 7: World Saturation
+        {
+            float ry = rowStartY - 7 * rowGap;
+            _text.DrawText("SATURATION", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
+            DrawSlider(sliderX, ry, sliderW, rowH, Settings.WorldSaturation / 2f);
+            string valText = $"{Settings.WorldSaturation:F1}";
             _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
         }
 

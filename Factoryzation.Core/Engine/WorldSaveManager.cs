@@ -87,7 +87,7 @@ public static class WorldSaveManager
         File.WriteAllText(headerPath, JsonSerializer.Serialize(header, JsonOptions));
 
         var snapshot = new List<(Vector3Int Coord, uint[] Data)>();
-        foreach (var chunk in world.GetLoadedChunks())
+        foreach (var chunk in world.GetLodZeroChunks())
             snapshot.Add((chunk.ChunkCoord, (uint[])chunk.GetVoxelData().Clone()));
 
         var regions = new Dictionary<(int, int, int), List<(Vector3Int, uint[])>>();
