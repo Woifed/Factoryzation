@@ -7,13 +7,12 @@ using Factoryzation.Core.Engine;
 namespace Factoryzation.Core.World;
 
 /// <summary>
-/// Grass block: base cube with dirt(bottom), grassblockside(sides), grassblocktop(top).
-/// Side faces use a second UV (UV2) to sample the grassblocksidelayer overlay
-/// texture and blend it with the base side texture in the fragment shader.
+/// Mesh for the grass block cube: dirt(bottom), grassblockside(sides), grassblocktop(top).
+/// Side faces use UV2 to blend the grassblocksidelayer overlay in the fragment shader.
 /// </summary>
-public class GrassMeshStrategy : BlockMeshStrategy
+public class GrassBlockMeshStrategy : BlockMeshStrategy
 {
-    public static readonly GrassMeshStrategy Instance = new();
+    public static readonly GrassBlockMeshStrategy Instance = new();
 
     public override void GenerateMesh(
         List<Vertex> verts, List<uint> inds,
@@ -27,7 +26,6 @@ public class GrassMeshStrategy : BlockMeshStrategy
         (float sizeX, float sizeY, float sizeZ) = GetRenderSize(blockId, getWorldBlock, wx, wy, wz);
         (float offsetX, float offsetY, float offsetZ) = GetRenderOffset(sizeX, sizeY, sizeZ);
 
-        Vector3 white = Vector3.One;
         Vector4 layerRect = MeshBuilder.GetUVRect(AtlasConfig.GrassSideLayerTex);
 
         for (int face = 0; face < 6; face++)
@@ -54,8 +52,9 @@ public class GrassMeshStrategy : BlockMeshStrategy
             Vector3 normal = ChunkMesher.FaceNormals[face];
             Vector4 rect = uvRects[face];
 
-            Vector3 faceColor = face == 3 ? white : color;
-            bool isSide = face != 2 && face != 3;
+            bool isTop = face == 2;
+            bool isBottom = face == 3;
+            bool isSide = !isTop && !isBottom;
 
             uint baseIndex = (uint)verts.Count;
             for (int v = 0; v < 4; v++)
@@ -77,6 +76,7 @@ public class GrassMeshStrategy : BlockMeshStrategy
                     uv2 = new Vector2(lu, lv);
                 }
 
+                Vector3 faceColor = isBottom ? Vector3.One : color;
                 verts.Add(new Vertex(worldPos + scaledVert, normal, faceColor, vAO, new Vector2(uvU, uvV), uv2));
             }
 

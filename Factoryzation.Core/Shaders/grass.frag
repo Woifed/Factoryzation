@@ -13,6 +13,8 @@ in vec2 fragUV;
 
 uniform vec3 uLightDir;
 uniform float uGrassBrightness;
+uniform float uAmbient;
+uniform float uDiffuse;
 uniform float uBladeGradientBottom;
 uniform float uBladeGradientTop;
 uniform float uBladeGradientCurve;
@@ -72,7 +74,9 @@ void main() {
     vec3 darkGreen = vec3(0.30, 0.23, 0.14);
 
     float colorVar = hash21(floor(fragWorldPos.xz * 0.5));
-    float heightGrad = pow(h, 0.65);
+    float rawGrad = pow(h, 0.65);
+    const float PIXEL_STEPS = 6.0;
+    float heightGrad = floor(rawGrad * PIXEL_STEPS) / PIXEL_STEPS;
 
     vec3 grassColor = mix(baseGreen, tipGreen, heightGrad);
     grassColor = mix(grassColor, darkGreen, colorVar * 0.25);
@@ -89,8 +93,8 @@ void main() {
     vec3 color = grassColor * decorativeMultiplier;
 
     vec3 normal = normalize(vec3(fragSide * 0.3, 1.0, 0.0));
-    float diffuse = max(dot(normal, uLightDir), 0.0) * 0.55;
-    float lighting = 0.55 + diffuse;
+    float diffuse = max(dot(normal, uLightDir), 0.0) * uDiffuse;
+    float lighting = uAmbient + diffuse;
 
     color *= lighting;
 
@@ -98,6 +102,8 @@ void main() {
     color *= edgeDarken;
 
     color = clamp(color * uGrassBrightness, 0.0, 1.0);
+
+    color = pow(color, vec3(1.0 / 2.2));
 
     outColor = vec4(applySaturation(color, uSaturation), alpha);
 }

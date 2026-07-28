@@ -261,7 +261,7 @@ public sealed class GrassRenderer : IDisposable
         }
     }
 
-    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f)
+    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f, float ambient = 1.0f, float diffuse = 0.55f, float grassBrightness = 1.0f)
     {
         if (_vertices.Count == 0) return;
 
@@ -271,7 +271,9 @@ public sealed class GrassRenderer : IDisposable
         _shader.SetLightDir(lightDir);
         _shader.SetTime(time);
         _shader.SetWindDir(windDir);
-        _shader.SetGrassBrightness(1.0f);
+        _shader.SetGrassBrightness(grassBrightness);
+        _shader.SetAmbient(ambient);
+        _shader.SetDiffuse(diffuse);
         _shader.SetSaturation(saturation);
         _shader.SetBladeGradientBottom(0.85f);
         _shader.SetBladeGradientTop(1.15f);

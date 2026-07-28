@@ -31,6 +31,8 @@ public class GrassShader : ShaderProgram
     private readonly int _sampler3Loc;
     private readonly int _sampler4Loc;
     private readonly int _saturationLoc;
+    private readonly int _ambientLoc;
+    private readonly int _diffuseLoc;
 
     public GrassShader(GL gl) : base(gl, "Shaders/grass.vert", "Shaders/grass.frag")
     {
@@ -58,6 +60,8 @@ public class GrassShader : ShaderProgram
         _sampler3Loc = GetLocationSafe("Sampler3");
         _sampler4Loc = GetLocationSafe("Sampler4");
         _saturationLoc = GetLocationSafe("uSaturation");
+        _ambientLoc = GetLocationSafe("uAmbient");
+        _diffuseLoc = GetLocationSafe("uDiffuse");
     }
 
     public unsafe void SetView(Matrix4x4 view)
@@ -154,5 +158,15 @@ public class GrassShader : ShaderProgram
     public void SetSaturation(float v)
     {
         if (_saturationLoc >= 0) Gl.Uniform1(_saturationLoc, v);
+    }
+
+    public void SetAmbient(float v)
+    {
+        if (_ambientLoc >= 0) Gl.Uniform1(_ambientLoc, v);
+    }
+
+    public void SetDiffuse(float v)
+    {
+        if (_diffuseLoc >= 0) Gl.Uniform1(_diffuseLoc, v);
     }
 }

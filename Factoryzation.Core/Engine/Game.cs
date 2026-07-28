@@ -272,6 +272,8 @@ public partial class Game : IDisposable
 
 	private WeatherType _prevWeather = WeatherType.Clear;
 
+	private AudioManager? _audio;
+
 	private float _aspectRatio = 1.7777778f;
 
 	private float _sunExposure;
@@ -373,6 +375,8 @@ public partial class Game : IDisposable
 			_menu = new MenuUI(_gl);
 			_menu.Settings = _gameSettings;
 			_sprayPatterns = SprayPatternSet.Load();
+			_audio = new AudioManager();
+			_audio.Initialize(_gameSettings.MasterVolume);
 			_inputContext = _window.CreateInput();
 			_keyboard = ((_inputContext.Keyboards.Count > 0) ? _inputContext.Keyboards[0] : null);
 			_mouse = ((_inputContext.Mice.Count > 0) ? _inputContext.Mice[0] : null);
@@ -528,6 +532,7 @@ public partial class Game : IDisposable
 			_lastMousePos = _mouse.Position;
 			_mouse.Cursor.CursorMode = CursorMode.Disabled;
 		}
+		_audio?.StartPlaylist(new ResourceLocator());
 	}
 
 	private void SaveGame()
@@ -613,6 +618,7 @@ public partial class Game : IDisposable
 			}
 			_sunDir = SkyMath.ComputeSunDirection(_dayTime);
 			_weatherManager.UpdateRainWeather(frameDt);
+			_audio?.Update(frameDt);
 			_frameCount++;
 			_fpsTimer += dt;
 			if (_fpsTimer >= 1.0)
@@ -999,6 +1005,7 @@ public partial class Game : IDisposable
 
 	public void Dispose()
 	{
+		_audio?.Dispose();
 		_ecs?.Dispose();
 		_world?.Dispose();
 		_renderer?.Dispose();

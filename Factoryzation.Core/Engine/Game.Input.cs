@@ -423,6 +423,7 @@ public partial class Game
 	{
 		_menu.ReturnToMainMenuRequested = false;
 		SaveGame();
+		_audio?.StopPlaylist();
 		_gameState = GameState.MainMenu;
 		_menu.State = GameState.MainMenu;
 		_mouseCaptured = false;
@@ -579,6 +580,7 @@ public partial class Game
 			_window.WindowState = (_isFullscreen ? WindowState.Fullscreen : WindowState.Normal);
 			UpdateViewport();
 		}
+		_audio?.UpdateVolume(settings.MasterVolume);
 		CameraSyncSystem.BaseFov = settings.Fov;
 		if (_world != null)
 		{

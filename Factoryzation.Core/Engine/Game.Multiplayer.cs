@@ -235,6 +235,7 @@ public partial class Game
 		_knownPlayers.Clear();
 		_pendingRemoteJumps.Clear();
 		_pendingLocalJump = false;
+		_audio?.StopPlaylist();
 		_gameState = GameState.MainMenu;
 		if (_menu != null)
 		{

@@ -222,10 +222,11 @@ public sealed class MenuUI : IDisposable
             float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity, SliderMinSeaLevel];
             float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity, SliderMaxSeaLevel];
 
+            float sliderPad = 0.015f;
             for (int i = 0; i < sliderValues.Length; i++)
             {
                 float sliderY = 0.35f - i * 0.1f;
-                if (HitTest(nx, ny, sliderBaseX, sliderY - 0.015f, sliderWidth, 0.03f))
+                if (HitTest(nx, ny, sliderBaseX - sliderPad, sliderY - 0.02f, sliderWidth + sliderPad * 2, 0.04f))
                 {
                     float t = (nx - sliderBaseX) / sliderWidth;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -242,7 +243,7 @@ public sealed class MenuUI : IDisposable
 
             float octSliderX = -0.35f;
             float octSliderY = 0.35f - 5 * 0.1f;
-            if (HitTest(nx, ny, octSliderX, octSliderY - 0.015f, sliderWidth, 0.03f))
+            if (HitTest(nx, ny, octSliderX - sliderPad, octSliderY - 0.02f, sliderWidth + sliderPad * 2, 0.04f))
             {
                 float t = (nx - octSliderX) / sliderWidth;
                 t = MathHelper.Clamp(t, 0f, 1f);
@@ -312,6 +313,7 @@ public sealed class MenuUI : IDisposable
             float rowGap = 0.11f;
             float sliderX = 0.12f;
             float sliderW = 0.45f;
+            float settingsSliderPad = 0.015f;
 
             // VSync toggle (row 0)
             if (HitTest(nx, ny, panelX, rowStartY - 0.02f, 0.72f, rowH))
@@ -323,7 +325,7 @@ public sealed class MenuUI : IDisposable
             // FOV slider (row 1)
             {
                 float sy = rowStartY - rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -337,7 +339,7 @@ public sealed class MenuUI : IDisposable
             // Render Distance slider (row 2)
             {
                 float sy = rowStartY - 2 * rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -352,7 +354,7 @@ public sealed class MenuUI : IDisposable
             // Mouse Sensitivity slider (row 3)
             {
                 float sy = rowStartY - 3 * rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -366,7 +368,7 @@ public sealed class MenuUI : IDisposable
             // Master Volume slider (row 4)
             {
                 float sy = rowStartY - 4 * rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -380,7 +382,7 @@ public sealed class MenuUI : IDisposable
             // Grass Distance slider (row 5)
             {
                 float sy = rowStartY - 5 * rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -394,7 +396,7 @@ public sealed class MenuUI : IDisposable
             // LOD Distance slider (row 6)
             {
                 float sy = rowStartY - 6 * rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
@@ -408,7 +410,7 @@ public sealed class MenuUI : IDisposable
             // World Saturation slider (row 7)
             {
                 float sy = rowStartY - 7 * rowGap;
-                if (HitTest(nx, ny, sliderX, sy - 0.02f, sliderW, 0.13f))
+                if (HitTest(nx, ny, sliderX - settingsSliderPad, sy - 0.03f, sliderW + settingsSliderPad * 2, 0.15f))
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);

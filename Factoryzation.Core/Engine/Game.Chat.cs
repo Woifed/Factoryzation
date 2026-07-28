@@ -225,7 +225,7 @@ public partial class Game
 			}
 			if (mode == GameMode.Spectator && _ecs != null)
 				_ecs.SetPlayerFlying(true);
-			else if (mode != GameMode.Spectator && _ecs != null)
+			else if (mode == GameMode.Survival && _ecs != null)
 				_ecs.SetPlayerFlying(false);
 		}
 	}

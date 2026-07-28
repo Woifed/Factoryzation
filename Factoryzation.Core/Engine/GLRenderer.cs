@@ -198,8 +198,9 @@ public sealed class GLRenderer : IDisposable
 
         if (GrassDistance > 0 && _grassRenderer != null)
         {
+            float grassBrightness = 1.0f - MathHelper.Clamp((ambient - 0.03f) / (0.4f - 0.03f), 0f, 1f) * 0.3f;
             Matrix4x4.Invert(view, out var invViewGrass);
-            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation);
+            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation, ambient, diffuse, grassBrightness);
         }
 
         _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);
