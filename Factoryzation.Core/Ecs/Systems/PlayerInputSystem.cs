@@ -8,7 +8,8 @@ namespace Factoryzation.Core.Ecs;
 public static class PlayerInputSystem
 {
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor>();
+        .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor>()
+        .WithNone<CRemotePlayer>();
 
     public static void Update(ArchWorld world, float dt)
     {

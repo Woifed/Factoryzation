@@ -273,7 +273,7 @@ public sealed class RainRenderer : IDisposable
     {
         for (int y = _anchorY + VoxelRes - 1; y >= _anchorY; y--)
         {
-            if (BlockRegistry.IsSolid(world.GetBlock(wx, y, wz)))
+            if (BlockRegistry.HasCollision(world.GetBlock(wx, y, wz)))
                 return y;
         }
         return Sentinel;

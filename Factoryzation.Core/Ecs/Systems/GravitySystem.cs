@@ -7,7 +7,8 @@ namespace Factoryzation.Core.Ecs;
 public static class GravitySystem
 {
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CVelocity, CPhysics, CParkour, CPlayerScale, CGravity>();
+        .WithAll<CPlayerTag, CVelocity, CPhysics, CParkour, CPlayerScale, CGravity>()
+        .WithNone<CRemotePlayer>();
 
     public static void Update(ArchWorld world, float dt, float speedScale = 1f)
     {

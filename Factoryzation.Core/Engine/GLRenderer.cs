@@ -129,12 +129,12 @@ public sealed class GLRenderer : IDisposable
         _grassRenderer?.UpdateTrail(entities, playerPos, dt);
     }
 
-    public void RebuildGrass(Func<int, int, int, BlockId> getWorldBlock, double currentTime, int centerX, int centerZ)
+    public void RebuildGrass(Func<int, int, int, BlockId> getWorldBlock, double currentTime, int centerX, int centerZ, Vector3 cameraPos)
     {
         if (GrassDistance <= 0) return;
         if (currentTime - _lastGrassRebuildTime < GrassRebuildCooldown) return;
         _lastGrassRebuildTime = currentTime;
-        _grassRenderer?.Rebuild(getWorldBlock, centerX, centerZ, GrassDistance * 32);
+        _grassRenderer?.Rebuild(getWorldBlock, centerX, centerZ, GrassDistance * 32, _frustum, cameraPos);
     }
 
     public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f, Vector3 playerPos = default)

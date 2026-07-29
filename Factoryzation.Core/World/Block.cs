@@ -54,6 +54,7 @@ public struct BlockData
     public BlockId Id;
     public string Name;
     public bool IsSolid;
+    public bool HasCollision;
     public bool IsTransparent;
     public bool IsBreakable;
     public float MiningTime;
@@ -67,11 +68,12 @@ public struct BlockData
     public BlockMeshStrategy? MeshStrategy;
 
     public BlockData(BlockId id, string name, bool solid, bool transparent, float miningTime, Vector3 color,
-        int topTex = 0, int sideTex = 0, int bottomTex = 0, bool breakable = true, float size = 1.0f, bool scaleWidthOnly = false)
+        int topTex = 0, int sideTex = 0, int bottomTex = 0, bool breakable = true, float size = 1.0f, bool scaleWidthOnly = false, bool hasCollision = true)
     {
         Id = id;
         Name = name;
         IsSolid = solid;
+        HasCollision = hasCollision;
         IsTransparent = transparent;
         IsBreakable = breakable;
         MiningTime = miningTime;
@@ -146,6 +148,7 @@ public static class BlockRegistry
     }
 
     public static bool IsSolid(BlockId id) => Get(id).IsSolid;
+    public static bool HasCollision(BlockId id) => Get(id).HasCollision;
     public static bool IsTransparent(BlockId id) => Get(id).IsTransparent;
     public static bool IsBreakable(BlockId id) => Get(id).IsBreakable;
     public static float GetMiningTime(BlockId id) => Get(id).MiningTime;

@@ -180,6 +180,24 @@ public sealed class WorldFacade : IDisposable
         e.Set<CMoveInput>(input);
     }
 
+    public void TagRemotePlayer(int playerId)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return;
+        e.Add<CRemotePlayer>();
+    }
+
+    public void SetPlayerPosition(int playerId, Vector3 position)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return;
+        e.Set<CPosition>(new CPosition(position));
+    }
+
+    public void SetPlayerVelocity(int playerId, Vector3 velocity)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return;
+        e.Set<CVelocity>(new CVelocity(velocity));
+    }
+
     public CCameraMatrices GetPlayerMatrices()
     {
         if (!_playerEntity.IsAlive()) return new CCameraMatrices();

@@ -145,8 +145,70 @@ public readonly struct RespawnPacket
     }
 }
 
+public readonly struct ServerPlayerState
+{
+    public readonly int PlayerId;
+    public readonly Vector3 Position;
+    public readonly Vector3 Velocity;
+    public readonly bool IsGrounded;
+    public readonly bool IsDead;
+
+    public ServerPlayerState(int playerId, Vector3 position, Vector3 velocity, bool isGrounded, bool isDead)
+    {
+        PlayerId = playerId;
+        Position = position;
+        Velocity = velocity;
+        IsGrounded = isGrounded;
+        IsDead = isDead;
+    }
+}
+
+public readonly struct ServerStatePacket
+{
+    public readonly ServerPlayerState[] Players;
+
+    public ServerStatePacket(ServerPlayerState[] players)
+    {
+        Players = players;
+    }
+
+    public void Serialize(BinaryWriter writer)
+    {
+        writer.Write(Players.Length);
+        foreach (var p in Players)
+        {
+            writer.Write(p.PlayerId);
+            writer.Write(p.Position.X);
+            writer.Write(p.Position.Y);
+            writer.Write(p.Position.Z);
+            writer.Write(p.Velocity.X);
+            writer.Write(p.Velocity.Y);
+            writer.Write(p.Velocity.Z);
+            writer.Write(p.IsGrounded);
+            writer.Write(p.IsDead);
+        }
+    }
+
+    public static ServerStatePacket Deserialize(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+        var players = new ServerPlayerState[count];
+        for (int i = 0; i < count; i++)
+        {
+            int id = reader.ReadInt32();
+            var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            var vel = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            bool grounded = reader.ReadBoolean();
+            bool dead = reader.ReadBoolean();
+            players[i] = new ServerPlayerState(id, pos, vel, grounded, dead);
+        }
+        return new ServerStatePacket(players);
+    }
+}
+
 public readonly struct BlockChangePacket
 {
+    public readonly int PlayerId;
     public readonly int X;
     public readonly int Y;
     public readonly int Z;
@@ -154,14 +216,76 @@ public readonly struct BlockChangePacket
     public readonly ushort Variant;
     public readonly bool IsMaterial;
 
-    public BlockChangePacket(int x, int y, int z, BlockId block, ushort variant, bool isMaterial)
+    public BlockChangePacket(int playerId, int x, int y, int z, BlockId block, ushort variant, bool isMaterial)
     {
+        PlayerId = playerId;
         X = x;
         Y = y;
         Z = z;
         Block = block;
         Variant = variant;
         IsMaterial = isMaterial;
+    }
+}
+
+public enum PlayerActionType : byte
+{
+    Break = 0,
+    Use = 1,
+}
+
+public readonly struct PlayerActionPacket
+{
+    public readonly int PlayerId;
+    public readonly PlayerActionType Action;
+    public readonly int SelectedSlot;
+
+    public PlayerActionPacket(int playerId, PlayerActionType action, int selectedSlot)
+    {
+        PlayerId = playerId;
+        Action = action;
+        SelectedSlot = selectedSlot;
+    }
+}
+
+public readonly struct ItemDropPacket
+{
+    public readonly Vector3 Position;
+    public readonly BlockId Block;
+    public readonly ItemId Item;
+    public readonly int Count;
+    public readonly Vector3 Velocity;
+
+    public ItemDropPacket(Vector3 position, BlockId block, ItemId item, int count, Vector3 velocity)
+    {
+        Position = position;
+        Block = block;
+        Item = item;
+        Count = count;
+        Velocity = velocity;
+    }
+
+    public void Serialize(BinaryWriter writer)
+    {
+        writer.Write(Position.X);
+        writer.Write(Position.Y);
+        writer.Write(Position.Z);
+        writer.Write((ushort)Block);
+        writer.Write((ushort)Item);
+        writer.Write(Count);
+        writer.Write(Velocity.X);
+        writer.Write(Velocity.Y);
+        writer.Write(Velocity.Z);
+    }
+
+    public static ItemDropPacket Deserialize(BinaryReader reader)
+    {
+        var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        var block = (BlockId)reader.ReadUInt16();
+        var item = (ItemId)reader.ReadUInt16();
+        int count = reader.ReadInt32();
+        var vel = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        return new ItemDropPacket(pos, block, item, count, vel);
     }
 }
 

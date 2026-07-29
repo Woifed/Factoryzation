@@ -28,7 +28,8 @@ public static class MovementSystem
     private const float CoyoteTime = 0.1f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor, CPosition, CPlayerScale, CGravity>();
+        .WithAll<CPlayerTag, CMoveInput, CVelocity, CPhysics, CParkour, CArmor, CPosition, CPlayerScale, CGravity>()
+        .WithNone<CRemotePlayer>();
 
     // How strongly the weather wind pushes the player (rain wind is in world
     // units/sec for the particle field, so it is scaled down for movement).
@@ -163,7 +164,7 @@ public static class MovementSystem
                 block = voxelWorld.GetBlock(cx + dy, by, cz);
             else
                 block = voxelWorld.GetBlock(cx, by, cz + dy);
-            if (BlockRegistry.IsSolid(block))
+            if (BlockRegistry.HasCollision(block) && BlockRegistry.IsSolid(block))
             {
                 consecutive++;
                 if (consecutive >= minHeight)
@@ -188,7 +189,7 @@ public static class MovementSystem
             int by = (int)MathF.Floor(checkPos.Y);
             int bz = (int)MathF.Floor(checkPos.Z);
 
-            if (BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by, bz)))
+            if (BlockRegistry.HasCollision(voxelWorld.GetBlock(bx, by, bz)) && BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by, bz)))
             {
                 if (MathF.Abs(wallDir.X) > MathF.Abs(wallDir.Z))
                 {
@@ -363,8 +364,8 @@ public static class MovementSystem
             int by = (int)MathF.Floor(checkPos.Y);
             int bz = (int)MathF.Floor(checkPos.Z);
 
-            if (BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by, bz)) ||
-                BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by + 1, bz)))
+            if (BlockRegistry.HasCollision(voxelWorld.GetBlock(bx, by, bz)) && BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by, bz)) ||
+                BlockRegistry.HasCollision(voxelWorld.GetBlock(bx, by + 1, bz)) && BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by + 1, bz)))
             {
                 push += dir;
             }

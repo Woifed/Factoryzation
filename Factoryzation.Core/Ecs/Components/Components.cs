@@ -9,6 +9,7 @@ namespace Factoryzation.Core.Ecs;
 public record struct CPosition(Vector3 Value);
 public record struct CVelocity(Vector3 Value);
 public record struct CPlayerTag;
+public record struct CRemotePlayer;
 public record struct CCamera;
 
 public enum PlayerMovementState

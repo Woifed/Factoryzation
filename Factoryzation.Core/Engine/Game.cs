@@ -42,6 +42,7 @@ public partial class Game : IDisposable
 
 	private VoxelWorld? _world;
 	private bool _applyingRemoteBlockChange;
+	private readonly HashSet<Vector3Int> _pendingBlockChanges = new();
 
 	private WorldFacade? _ecs;
 
@@ -237,7 +238,9 @@ public partial class Game : IDisposable
 	private float _stateSyncTimer;
 	private const float StateSyncInterval = 0.1f;
 	private const float StateSyncLerp = 12f;
-	private readonly Dictionary<int, PlayerStatePacket> _targetStates = new();
+	private readonly Dictionary<int, ServerPlayerState> _serverTargetStates = new();
+	private readonly Dictionary<int, ServerPlayerState> _lastSentServerState = new();
+	private const float ReconcileThreshold = 2.0f;
 	private bool _pendingLocalJump;
 
 	// Server-side position history for shot lag compensation. Each snapshot
@@ -245,6 +248,8 @@ public partial class Game : IDisposable
 	// time so the host can rewind victims to where the shooter saw them.
 	private readonly Dictionary<int, List<(float Time, Vector3 Pos, float Height, float Width)>> _playerHistory = new();
 	private const float MaxHistorySeconds = 1.0f;
+	private const float StateSyncPositionThreshold = 0.01f;
+	private const float StateSyncVelocityThreshold = 0.05f;
 
 	private DroppedItemRenderer? _droppedItemRenderer;
 
@@ -603,7 +608,7 @@ public partial class Game : IDisposable
 		_profiler.BeginFrame();
 		try
 		{
-			_multiplayer?.PollEvents();
+			_multiplayer?.Update();
 			if (_isMultiplayer && _multiplayer != null && _menu != null)
 			{
 				_menu.MultiplayerStatus = _multiplayer.Status;
@@ -746,28 +751,32 @@ public partial class Game : IDisposable
 				}
 				while (_multiplayer.TryDequeueCommand(out var remoteCmd))
 				{
-					if (!_knownPlayers.ContainsKey(remoteCmd.PlayerId))
-					{
-						Vector3 remoteSpawn = GetDeterministicSpawn(remoteCmd.PlayerId);
-						_ecs.CreatePlayer(remoteSpawn, remoteCmd.PlayerId);
-						_knownPlayers[remoteCmd.PlayerId] = true;
-					}
-					var remoteInput = remoteCmd.Input;
-					remoteInput.JumpPressed = false;
-					if (!_ecs.IsPlayerDead(remoteCmd.PlayerId))
-						_ecs.SetPlayerInput(remoteCmd.PlayerId, remoteInput);
+				if (!_knownPlayers.ContainsKey(remoteCmd.PlayerId))
+				{
+					Vector3 remoteSpawn = GetDeterministicSpawn(remoteCmd.PlayerId);
+					_ecs.CreatePlayer(remoteSpawn, remoteCmd.PlayerId);
+					if (!_isHost)
+						_ecs.TagRemotePlayer(remoteCmd.PlayerId);
+					_knownPlayers[remoteCmd.PlayerId] = true;
+				}
+				var remoteInput = remoteCmd.Input;
+				remoteInput.JumpPressed = false;
+				if (!_ecs.IsPlayerDead(remoteCmd.PlayerId))
+					_ecs.SetPlayerInput(remoteCmd.PlayerId, remoteInput);
 				}
 				while (_multiplayer.TryDequeueJump(out int jumpPlayerId))
 				{
 					if (jumpPlayerId != localId)
 					{
-						if (!_knownPlayers.ContainsKey(jumpPlayerId))
-						{
-							Vector3 remoteSpawn = GetDeterministicSpawn(jumpPlayerId);
-							_ecs.CreatePlayer(remoteSpawn, jumpPlayerId);
-							_knownPlayers[jumpPlayerId] = true;
-						}
-						_pendingRemoteJumps.Add(jumpPlayerId);
+					if (!_knownPlayers.ContainsKey(jumpPlayerId))
+					{
+						Vector3 remoteSpawn = GetDeterministicSpawn(jumpPlayerId);
+						_ecs.CreatePlayer(remoteSpawn, jumpPlayerId);
+						if (!_isHost)
+							_ecs.TagRemotePlayer(jumpPlayerId);
+						_knownPlayers[jumpPlayerId] = true;
+					}
+					_pendingRemoteJumps.Add(jumpPlayerId);
 					}
 				}
 				while (_multiplayer.TryDequeueDisconnectedPlayer(out int leftId))
@@ -777,6 +786,8 @@ public partial class Game : IDisposable
 						_ecs.RemovePlayer(leftId);
 						_knownPlayers.Remove(leftId);
 						_pendingRemoteJumps.Remove(leftId);
+						_lastSentServerState.Remove(leftId);
+						_serverTargetStates.Remove(leftId);
 					}
 				}
 				while (_multiplayer.TryDequeueChat(out var chat))
@@ -784,9 +795,34 @@ public partial class Game : IDisposable
 					string name = chat.PlayerId == localId ? "You" : "Player" + chat.PlayerId;
 					_chat.AddMessage("<" + name + "> " + chat.Text, new Vector3(0.6f, 0.8f, 1f), _totalTime);
 				}
+				ProcessPlayerActions();
 				while (_multiplayer.TryDequeueBlockChange(out var blockChange))
 				{
+					if (_isHost)
+					{
+						const float MaxBlockChangeDistance = 8f;
+						int minY = VoxelWorld.MinChunkY * VoxelWorld.ChunkSize;
+						int maxY = (VoxelWorld.MaxChunkY + 1) * VoxelWorld.ChunkSize;
+						if (blockChange.Y < minY || blockChange.Y >= maxY)
+							continue;
+						if ((ushort)blockChange.Block > (ushort)BlockId.SmallRock6)
+							continue;
+						if (_ecs.PlayerExists(blockChange.PlayerId))
+						{
+							Vector3 playerPos = _ecs.GetPlayerPosition(blockChange.PlayerId);
+							Vector3 blockCenter = new Vector3(
+								blockChange.X + 0.5f,
+								blockChange.Y + 0.5f,
+								blockChange.Z + 0.5f);
+							if (Vector3.Distance(playerPos, blockCenter) > MaxBlockChangeDistance)
+								continue;
+						}
+					}
 					ApplyRemoteBlockChange(blockChange);
+				}
+				while (_multiplayer.TryDequeueItemDrop(out var itemDrop))
+				{
+					SpawnDroppedItem(itemDrop.Position, itemDrop.Block, itemDrop.Item, itemDrop.Count, itemDrop.Velocity);
 				}
 				ResolveShots();
 				while (_multiplayer.TryDequeueDamage(out var dmg) || _incomingDamageLocal.TryDequeue(out dmg))
@@ -811,27 +847,69 @@ public partial class Game : IDisposable
 				{
 					_ecs.RespawnPlayer(respawn.PlayerId, respawn.Spawn);
 				}
-				while (_multiplayer.TryDequeuePlayerState(out var state))
+			while (_multiplayer.TryDequeueServerState(out var serverState))
+			{
+				foreach (var p in serverState.Players)
 				{
-					if (state.PlayerId == localId) continue;
-					_targetStates[state.PlayerId] = state;
-				}
-				_stateSyncTimer += frameDt;
-				if (_stateSyncTimer >= StateSyncInterval)
-				{
-					_stateSyncTimer = 0f;
-					if (_isHost)
+					if (p.PlayerId == localId)
 					{
-						foreach (var kv in _ecs.Players)
-							_multiplayer.SendPlayerState(kv.Key, kv.Value.Get<CPosition>().Value, kv.Value.Get<CVelocity>().Value);
-					}
-					else
-					{
+						if (_ecs.IsPlayerDead()) continue;
 						var localPos = _ecs.GetPlayerPosition();
-						var localVel = _ecs.GetPlayerEntity().Get<CVelocity>().Value;
-						_multiplayer.SendPlayerState(localId, localPos, localVel);
+						float dist = Vector3.Distance(localPos, p.Position);
+						if (dist > ReconcileThreshold)
+						{
+							_ecs.SetPlayerPosition(localId, p.Position);
+							_ecs.SetPlayerVelocity(localId, p.Velocity);
+						}
+						continue;
 					}
+				if (!_knownPlayers.ContainsKey(p.PlayerId))
+				{
+					_ecs.CreatePlayer(p.Position, p.PlayerId);
+					if (!_isHost)
+						_ecs.TagRemotePlayer(p.PlayerId);
+					_knownPlayers[p.PlayerId] = true;
 				}
+					_serverTargetStates[p.PlayerId] = p;
+				}
+			}
+			_stateSyncTimer += frameDt;
+			if (_stateSyncTimer >= StateSyncInterval)
+			{
+				_stateSyncTimer = 0f;
+				if (_isHost)
+				{
+					var playerList = new List<ServerPlayerState>();
+					foreach (var kv in _ecs.Players)
+					{
+						var ent = kv.Value;
+						var current = new ServerPlayerState(
+							kv.Key,
+							ent.Get<CPosition>().Value,
+							ent.Get<CVelocity>().Value,
+							ent.Get<CPhysics>().IsGrounded,
+							ent.Get<CHealth>().Dead
+						);
+						bool firstSend = !_lastSentServerState.TryGetValue(kv.Key, out var prev);
+						if (firstSend)
+						{
+							playerList.Add(current);
+						}
+						else
+						{
+							bool posChanged = Vector3.Distance(current.Position, prev.Position) > StateSyncPositionThreshold;
+							bool velChanged = Vector3.Distance(current.Velocity, prev.Velocity) > StateSyncVelocityThreshold;
+							bool groundedChanged = current.IsGrounded != prev.IsGrounded;
+							bool deadChanged = current.IsDead != prev.IsDead;
+							if (posChanged || velChanged || groundedChanged || deadChanged)
+								playerList.Add(current);
+						}
+						_lastSentServerState[kv.Key] = current;
+					}
+					if (playerList.Count > 0)
+						_multiplayer.SendServerState(new ServerStatePacket(playerList.ToArray()));
+				}
+			}
 			if (_isHost)
 			{
 				TickRespawn(frameDt);
@@ -843,7 +921,7 @@ public partial class Game : IDisposable
 
 		{
 			float t = 1f - MathF.Exp(-StateSyncLerp * frameDt);
-			foreach (var kv in _targetStates)
+			foreach (var kv in _serverTargetStates)
 			{
 				int id = kv.Key;
 				if (id == localId) continue;
@@ -969,7 +1047,7 @@ public partial class Game : IDisposable
 					while (remainingDrops > 0)
 					{
 						int batchCount = System.Math.Min(remainingDrops, 64);
-						SpawnItemDrop(BlockId.Wood, center, batchCount);
+						ServerSpawnItemDrop(BlockId.Wood, center, batchCount);
 						remainingDrops -= batchCount;
 					}
 				}

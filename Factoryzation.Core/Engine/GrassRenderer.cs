@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Silk.NET.OpenGL;
 using Factoryzation.Core.Math;
 using Factoryzation.Core.World;
@@ -17,9 +18,12 @@ public sealed class GrassRenderer : IDisposable
     private EntityTrailField? _trailField;
 
     private readonly List<float> _vertices = new(8192);
-    private float[] _vertexCache = Array.Empty<float>();
 
-    private const int BladesPerBlock = 12;
+    private const int BladesPerBlockNear = 12;
+    private const int BladesPerBlockMid = 8;
+    private const int BladesPerBlockFar = 4;
+    private const float LodNearDist = 256f;
+    private const float LodMidDist = 576f;
     private const float BladeHeight = 0.4f;
     private const float BladeWidth = 0.04f;
 
@@ -202,11 +206,10 @@ public sealed class GrassRenderer : IDisposable
         }
     }
 
-    private void AppendBlade(float bx, float by, float bz, float heightMul, float seed, float angle)
+    private void AppendBladeCached(float bx, float by, float bz, float heightMul, float seed, float angle,
+        float offX, float offZ, float coherence, float restCurve)
     {
         float h = BladeHeight * heightMul;
-
-        FindNearestClump(bx, bz, out float offX, out float offZ, out float coherence, out float restCurve);
 
         EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 0.0f, offX, offZ, coherence, restCurve);
         EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
@@ -217,7 +220,7 @@ public sealed class GrassRenderer : IDisposable
         EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
     }
 
-    public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ, int range)
+    public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ, int range, Frustum frustum, Vector3 cameraPos)
     {
         _vertices.Clear();
 
@@ -225,9 +228,32 @@ public sealed class GrassRenderer : IDisposable
         int minZ = centerZ - range;
         int maxX = centerX + range;
         int maxZ = centerZ + range;
+        float camX = cameraPos.X;
+        float camZ = cameraPos.Z;
+
         for (int wx = minX; wx < maxX; wx++)
         for (int wz = minZ; wz < maxZ; wz++)
         {
+            float blockCenterX = wx + 0.5f;
+            float blockCenterZ = wz + 0.5f;
+            float dx = blockCenterX - camX;
+            float dz = blockCenterZ - camZ;
+            float distSq = dx * dx + dz * dz;
+
+            if (!frustum.IntersectsAABB(new Vector3(wx, 0, wz), new Vector3(wx + 1, 65, wz + 1)))
+                continue;
+
+            int bladesCount;
+            if (distSq < LodNearDist)
+                bladesCount = BladesPerBlockNear;
+            else if (distSq < LodMidDist)
+                bladesCount = BladesPerBlockMid;
+            else
+                bladesCount = BladesPerBlockFar;
+
+            float clumpOffX = 0, clumpOffZ = 0, clumpCoherence = 0.5f, clumpRestCurve = 0;
+            bool clumpCached = false;
+
             for (int wy = 63; wy >= 0; wy--)
             {
                 BlockId block = getWorldBlock(wx, wy, wz);
@@ -238,7 +264,13 @@ public sealed class GrassRenderer : IDisposable
                 BlockId above = getWorldBlock(wx, wy + 1, wz);
                 if (above != BlockId.Air) break;
 
-                for (int b = 0; b < BladesPerBlock; b++)
+                if (!clumpCached)
+                {
+                    FindNearestClump(blockCenterX, blockCenterZ, out clumpOffX, out clumpOffZ, out clumpCoherence, out clumpRestCurve);
+                    clumpCached = true;
+                }
+
+                for (int b = 0; b < bladesCount; b++)
                 {
                     float seed = Hash21(wx * 7 + wz * 13 + b * 37, wy * 11 + b * 59);
                     float seed2 = Hash21(wx * 19 + wz * 7 + b * 41, wy * 3 + b * 67);
@@ -253,7 +285,7 @@ public sealed class GrassRenderer : IDisposable
                     float heightMul = 0.65f + seed * 0.70f;
                     float angle = seed2 * MathF.Tau;
 
-                    AppendBlade(px, py, pz, heightMul, seed, angle);
+                    AppendBladeCached(px, py, pz, heightMul, seed, angle, clumpOffX, clumpOffZ, clumpCoherence, clumpRestCurve);
                 }
 
                 break;
@@ -316,13 +348,11 @@ public sealed class GrassRenderer : IDisposable
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
 
         int count = _vertices.Count;
-        if (_vertexCache.Length < count)
-            _vertexCache = new float[count];
-        _vertices.CopyTo(_vertexCache);
+        Span<float> span = CollectionsMarshal.AsSpan(_vertices);
 
         unsafe
         {
-            fixed (float* ptr = _vertexCache)
+            fixed (float* ptr = span)
             {
                 _gl.BufferData(BufferTargetARB.ArrayBuffer,
                     (nuint)(count * sizeof(float)),

@@ -3,6 +3,7 @@ using Factoryzation.Core.Ecs;
 using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
 using Factoryzation.Core.Models;
+using Factoryzation.Core.Networking;
 using Factoryzation.Core.World;
 using Silk.NET.Input;
 using Silk.NET.Maths;
@@ -46,6 +47,12 @@ public partial class Game
 			Ray ray = new Ray(playerEyePosition.Value, aimDir, 6f);
 			if (_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var _, out var _))
 			{
+				if (HasPendingBlockChange(hitBlock.X, hitBlock.Y, hitBlock.Z))
+				{
+					_miningTarget = null;
+					_miningProgress = 0f;
+					return;
+				}
 				if (!BlockRegistry.IsBreakable(_world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z)))
 				{
 					_miningTarget = null;
@@ -74,7 +81,15 @@ public partial class Game
 				{
 					if (leftClicked)
 					{
-						BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+						if (IsRemoteClient())
+						{
+							_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
+							_pendingBlockChanges.Add(new Vector3Int(hitBlock.X, hitBlock.Y, hitBlock.Z));
+						}
+						else
+						{
+							BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+						}
 						_miningProgress = 0f;
 					}
 					else
@@ -82,7 +97,15 @@ public partial class Game
 						_miningProgress += deltaTime;
 						if (_miningProgress >= 0.25f)
 						{
-							BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+							if (IsRemoteClient())
+							{
+								_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
+								_pendingBlockChanges.Add(new Vector3Int(hitBlock.X, hitBlock.Y, hitBlock.Z));
+							}
+							else
+							{
+								BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+							}
 							_miningProgress = 0f;
 						}
 					}
@@ -97,16 +120,27 @@ public partial class Game
 					_miningProgress += deltaTime;
 					if (_miningProgress >= miningTime)
 					{
-						BlockId brokenBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-						BlockId material = _world.GetMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z);
-						BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
-						if (_fallingTree == null || _fallingTree.ActiveCount == 0)
+						if (IsRemoteClient())
 						{
-							Vector3 center = new Vector3((float)hitBlock.X + 0.5f, (float)hitBlock.Y + 0.5f, (float)hitBlock.Z + 0.5f);
-							SpawnItemDrop(brokenBlock, center, 1);
-							if (BlockClassifier.IsCoverTarget(brokenBlock) && material != BlockId.Air)
+							_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
+							_pendingBlockChanges.Add(new Vector3Int(hitBlock.X, hitBlock.Y, hitBlock.Z));
+						}
+						else
+						{
+							BlockId brokenBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+							BlockId material = _world.GetMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z);
+							BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+							if (_fallingTree == null || _fallingTree.ActiveCount == 0)
 							{
-								SpawnItemDrop(material, center, 1);
+								Vector3 center = new Vector3((float)hitBlock.X + 0.5f, (float)hitBlock.Y + 0.5f, (float)hitBlock.Z + 0.5f);
+								if (!_isMultiplayer || _isHost)
+								{
+									ServerSpawnItemDrop(brokenBlock, center, 1);
+									if (BlockClassifier.IsCoverTarget(brokenBlock) && material != BlockId.Air)
+									{
+										ServerSpawnItemDrop(material, center, 1);
+									}
+								}
 							}
 						}
 						_miningTarget = null;
@@ -129,6 +163,11 @@ public partial class Game
 		{
 			return;
 		}
+		if (IsRemoteClient())
+		{
+			_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Use, _selectedSlot));
+			return;
+		}
 		Ray placeRay = new Ray(playerEyePosition.Value, aimDir, 6f);
 		if (!_world.Raycast(placeRay.Origin, placeRay.Direction, placeRay.MaxDistance, out var placeHit, out var placeNormal, out var placePoint))
 		{
@@ -139,7 +178,7 @@ public partial class Game
 		{
 			ushort variant = _world.GetVariant(placeHit.X, placeHit.Y, placeHit.Z);
 			ushort toggledVariant = (ushort)(variant ^ 2);
-			_world.SetBlockWithVariant(placeHit.X, placeHit.Y, placeHit.Z, hitBlockType, toggledVariant);
+			RequestBlockChange(placeHit.X, placeHit.Y, placeHit.Z, hitBlockType, toggledVariant, false);
 			BlockId otherDoorBlock = ((hitBlockType == BlockId.DoorDown) ? BlockId.DoorUp : BlockId.DoorDown);
 			int wy = ((hitBlockType == BlockId.DoorDown) ? (placeHit.Y + 1) : (placeHit.Y - 1));
 			BlockId adjacentBlock = _world.GetBlock(placeHit.X, wy, placeHit.Z);
@@ -147,7 +186,7 @@ public partial class Game
 			{
 				ushort adjacentVariant = _world.GetVariant(placeHit.X, wy, placeHit.Z);
 				ushort toggledAdjacentVariant = (ushort)(adjacentVariant ^ 2);
-				_world.SetBlockWithVariant(placeHit.X, wy, placeHit.Z, otherDoorBlock, toggledAdjacentVariant);
+				RequestBlockChange(placeHit.X, wy, placeHit.Z, otherDoorBlock, toggledAdjacentVariant, false);
 			}
 			return;
 		}
@@ -165,7 +204,7 @@ public partial class Game
 				{
 					if (BlockClassifier.IsCoverMaterial(selectedBlock) && _world.GetMaterial(placeHit.X, placeHit.Y, placeHit.Z) == BlockId.Air)
 					{
-						_world.SetBlockMaterial(placeHit.X, placeHit.Y, placeHit.Z, selectedBlock);
+						RequestBlockChange(placeHit.X, placeHit.Y, placeHit.Z, selectedBlock, 0, true);
 						_inventory.ConsumeBlock(_selectedSlot);
 					}
 					return;
@@ -312,8 +351,8 @@ public partial class Game
 				float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
 				doorVariant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)1) : ((ushort)0));
 			}
-			_world.SetBlockWithVariant(placeX, placeY, placeZ, BlockId.DoorDown, doorVariant);
-			_world.SetBlockWithVariant(placeX, placeY + 1, placeZ, BlockId.DoorUp, doorVariant);
+			RequestBlockChange(placeX, placeY, placeZ, BlockId.DoorDown, doorVariant, false);
+			RequestBlockChange(placeX, placeY + 1, placeZ, BlockId.DoorUp, doorVariant, false);
 			break;
 		}
 		case BlockId.HorizontalPlate:
@@ -332,7 +371,7 @@ public partial class Game
 				float topOffset = placePoint.Y - (float)placeHit.Y;
 				plateVariant = ((topOffset > 0.5f) ? ((ushort)1) : ((ushort)0));
 			}
-			_world.SetBlockWithVariant(placeX, placeY, placeZ, selectedBlock, plateVariant);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false);
 			break;
 		}
 		case BlockId.VerticalPlate:
@@ -360,7 +399,7 @@ public partial class Game
 				float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
 				plateVariant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)((offsetZ < 0f) ? 2 : 3)) : ((!(offsetX < 0f)) ? ((ushort)1) : ((ushort)0)));
 			}
-			_world.SetBlockWithVariant(placeX, placeY, placeZ, selectedBlock, plateVariant);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false);
 			break;
 		}
 		case BlockId.Stair:
@@ -368,14 +407,19 @@ public partial class Game
 			bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);
 			ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, aimDir, stairUpsideDown);
 			ushort stairVariant = (ushort)(stairDir | (stairUpsideDown ? 16 : 0));
-			_world.SetBlockWithVariant(placeX, placeY, placeZ, selectedBlock, stairVariant);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, stairVariant, false);
 			break;
 		}
 		default:
-			_world.SetBlock(placeX, placeY, placeZ, selectedBlock);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, 0, false);
 			break;
 		}
 		_inventory.ConsumeBlock(_selectedSlot);
+	}
+
+	private bool IsRemoteClient()
+	{
+		return _isMultiplayer && _multiplayer != null && !_isHost;
 	}
 
 }

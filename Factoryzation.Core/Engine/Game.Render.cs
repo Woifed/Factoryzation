@@ -61,7 +61,7 @@ public partial class Game
 			CEyePosition grassEyePos = _ecs.GetPlayerEyePosition();
 			int grassPX = (int)MathF.Floor(grassEyePos.Value.X);
 			int grassPZ = (int)MathF.Floor(grassEyePos.Value.Z);
-			_renderer.RebuildGrass((wx2, wy2, wz2) => _world.GetBlock(wx2, wy2, wz2), _totalTime, grassPX, grassPZ);
+			_renderer.RebuildGrass((wx2, wy2, wz2) => _world.GetBlock(wx2, wy2, wz2), _totalTime, grassPX, grassPZ, grassEyePos.Value);
 			}
 				else
 				{

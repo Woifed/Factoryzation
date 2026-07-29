@@ -173,13 +173,40 @@ public partial class Game
 		if (_applyingRemoteBlockChange) return;
 		if (_isMultiplayer && _multiplayer != null && _isHost)
 		{
-			_multiplayer.SendBlockChange(new BlockChangePacket(x, y, z, block, variant, isMaterial));
+			_multiplayer.SendBlockChange(new BlockChangePacket(_multiplayer.LocalPlayerId, x, y, z, block, variant, isMaterial));
 		}
 	}
 
 	private void ApplyRemoteBlockChange(BlockChangePacket block)
 	{
 		if (_world == null) return;
+		if (_isHost && block.Block == BlockId.Air && !block.IsMaterial)
+		{
+			BlockId oldBlock = _world.GetBlock(block.X, block.Y, block.Z);
+			BlockId oldMaterial = _world.GetMaterial(block.X, block.Y, block.Z);
+			_applyingRemoteBlockChange = true;
+			try
+			{
+				if (block.IsMaterial)
+					_world.SetBlockMaterial(block.X, block.Y, block.Z, block.Block);
+				else if (block.Variant != 0 || block.Block == BlockId.Air)
+					_world.SetBlockWithVariant(block.X, block.Y, block.Z, block.Block, block.Variant);
+				else
+					_world.SetBlock(block.X, block.Y, block.Z, block.Block);
+			}
+			finally
+			{
+				_applyingRemoteBlockChange = false;
+			}
+			_pendingBlockChanges.Remove(new Vector3Int(block.X, block.Y, block.Z));
+			Vector3 center = new Vector3((float)block.X + 0.5f, (float)block.Y + 0.5f, (float)block.Z + 0.5f);
+			ServerSpawnItemDrop(oldBlock, center, 1);
+			if (BlockClassifier.IsCoverTarget(oldBlock) && oldMaterial != BlockId.Air)
+			{
+				ServerSpawnItemDrop(oldMaterial, center, 1);
+			}
+			return;
+		}
 		_applyingRemoteBlockChange = true;
 		try
 		{
@@ -194,6 +221,30 @@ public partial class Game
 		{
 			_applyingRemoteBlockChange = false;
 		}
+		_pendingBlockChanges.Remove(new Vector3Int(block.X, block.Y, block.Z));
+	}
+
+	private void RequestBlockChange(int x, int y, int z, BlockId block, ushort variant, bool isMaterial)
+	{
+		if (_isMultiplayer && _multiplayer != null && !_isHost)
+			return;
+		ApplyBlockChangeDirect(x, y, z, block, variant, isMaterial);
+	}
+
+	private void ApplyBlockChangeDirect(int x, int y, int z, BlockId block, ushort variant, bool isMaterial)
+	{
+		if (_world == null) return;
+		if (isMaterial)
+			_world.SetBlockMaterial(x, y, z, block);
+		else if (variant != 0 || block == BlockId.Air)
+			_world.SetBlockWithVariant(x, y, z, block, variant);
+		else
+			_world.SetBlock(x, y, z, block);
+	}
+
+	private bool HasPendingBlockChange(int x, int y, int z)
+	{
+		return _pendingBlockChanges.Contains(new Vector3Int(x, y, z));
 	}
 
 	private void StartMultiplayer(bool host, string ip, int port)
@@ -202,7 +253,8 @@ public partial class Game
 		_isMultiplayer = true;
 		_isHost = host;
 		_knownPlayers.Clear();
-		_knownPlayers[0] = true;
+		if (host)
+			_knownPlayers[0] = true;
 		_pendingRemoteJumps.Clear();
 		_pendingLocalJump = false;
 		_multiplayer = new MultiplayerPeer(host);
@@ -247,5 +299,309 @@ public partial class Game
 		{
 			_mouse.Cursor.CursorMode = CursorMode.Normal;
 		}
+	}
+
+	private void ProcessPlayerActions()
+	{
+		if (_multiplayer == null || !_isHost || _ecs == null || _world == null) return;
+		while (_multiplayer.TryDequeueAction(out var action))
+		{
+			if (!_ecs.PlayerExists(action.PlayerId)) continue;
+			if (_ecs.IsPlayerDead(action.PlayerId)) continue;
+			switch (action.Action)
+			{
+				case PlayerActionType.Break:
+					ServerProcessBreak(action.PlayerId);
+					break;
+				case PlayerActionType.Use:
+					ServerProcessUse(action.PlayerId, action.SelectedSlot);
+					break;
+			}
+		}
+	}
+
+	private void ServerProcessBreak(int playerId)
+	{
+		if (_ecs == null || _world == null) return;
+		CEyePosition eye = _ecs.GetPlayerEyePosition(playerId);
+		CMoveInput input = _ecs.GetPlayerInput(playerId);
+		CGravity gravity = _ecs.GetPlayerGravity(playerId);
+		Vector3 aimDir = CameraSyncSystem.GetOrientation(input, -gravity.Dir).Forward;
+		Ray ray = new Ray(eye.Value, aimDir, 6f);
+		if (!_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var _, out var _))
+			return;
+		Vector3 playerPos = _ecs.GetPlayerPosition(playerId);
+		Vector3 blockCenter = new Vector3(hitBlock.X + 0.5f, hitBlock.Y + 0.5f, hitBlock.Z + 0.5f);
+		if (Vector3.Distance(playerPos, blockCenter) > 8f)
+			return;
+		BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+		if (!BlockRegistry.IsBreakable(block))
+			return;
+		if (BlockClassifier.IsRoot(block) && _gameMode != GameMode.Creative)
+			return;
+		if (_gameMode != GameMode.Creative && BlockClassifier.IsTreeWood(block) && HasAdjacentRoots(hitBlock.X, hitBlock.Y, hitBlock.Z))
+			return;
+		BlockId brokenBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
+		BlockId material = _world.GetMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z);
+		BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+		if (_fallingTree == null || _fallingTree.ActiveCount == 0)
+		{
+			Vector3 center = new Vector3((float)hitBlock.X + 0.5f, (float)hitBlock.Y + 0.5f, (float)hitBlock.Z + 0.5f);
+			ServerSpawnItemDrop(brokenBlock, center, 1);
+			if (BlockClassifier.IsCoverTarget(brokenBlock) && material != BlockId.Air)
+			{
+				ServerSpawnItemDrop(material, center, 1);
+			}
+		}
+	}
+
+	private void ServerProcessUse(int playerId, int selectedSlot)
+	{
+		if (_ecs == null || _world == null) return;
+		CEyePosition eye = _ecs.GetPlayerEyePosition(playerId);
+		CMoveInput input = _ecs.GetPlayerInput(playerId);
+		CGravity gravity = _ecs.GetPlayerGravity(playerId);
+		Vector3 aimDir = CameraSyncSystem.GetOrientation(input, -gravity.Dir).Forward;
+		Ray ray = new Ray(eye.Value, aimDir, 6f);
+		if (!_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var placeHit, out var placeNormal, out var placePoint))
+			return;
+		Vector3 playerPos = _ecs.GetPlayerPosition(playerId);
+		Vector3 blockCenter = new Vector3(placeHit.X + 0.5f, placeHit.Y + 0.5f, placeHit.Z + 0.5f);
+		if (Vector3.Distance(playerPos, blockCenter) > 8f)
+			return;
+		Entity? entity = _ecs.GetPlayerEntity(playerId);
+		if (entity == null) return;
+		Inventory inventory = entity.Value.Get<CInventory>().Value;
+		if (inventory == null) return;
+		BlockId hitBlockType = _world.GetBlock(placeHit.X, placeHit.Y, placeHit.Z);
+		if (BlockClassifier.IsDoor(hitBlockType))
+		{
+			ushort variant = _world.GetVariant(placeHit.X, placeHit.Y, placeHit.Z);
+			ushort toggledVariant = (ushort)(variant ^ 2);
+			RequestBlockChange(placeHit.X, placeHit.Y, placeHit.Z, hitBlockType, toggledVariant, false);
+			BlockId otherDoorBlock = ((hitBlockType == BlockId.DoorDown) ? BlockId.DoorUp : BlockId.DoorDown);
+			int wy = ((hitBlockType == BlockId.DoorDown) ? (placeHit.Y + 1) : (placeHit.Y - 1));
+			BlockId adjacentBlock = _world.GetBlock(placeHit.X, wy, placeHit.Z);
+			if (adjacentBlock == otherDoorBlock)
+			{
+				ushort adjacentVariant = _world.GetVariant(placeHit.X, wy, placeHit.Z);
+				ushort toggledAdjacentVariant = (ushort)(adjacentVariant ^ 2);
+				RequestBlockChange(placeHit.X, wy, placeHit.Z, otherDoorBlock, toggledAdjacentVariant, false);
+			}
+			return;
+		}
+		BlockId selectedBlock = inventory.GetBlock(selectedSlot);
+		if (BlockClassifier.IsCoverTarget(hitBlockType))
+		{
+			if (!input.CrouchHeld)
+			{
+				if (!inventory.HasBlock(selectedSlot))
+					return;
+				if (!BlockClassifier.IsCoverTarget(selectedBlock))
+				{
+					if (BlockClassifier.IsCoverMaterial(selectedBlock) && _world.GetMaterial(placeHit.X, placeHit.Y, placeHit.Z) == BlockId.Air)
+					{
+						RequestBlockChange(placeHit.X, placeHit.Y, placeHit.Z, selectedBlock, 0, true);
+						inventory.ConsumeBlock(selectedSlot);
+					}
+					return;
+				}
+			}
+		}
+		int placeX = placeHit.X + placeNormal.X;
+		int placeY = placeHit.Y + placeNormal.Y;
+		int placeZ = placeHit.Z + placeNormal.Z;
+		bool wouldIntersectPlayer = false;
+		if (selectedBlock != BlockId.Air && inventory.HasBlock(selectedSlot))
+		{
+			BlockHitbox hitbox = BlockRegistry.GetHitbox(selectedBlock);
+			ushort variant = 0;
+			switch (selectedBlock)
+			{
+				case BlockId.DoorDown:
+				{
+					if ((float)placeNormal.X > 0.5f || (float)placeNormal.X < -0.5f)
+					{
+						variant = 0;
+						break;
+					}
+					if ((float)placeNormal.Z > 0.5f || (float)placeNormal.Z < -0.5f)
+					{
+						variant = 1;
+						break;
+					}
+					float offsetX = placePoint.X - ((float)placeHit.X + 0.5f);
+					float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
+					variant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)1) : ((ushort)0));
+					break;
+				}
+				case BlockId.HorizontalPlate:
+				{
+					if ((float)placeNormal.Y > 0.5f)
+					{
+						variant = 0;
+						break;
+					}
+					if ((float)placeNormal.Y < -0.5f)
+					{
+						variant = 1;
+						break;
+					}
+					float topOffset = placePoint.Y - (float)placeHit.Y;
+					variant = ((topOffset > 0.5f) ? ((ushort)1) : ((ushort)0));
+					break;
+				}
+				case BlockId.VerticalPlate:
+				{
+					if ((float)placeNormal.X > 0.5f)
+					{
+						variant = 0;
+						break;
+					}
+					if ((float)placeNormal.X < -0.5f)
+					{
+						variant = 1;
+						break;
+					}
+					if ((float)placeNormal.Z > 0.5f)
+					{
+						variant = 2;
+						break;
+					}
+					if ((float)placeNormal.Z < -0.5f)
+					{
+						variant = 3;
+						break;
+					}
+					float offsetX = placePoint.X - ((float)placeHit.X + 0.5f);
+					float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
+					variant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)((offsetZ < 0f) ? 2 : 3)) : ((!(offsetX < 0f)) ? ((ushort)1) : ((ushort)0)));
+					break;
+				}
+				case BlockId.Stair:
+				{
+					bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);
+					ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, aimDir, stairUpsideDown);
+					variant = (ushort)(stairDir | (stairUpsideDown ? 16 : 0));
+					break;
+				}
+			}
+			IReadOnlyList<AABB> subBoxes = hitbox.GetLocalAABBs(variant);
+			Vector3 placedCenter = new Vector3(placeX, placeY, placeZ);
+			AABB playerBoundingBox = GetPlayerBoundingBoxForPlayer(playerId);
+			foreach (AABB subBox in subBoxes)
+			{
+				AABB other = new AABB(placedCenter + subBox.Min, placedCenter + subBox.Max);
+				if (playerBoundingBox.Intersects(other))
+				{
+					wouldIntersectPlayer = true;
+					break;
+				}
+			}
+			if (!wouldIntersectPlayer && selectedBlock == BlockId.DoorDown)
+			{
+				Vector3 placedCenterUp = new Vector3(placeX, placeY + 1, placeZ);
+				IReadOnlyList<AABB> upperSubBoxes = BlockRegistry.GetHitbox(BlockId.DoorUp).GetLocalAABBs(variant);
+				foreach (AABB subBox in upperSubBoxes)
+				{
+					AABB adjacentBlockAabb = new AABB(placedCenterUp + subBox.Min, placedCenterUp + subBox.Max);
+					if (playerBoundingBox.Intersects(adjacentBlockAabb))
+					{
+						wouldIntersectPlayer = true;
+						break;
+					}
+				}
+			}
+		}
+		if (wouldIntersectPlayer || selectedBlock == BlockId.Air || !inventory.HasBlock(selectedSlot) || !BlockClassifier.IsReplaceable(_world.GetBlock(placeX, placeY, placeZ)))
+			return;
+		switch (selectedBlock)
+		{
+			case BlockId.DoorDown:
+			{
+				if (!BlockClassifier.IsReplaceable(_world.GetBlock(placeX, placeY + 1, placeZ)))
+					return;
+				ushort doorVariant;
+				if ((float)placeNormal.X > 0.5f)
+					doorVariant = 0;
+				else if ((float)placeNormal.X < -0.5f)
+					doorVariant = 0;
+				else if ((float)placeNormal.Z > 0.5f)
+					doorVariant = 1;
+				else if ((float)placeNormal.Z < -0.5f)
+					doorVariant = 1;
+				else
+				{
+					float offsetX = placePoint.X - ((float)placeHit.X + 0.5f);
+					float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
+					doorVariant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)1) : ((ushort)0));
+				}
+				RequestBlockChange(placeX, placeY, placeZ, BlockId.DoorDown, doorVariant, false);
+				RequestBlockChange(placeX, placeY + 1, placeZ, BlockId.DoorUp, doorVariant, false);
+				break;
+			}
+			case BlockId.HorizontalPlate:
+			{
+				ushort plateVariant;
+				if ((float)placeNormal.Y > 0.5f)
+					plateVariant = 0;
+				else if ((float)placeNormal.Y < -0.5f)
+					plateVariant = 1;
+				else
+				{
+					float topOffset = placePoint.Y - (float)placeHit.Y;
+					plateVariant = ((topOffset > 0.5f) ? ((ushort)1) : ((ushort)0));
+				}
+				RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false);
+				break;
+			}
+			case BlockId.VerticalPlate:
+			{
+				ushort plateVariant;
+				if ((float)placeNormal.X > 0.5f)
+					plateVariant = 0;
+				else if ((float)placeNormal.X < -0.5f)
+					plateVariant = 1;
+				else if ((float)placeNormal.Z > 0.5f)
+					plateVariant = 2;
+				else if ((float)placeNormal.Z < -0.5f)
+					plateVariant = 3;
+				else
+				{
+					float offsetX = placePoint.X - ((float)placeHit.X + 0.5f);
+					float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
+					plateVariant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)((offsetZ < 0f) ? 2 : 3)) : ((!(offsetX < 0f)) ? ((ushort)1) : ((ushort)0)));
+				}
+				RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false);
+				break;
+			}
+			case BlockId.Stair:
+			{
+				bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);
+				ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, aimDir, stairUpsideDown);
+				ushort stairVariant = (ushort)(stairDir | (stairUpsideDown ? 16 : 0));
+				RequestBlockChange(placeX, placeY, placeZ, selectedBlock, stairVariant, false);
+				break;
+			}
+			default:
+				RequestBlockChange(placeX, placeY, placeZ, selectedBlock, 0, false);
+				break;
+		}
+		inventory.ConsumeBlock(selectedSlot);
+	}
+
+	private AABB GetPlayerBoundingBoxForPlayer(int playerId)
+	{
+		if (_ecs == null) return new AABB(Vector3.Zero, Vector3.Zero);
+		Entity? entity = _ecs.GetPlayerEntity(playerId);
+		if (entity == null) return new AABB(Vector3.Zero, Vector3.Zero);
+		var pos = entity.Value.Get<CPosition>();
+		var moveInput = entity.Value.Get<CMoveInput>();
+		var scale = entity.Value.Get<CPlayerScale>();
+		var gravity = entity.Value.Get<CGravity>();
+		float s = scale.Value;
+		float height = (moveInput.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * s;
+		float width = CollisionSystem.DefaultWidth * s;
+		return CollisionSystem.GetBoundingBox(pos.Value, width, height, gravity.Dir);
 	}
 }

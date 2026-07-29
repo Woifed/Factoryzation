@@ -17,7 +17,8 @@ public static class CollisionSystem
     public const float StepHeight = 0.6f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput, CParkour, CPlayerScale, CGravity>();
+        .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput, CParkour, CPlayerScale, CGravity>()
+        .WithNone<CRemotePlayer>();
 
     public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld)
     {
@@ -130,7 +131,7 @@ public static class CollisionSystem
         for (int wz = wMinZ; wz <= wMaxZ; wz++)
         {
             BlockId blockId = world.GetBlock(wx, wy, wz);
-            if (!BlockRegistry.IsSolid(blockId)) continue;
+            if (!BlockRegistry.HasCollision(blockId)) continue;
 
             var hitbox = BlockRegistry.GetHitbox(blockId);
             ushort variant = world.GetVariant(wx, wy, wz);
@@ -163,7 +164,7 @@ public static class CollisionSystem
                 for (int cz = cMinZ; cz <= cMaxZ && !hasCeiling; cz++)
                 {
                     BlockId ceilBlock = world.GetBlock(cx, cy, cz);
-                    if (BlockRegistry.IsSolid(ceilBlock))
+                    if (BlockRegistry.HasCollision(ceilBlock))
                         hasCeiling = true;
                 }
 
@@ -195,7 +196,7 @@ public static class CollisionSystem
         for (int wz = wMinZ; wz <= wMaxZ; wz++)
         {
             BlockId blockId = world.GetBlock(wx, wy, wz);
-            if (!BlockRegistry.IsSolid(blockId)) continue;
+            if (!BlockRegistry.HasCollision(blockId)) continue;
 
             var hitbox = BlockRegistry.GetHitbox(blockId);
             ushort variant = world.GetVariant(wx, wy, wz);
@@ -226,7 +227,7 @@ public static class CollisionSystem
         for (int wz = wMinZ; wz <= wMaxZ; wz++)
         {
             BlockId blockId = world.GetBlock(wx, wy, wz);
-            if (!BlockRegistry.IsSolid(blockId)) continue;
+            if (!BlockRegistry.HasCollision(blockId)) continue;
 
             var hitbox = BlockRegistry.GetHitbox(blockId);
             ushort variant = world.GetVariant(wx, wy, wz);

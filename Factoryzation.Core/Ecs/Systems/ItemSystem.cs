@@ -128,7 +128,7 @@ public static class ItemSystem
         for (int z = minZ; z <= maxZ; z++)
         {
             BlockId b = world.GetBlock(x, y, z);
-            if (BlockRegistry.IsSolid(b)) return true;
+            if (BlockRegistry.HasCollision(b)) return true;
         }
         return false;
     }

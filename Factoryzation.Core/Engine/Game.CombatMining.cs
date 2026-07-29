@@ -267,17 +267,17 @@ public partial class Game
 		BlockId block = _world.GetBlock(x, y, z);
 		if (BlockClassifier.IsDoor(block))
 		{
-			_world.SetBlock(x, y, z, BlockId.Air);
+			RequestBlockChange(x, y, z, BlockId.Air, 0, false);
 			BlockId blockId = ((block == BlockId.DoorDown) ? BlockId.DoorUp : BlockId.DoorDown);
 			int wy = ((block == BlockId.DoorDown) ? (y + 1) : (y - 1));
 			if (_world.GetBlock(x, wy, z) == blockId)
 			{
-				_world.SetBlock(x, wy, z, BlockId.Air);
+				RequestBlockChange(x, wy, z, BlockId.Air, 0, false);
 			}
 		}
 		else if (BlockClassifier.IsRoot(block))
 		{
-			_world.SetBlock(x, y, z, BlockId.Air);
+			RequestBlockChange(x, y, z, BlockId.Air, 0, false);
 		}
 		else if (!BlockClassifier.IsTreeWood(block) || !HasAdjacentRoots(x, y, z))
 		{
@@ -287,7 +287,7 @@ public partial class Game
 			}
 			else
 			{
-				_world.SetBlock(x, y, z, BlockId.Air);
+				RequestBlockChange(x, y, z, BlockId.Air, 0, false);
 			}
 		}
 	}
@@ -300,6 +300,22 @@ public partial class Game
 			float z = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
 			float y = 3f + (float)Random.Shared.NextDouble() * 1.5f;
 			SpawnDroppedItem(center, block, ItemId.None, count, new Vector3(x, y, z));
+		}
+	}
+
+	private void ServerSpawnItemDrop(BlockId block, Vector3 center, int count)
+	{
+		if (block != BlockId.Air && _ecs != null)
+		{
+			float x = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
+			float z = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
+			float y = 3f + (float)Random.Shared.NextDouble() * 1.5f;
+			Vector3 velocity = new Vector3(x, y, z);
+			SpawnDroppedItem(center, block, ItemId.None, count, velocity);
+			if (_isMultiplayer && _multiplayer != null)
+			{
+				_multiplayer.SendItemDrop(new ItemDropPacket(center, block, ItemId.None, count, velocity));
+			}
 		}
 	}
 
@@ -366,6 +382,8 @@ public partial class Game
 			float y = 3.5f;
 			Vector3 velocity = new Vector3(x, y, z);
 			SpawnDroppedItem(position, block, item, count, velocity);
+			if (_isMultiplayer && _multiplayer != null)
+				_multiplayer.SendItemDrop(new ItemDropPacket(position, block, item, count, velocity));
 		}
 	}
 

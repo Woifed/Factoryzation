@@ -25,7 +25,8 @@ public static class CameraSyncSystem
     private const float TiltSmoothOut = 5f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour, CPlayerScale, CGravity>();
+        .WithAll<CPlayerTag, CPosition, CCamera, CMoveInput, CEyePosition, CCameraMatrices, CParkour, CPlayerScale, CGravity>()
+        .WithNone<CRemotePlayer>();
 
     public static void Update(ArchWorld world, float dt, float aspectRatio)
     {

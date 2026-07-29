@@ -7,7 +7,8 @@ namespace Factoryzation.Core.Ecs;
 public static class JumpSystem
 {
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
-        .WithAll<CPlayerTag, CVelocity, CPhysics, CParkour>();
+        .WithAll<CPlayerTag, CVelocity, CPhysics, CParkour>()
+        .WithNone<CRemotePlayer>();
 
     public static void Update(ArchWorld world, float dt)
     {
