@@ -43,7 +43,7 @@ public sealed class RainRenderer : IDisposable
     private int _densityLoc;
     private int _colorLoc;
     private int _alphaLoc;
-    private int _fogDistLoc;
+    private int _atmosphereDistLoc;
     private int _heightTexLoc;
 
     private const int ParticleCount = 20000;
@@ -74,7 +74,7 @@ public sealed class RainRenderer : IDisposable
         _densityLoc = _gl.GetUniformLocation(_program, "uDensity");
         _colorLoc = _gl.GetUniformLocation(_program, "uColor");
         _alphaLoc = _gl.GetUniformLocation(_program, "uAlpha");
-        _fogDistLoc = _gl.GetUniformLocation(_program, "uFogDistance");
+        _atmosphereDistLoc = _gl.GetUniformLocation(_program, "uAtmosphereDistance");
         _heightTexLoc = _gl.GetUniformLocation(_program, "uHeightTex");
 
         _columnTop = new float[VoxelRes * VoxelRes];
@@ -140,7 +140,7 @@ public sealed class RainRenderer : IDisposable
     // speed    - fall speed of the drops (world units / sec)
     // density  - fraction of drops drawn, 0..1
     // wind     - horizontal wind velocity (x, z) in world units / sec
-    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 camCenter, float fogDistance, float dt, float speed, float density, Vector2 wind, VoxelWorld? world, float streakScale = 1f)
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 camCenter, float atmosphereDistance, float dt, float speed, float density, Vector2 wind, VoxelWorld? world, float streakScale = 1f)
     {
         // Integrate motion so changes in speed/wind never cause jumps.
         _fall = (_fall + speed * dt) % BoxSize;
@@ -171,7 +171,7 @@ public sealed class RainRenderer : IDisposable
         _gl.Uniform1(_densityLoc, density);
         _gl.Uniform3(_colorLoc, new Vector3(0.75f, 0.85f, 0.95f));
         _gl.Uniform1(_alphaLoc, 0.45f);
-        _gl.Uniform1(_fogDistLoc, fogDistance);
+        _gl.Uniform1(_atmosphereDistLoc, atmosphereDistance);
 
         _gl.ActiveTexture(TextureUnit.Texture0);
         _gl.BindTexture(TextureTarget.Texture2D, _heightTex);

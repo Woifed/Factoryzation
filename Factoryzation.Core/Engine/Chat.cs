@@ -40,12 +40,6 @@ public sealed class Chat
         Input = "";
     }
 
-    public void Toggle()
-    {
-        if (IsOpen) Close();
-        else Open();
-    }
-
     public void AppendChar(char c)
     {
         if (Input.Length < MaxInputLength)

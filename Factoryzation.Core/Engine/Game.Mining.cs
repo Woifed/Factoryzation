@@ -6,7 +6,6 @@ using Factoryzation.Core.Models;
 using Factoryzation.Core.Networking;
 using Factoryzation.Core.World;
 using Silk.NET.Input;
-using Silk.NET.Maths;
 
 namespace Factoryzation.Core.Engine;
 

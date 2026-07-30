@@ -137,7 +137,7 @@ public sealed class GLRenderer : IDisposable
         _grassRenderer?.Rebuild(getWorldBlock, centerX, centerZ, GrassDistance * 32, _frustum, cameraPos);
     }
 
-    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f, Vector3 playerPos = default)
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f, Vector3 playerPos = default)
     {
         _sceneFbo!.Bind();
         _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
@@ -152,8 +152,8 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetView(view);
         _worldShader.SetProjection(projection);
         _worldShader.SetLightDir(lightDir);
-        _worldShader.SetFogColor(fogColor);
-        _worldShader.SetFogDistance(fogDistance);
+        _worldShader.SetAtmosphereColor(atmosphereColor);
+        _worldShader.SetAtmosphereDistance(atmosphereDistance);
         Matrix4x4.Invert(view, out var invViewMain);
         _cameraPos = invViewMain.Translation;
         _worldShader.SetCameraPos(_cameraPos);
@@ -199,7 +199,6 @@ public sealed class GLRenderer : IDisposable
         if (GrassDistance > 0 && _grassRenderer != null)
         {
             float grassBrightness = 1.0f - MathHelper.Clamp((ambient - 0.03f) / (0.4f - 0.03f), 0f, 1f) * 0.3f;
-            Matrix4x4.Invert(view, out var invViewGrass);
             _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation, ambient, diffuse, grassBrightness);
         }
 
@@ -213,14 +212,14 @@ public sealed class GLRenderer : IDisposable
         _sceneFbo.BlitDepth();
     }
 
-    public void RenderFallingBlocks(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur = 0f)
+    public void RenderFallingBlocks(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur = 0f)
     {
-        _fallingBlockRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, fogColor, fogDistance, time, blocks, ambient, diffuse, rainBlur);
+        _fallingBlockRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, atmosphereColor, atmosphereDistance, time, blocks, ambient, diffuse, rainBlur);
     }
 
-    public void RenderDroppedItems(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<CDroppedItemRender> items, float ambient, float diffuse, float rainBlur = 0f)
+    public void RenderDroppedItems(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<CDroppedItemRender> items, float ambient, float diffuse, float rainBlur = 0f)
     {
-        _droppedItemRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, fogColor, fogDistance, time, items, ambient, diffuse, rainBlur);
+        _droppedItemRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, atmosphereColor, atmosphereDistance, time, items, ambient, diffuse, rainBlur);
     }
 
     public void RenderCrosshair()

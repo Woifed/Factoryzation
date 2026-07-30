@@ -95,13 +95,6 @@ public static class ItemRegistry
 
     public static bool IsGun(ItemId id) => _guns.ContainsKey(id);
 
-    public static GunData GetGun(ItemId id)
-    {
-        if (_guns.TryGetValue(id, out var gun))
-            return gun;
-        return default;
-    }
-
     public static int GetMagazineSize(ItemId id)
     {
         if (_guns.TryGetValue(id, out var gun))
@@ -115,8 +108,6 @@ public static class ItemRegistry
             return data;
         return default;
     }
-
-    public static bool Exists(ItemId id) => _items.ContainsKey(id);
 
     public static ItemId[] GetAllItemIds()
     {

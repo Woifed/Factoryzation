@@ -6,7 +6,6 @@ using Factoryzation.Core.Models;
 using Factoryzation.Core.Networking;
 using Factoryzation.Core.World;
 using Silk.NET.Input;
-using Silk.NET.Maths;
 
 namespace Factoryzation.Core.Engine;
 
@@ -31,15 +30,6 @@ public partial class Game
             return 4f;
         }
         return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).AttackSpeed;
-    }
-
-    private float GetHeldWeaponDamage()
-    {
-        if (_inventory == null || !_inventory.IsItem(_selectedSlot))
-        {
-            return 10f;
-        }
-        return ItemRegistry.Get(_inventory.GetItem(_selectedSlot)).Damage;
     }
 
 	private void HandleWeaponActions(float deltaTime, bool leftDown, bool leftClicked, bool rightDown, bool rightClicked)
@@ -289,17 +279,6 @@ public partial class Game
 			{
 				RequestBlockChange(x, y, z, BlockId.Air, 0, false);
 			}
-		}
-	}
-
-	private void SpawnItemDrop(BlockId block, Vector3 center, int count)
-	{
-		if (block != BlockId.Air && _ecs != null)
-		{
-			float x = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
-			float z = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
-			float y = 3f + (float)Random.Shared.NextDouble() * 1.5f;
-			SpawnDroppedItem(center, block, ItemId.None, count, new Vector3(x, y, z));
 		}
 	}
 

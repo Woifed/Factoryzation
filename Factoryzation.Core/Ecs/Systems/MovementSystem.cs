@@ -351,29 +351,4 @@ public static class MovementSystem
             parkour.JumpCount++;
         }
     }
-
-    private static Vector3 GetWallPushDirection(Vector3 position, VoxelWorld voxelWorld)
-    {
-        Vector3 push = Vector3.Zero;
-        Vector3[] directions = { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitZ, -Vector3.UnitZ };
-
-        foreach (var dir in directions)
-        {
-            Vector3 checkPos = position + dir * WallDetectRadius;
-            int bx = (int)MathF.Floor(checkPos.X);
-            int by = (int)MathF.Floor(checkPos.Y);
-            int bz = (int)MathF.Floor(checkPos.Z);
-
-            if (BlockRegistry.HasCollision(voxelWorld.GetBlock(bx, by, bz)) && BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by, bz)) ||
-                BlockRegistry.HasCollision(voxelWorld.GetBlock(bx, by + 1, bz)) && BlockRegistry.IsSolid(voxelWorld.GetBlock(bx, by + 1, bz)))
-            {
-                push += dir;
-            }
-        }
-
-        if (push.LengthSquared() > 0.001f)
-            push = Vector3.Normalize(push);
-
-        return push;
-    }
 }

@@ -11,8 +11,8 @@ public class WorldShader : ShaderProgram
     private readonly int _viewLoc;
     private readonly int _projLoc;
     private readonly int _lightDirLoc;
-    private readonly int _fogColorLoc;
-    private readonly int _fogDistLoc;
+    private readonly int _atmosphereColorLoc;
+    private readonly int _atmosphereDistLoc;
     private readonly int _cameraPosLoc;
     private readonly int _atlasLoc;
     private readonly int _isOpaqueLoc;
@@ -32,8 +32,8 @@ public class WorldShader : ShaderProgram
         _viewLoc = GetLocation("uView");
         _projLoc = GetLocation("uProjection");
         _lightDirLoc = GetLocation("uLightDir");
-        _fogColorLoc = GetLocation("uFogColor");
-        _fogDistLoc = GetLocation("uFogDistance");
+        _atmosphereColorLoc = GetLocation("uAtmosphereColor");
+        _atmosphereDistLoc = GetLocation("uAtmosphereDistance");
         _cameraPosLoc = GetLocation("uCameraPos");
         _atlasLoc = GetLocation("uAtlas");
         _isOpaqueLoc = GetLocation("uIsOpaque");
@@ -70,8 +70,8 @@ public class WorldShader : ShaderProgram
     }
 
     public void SetLightDir(Vector3 dir) => Gl.Uniform3(_lightDirLoc, dir);
-    public void SetFogColor(Vector3 color) => Gl.Uniform3(_fogColorLoc, color);
-    public void SetFogDistance(float dist) => Gl.Uniform1(_fogDistLoc, dist);
+    public void SetAtmosphereColor(Vector3 color) => Gl.Uniform3(_atmosphereColorLoc, color);
+    public void SetAtmosphereDistance(float dist) => Gl.Uniform1(_atmosphereDistLoc, dist);
     public void SetCameraPos(Vector3 pos) => Gl.Uniform3(_cameraPosLoc, pos);
     public void SetAtlas(int unit) => Gl.Uniform1(_atlasLoc, unit);
     public void SetIsOpaque(bool opaque) => Gl.Uniform1(_isOpaqueLoc, opaque ? 1 : 0);

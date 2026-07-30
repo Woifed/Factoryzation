@@ -11,8 +11,8 @@ uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform vec4 uLightDir;
-uniform vec4 uFogColor;
-uniform float uFogDistance;
+uniform vec4 uAtmosphereColor;
+uniform float uAtmosphereDistance;
 uniform float uTime;
 
 out vec3 fragColor;

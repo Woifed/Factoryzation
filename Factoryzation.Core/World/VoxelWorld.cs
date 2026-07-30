@@ -1043,11 +1043,6 @@ public class VoxelWorld : IDisposable
         return output.Count > 0;
     }
 
-    public bool HasRemovedMesh(Vector3Int coord)
-    {
-        return !_chunkMeshes.ContainsKey(coord);
-    }
-
     public void Dispose()
     {
         _cts.Cancel();
@@ -1059,23 +1054,6 @@ public class VoxelWorld : IDisposable
             _genThreads[i].Join(TimeSpan.FromSeconds(2));
         _cts.Dispose();
         _savedChunkData.Clear();
-    }
-
-    private void ScanChunkForSaplings(Chunk chunk, Vector3Int coord)
-    {
-        int originX = coord.X * ChunkSize;
-        int originY = coord.Y * ChunkSize;
-        int originZ = coord.Z * ChunkSize;
-
-        for (int z = 0; z < ChunkSize; z++)
-        for (int y = 0; y < ChunkSize; y++)
-        for (int x = 0; x < ChunkSize; x++)
-        {
-            if (chunk.GetVoxel(x, y, z) == BlockId.Sapling)
-            {
-                _treeGrowth.AddSapling(originX + x, originY + y, originZ + z);
-            }
-        }
     }
 
     private void GrowWorldTrees(Chunk chunk, Vector3Int coord, List<(int x, int y, int z)>? saplings = null)

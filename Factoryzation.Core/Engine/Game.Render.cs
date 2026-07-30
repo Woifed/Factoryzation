@@ -78,21 +78,21 @@ public partial class Game
 			Vector3 skyColor = SkyMath.ComputeSkyColor(dayFactor);
 			Vector3 sunsetColor = SkyMath.ComputeSunsetColor(dayFactor);
 			Vector3 zenithColor = SkyMath.ComputeZenithColor(dayFactor);
-			Vector3 fogColor = SkyMath.ComputeFogColor(dayFactor);
-			float fogDistance = 200f;
+			Vector3 atmosphereColor = SkyMath.ComputeAtmosphereColor(dayFactor);
+			float atmosphereDistance = 200f;
 			float ambient = SkyMath.ComputeAmbient(dayFactor);
 			float diffuse = SkyMath.ComputeDiffuse(dayFactor);
 			if (inFluid)
 			{
 				if (inLava)
 				{
-					fogColor = new Vector3(0.5f, 0.12f, 0.04f);
-					fogDistance = 60f;
+					atmosphereColor = new Vector3(0.5f, 0.12f, 0.04f);
+					atmosphereDistance = 60f;
 				}
 				else
 				{
-					fogColor = new Vector3(0.15f, 0.35f, 0.6f);
-					fogDistance = 80f;
+					atmosphereColor = new Vector3(0.15f, 0.35f, 0.6f);
+					atmosphereDistance = 80f;
 				}
 			}
 			if (_weather != WeatherType.Clear)
@@ -101,17 +101,17 @@ public partial class Game
 				Vector3 overcastColor = new Vector3(0.42f, 0.46f, 0.5f);
 				float amount = (isStorm ? 0.85f : 0.7f);
 				skyColor = Vector3.Lerp(skyColor, overcastColor, amount);
-				fogColor = Vector3.Lerp(fogColor, overcastColor, amount);
+				atmosphereColor = Vector3.Lerp(atmosphereColor, overcastColor, amount);
 				sunsetColor = Vector3.Lerp(sunsetColor, overcastColor, amount);
 				zenithColor = Vector3.Lerp(zenithColor, overcastColor, amount);
 				ambient *= (isStorm ? 0.55f : 0.7f);
 				diffuse *= (isStorm ? 0.55f : 0.7f);
-				fogDistance = ((_weather != WeatherType.SuperRain) ? (fogDistance * (isStorm ? 0.5f : 0.6f)) : (fogDistance * 0.85f));
+				atmosphereDistance = ((_weather != WeatherType.SuperRain) ? (atmosphereDistance * (isStorm ? 0.5f : 0.6f)) : (atmosphereDistance * 0.85f));
 				if (_lightningFlash > 0f)
 				{
 					Vector3 lightningColor = new Vector3(_lightningFlash);
 					skyColor = Vector3.Lerp(skyColor, lightningColor, _lightningFlash);
-					fogColor = Vector3.Lerp(fogColor, lightningColor, _lightningFlash * 0.8f);
+					atmosphereColor = Vector3.Lerp(atmosphereColor, lightningColor, _lightningFlash * 0.8f);
 					zenithColor = Vector3.Lerp(zenithColor, lightningColor, _lightningFlash);
 					ambient += _lightningFlash * 0.6f;
 					diffuse += _lightningFlash * 0.6f;
@@ -171,17 +171,17 @@ public partial class Game
 			}
 
 			Vector3 renderPlayerPos = _ecs != null ? _ecs.GetPlayerPosition() : Vector3.Zero;
-			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur, renderPlayerPos);
+			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, atmosphereColor, atmosphereDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur, renderPlayerPos);
 				_profiler.Mark("Render.World");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
 				if (_weather != WeatherType.Clear && _rainRenderer != null && _rainDensity > 0.001f)
 				{
 					float streakScale = ((_weather == WeatherType.SuperRain) ? 2.4f : 1f);
-					_rainRenderer.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value, fogDistance, (float)dt, _rainSpeed, _rainDensity, _rainWind, _world, streakScale);
+					_rainRenderer.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value, atmosphereDistance, (float)dt, _rainSpeed, _rainDensity, _rainWind, _world, streakScale);
 				}
 				if (_fallingTree != null && _fallingTree.ActiveCount > 0)
 				{
-					_renderer.RenderFallingBlocks(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, _fallingTree.Blocks, ambient, diffuse, _superRainBlur);
+					_renderer.RenderFallingBlocks(playerMatrices.View, playerMatrices.Projection, _sunDir, atmosphereColor, atmosphereDistance, _totalTime, _fallingTree.Blocks, ambient, diffuse, _superRainBlur);
 				}
 				if (_ecs != null)
 				{
@@ -192,7 +192,7 @@ public partial class Game
 						List<CDroppedItemRender> itemDrops = droppedItems.FindAll((CDroppedItemRender d) => d.Block == BlockId.Air && d.Item != ItemId.None);
 						if (blockDrops.Count > 0)
 						{
-							_renderer.RenderDroppedItems(playerMatrices.View, playerMatrices.Projection, _sunDir, fogColor, fogDistance, _totalTime, blockDrops, ambient, diffuse, _superRainBlur);
+							_renderer.RenderDroppedItems(playerMatrices.View, playerMatrices.Projection, _sunDir, atmosphereColor, atmosphereDistance, _totalTime, blockDrops, ambient, diffuse, _superRainBlur);
 						}
 						if (itemDrops.Count > 0 && _droppedItemRenderer != null)
 						{

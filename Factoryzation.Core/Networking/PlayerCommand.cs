@@ -73,39 +73,6 @@ public readonly struct DamagePacket
     }
 }
 
-public readonly struct PlayerStatePacket
-{
-    public readonly int PlayerId;
-    public readonly Vector3 Position;
-    public readonly Vector3 Velocity;
-
-    public PlayerStatePacket(int playerId, Vector3 position, Vector3 velocity)
-    {
-        PlayerId = playerId;
-        Position = position;
-        Velocity = velocity;
-    }
-
-    public void Serialize(BinaryWriter writer)
-    {
-        writer.Write(PlayerId);
-        writer.Write(Position.X);
-        writer.Write(Position.Y);
-        writer.Write(Position.Z);
-        writer.Write(Velocity.X);
-        writer.Write(Velocity.Y);
-        writer.Write(Velocity.Z);
-    }
-
-    public static PlayerStatePacket Deserialize(BinaryReader reader)
-    {
-        int id = reader.ReadInt32();
-        var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-        var vel = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-        return new PlayerStatePacket(id, pos, vel);
-    }
-}
-
 public readonly struct DeathPacket
 {
     public readonly int PlayerId;

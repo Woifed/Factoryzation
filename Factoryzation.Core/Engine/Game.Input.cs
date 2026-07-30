@@ -287,9 +287,6 @@ public partial class Game
 			}
 			break;
 		}
-		if (1 == 0)
-		{
-		}
 		int slotFromKey = key switch
 		{
 			Key.Number1 => 0,
@@ -303,9 +300,6 @@ public partial class Game
 			Key.Number9 => 8,
 			_ => -1,
 		};
-		if (1 == 0)
-		{
-		}
 		int selectedSlot = slotFromKey;
 		if (selectedSlot >= 0)
 		{
@@ -510,7 +504,6 @@ public partial class Game
 		}
 		if (_gameState != GameState.Playing)
 		{
-			_menu?.HandleMouseMove(position.X, position.Y, _window.Size.X, _window.Size.Y);
 			return;
 		}
 		if (_mouseCaptured)

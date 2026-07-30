@@ -941,40 +941,4 @@ public class TreeGrowthManager
         int cz = (int)MathF.Floor((float)wz / Chunk.Size);
         _dirtyChunks.Add(new Vector3Int(cx, cy, cz));
     }
-
-    public static void SpreadLeaves(VoxelWorld world, int wx, int wy, int wz)
-    {
-        int[][] offsets =
-        [
-            [1, 0, 0], [-1, 0, 0],
-            [0, 1, 0], [0, -1, 0],
-            [0, 0, 1], [0, 0, -1]
-        ];
-
-        foreach (var offset in offsets)
-        {
-            int nx = wx + offset[0];
-            int ny = wy + offset[1];
-            int nz = wz + offset[2];
-
-            BlockId neighbor = world.GetBlock(nx, ny, nz);
-            if (neighbor != BlockId.Air) continue;
-
-            bool nearBranch = false;
-            for (int bx = -1; bx <= 1 && !nearBranch; bx++)
-            for (int by = -1; by <= 1 && !nearBranch; by++)
-            for (int bz = -1; bz <= 1 && !nearBranch; bz++)
-            {
-                if (bx == 0 && by == 0 && bz == 0) continue;
-                BlockId nb = world.GetBlock(nx + bx, ny + by, nz + bz);
-                if (BlockClassifier.IsBranchOrRoot(nb) || nb == BlockId.Wood)
-                    nearBranch = true;
-            }
-
-            if (nearBranch)
-            {
-                world.SetBlock(nx, ny, nz, BlockId.Leaves);
-            }
-        }
-    }
 }

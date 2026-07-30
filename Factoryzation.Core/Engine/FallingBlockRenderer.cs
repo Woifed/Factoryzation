@@ -25,7 +25,7 @@ internal sealed class FallingBlockRenderer : IDisposable
         _vbo = _gl.GenBuffer();
     }
 
-    public unsafe void Render(WorldShader shader, TextureAtlas? atlas, Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 fogColor, float fogDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur)
+    public unsafe void Render(WorldShader shader, TextureAtlas? atlas, Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur)
     {
         if (blocks.Count == 0) return;
 
@@ -33,8 +33,8 @@ internal sealed class FallingBlockRenderer : IDisposable
         shader.SetView(view);
         shader.SetProjection(projection);
         shader.SetLightDir(lightDir);
-        shader.SetFogColor(fogColor);
-        shader.SetFogDistance(fogDistance);
+        shader.SetAtmosphereColor(atmosphereColor);
+        shader.SetAtmosphereDistance(atmosphereDistance);
         Matrix4x4.Invert(view, out var invView);
         shader.SetCameraPos(invView.Translation);
         shader.SetAtlas(0);

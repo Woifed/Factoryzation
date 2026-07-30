@@ -204,12 +204,6 @@ public sealed class WorldFacade : IDisposable
         return _playerEntity.Get<CCameraMatrices>();
     }
 
-    public CCameraMatrices GetPlayerMatrices(int playerId)
-    {
-        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return new CCameraMatrices();
-        return e.Get<CCameraMatrices>();
-    }
-
     public CEyePosition GetPlayerEyePosition()
     {
         if (!_playerEntity.IsAlive()) return new CEyePosition();
@@ -288,17 +282,6 @@ public sealed class WorldFacade : IDisposable
             h.RespawnTimer = 3f;
         }
         _playerEntity.Set(h);
-    }
-
-    public void KillPlayer(int playerId)
-    {
-        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return;
-        var h = e.Get<CHealth>();
-        if (h.Dead) return;
-        h.Current = 0f;
-        h.Dead = true;
-        h.RespawnTimer = 3f;
-        e.Set(h);
     }
 
     public void ApplyPlayerDamage(int playerId, float amount)

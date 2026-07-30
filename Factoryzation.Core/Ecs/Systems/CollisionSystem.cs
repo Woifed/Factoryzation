@@ -13,7 +13,6 @@ public static class CollisionSystem
     public const float DefaultHeight = 1.8f;
     public const float DefaultWidth = 0.6f;
     public const float CrouchHeight = 1.2f;
-    public const float EyeHeight = 1.62f;
     public const float StepHeight = 0.6f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()

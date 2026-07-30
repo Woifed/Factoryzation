@@ -16,8 +16,7 @@ public enum PlayerMovementState
 {
     Normal,
     Flying,
-    WallRunning,
-    Sliding
+    WallRunning
 }
 
 public static class MovementState

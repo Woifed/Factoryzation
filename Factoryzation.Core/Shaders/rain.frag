@@ -6,7 +6,7 @@ out vec4 fragColor;
 
 uniform vec3 uColor;
 uniform float uAlpha;
-uniform float uFogDistance;
+uniform float uAtmosphereDistance;
 uniform float uBoxSize;
 uniform vec3 uBoxMin;
 uniform sampler2D uHeightTex;
@@ -26,7 +26,7 @@ void main()
             discard;
     }
 
-    float fade = 1.0 - clamp(vDist / uFogDistance, 0.0, 1.0);
+    float fade = 1.0 - clamp(vDist / uAtmosphereDistance, 0.0, 1.0);
     float alpha = uAlpha * fade;
     fragColor = vec4(uColor, alpha);
 }

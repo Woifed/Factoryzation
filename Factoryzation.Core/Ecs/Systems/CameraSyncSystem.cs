@@ -13,11 +13,8 @@ public static class CameraSyncSystem
     public static bool AimActive;
     public const float NearPlane = 0.1f;
     public const float FarPlane = 2000f;
-    public const float DefaultAspectRatio = 16f / 9f;
-    public const float Sensitivity = 0.2f;
     private const float SprintFovBoost = 10f;
     private const float WallRunFovBoost = 20f;
-    private const float AimFovReduction = 15f;
     private const float FovLerpSpeed = 14f;
     private const float WallRunFovBufferDuration = 1f;
     private const float WallRunTiltDegrees = 12f;
@@ -80,11 +77,6 @@ public static class CameraSyncSystem
             matrices.Projection = Matrix4x4.CreatePerspectiveFieldOfView(
                 matrices.CurrentFov * MathHelper.Deg2Rad, aspectRatio, NearPlane, FarPlane);
         });
-    }
-
-    public static Vector3 GetForward(CMoveInput input)
-    {
-        return GetForward(input, Vector3.UnitY);
     }
 
     public static Vector3 GetForward(CMoveInput input, Vector3 up)

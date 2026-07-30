@@ -217,9 +217,9 @@ public partial class Game : IDisposable
 
 	private const float WaterOverlayAlpha = 0.35f;
 
-	private const float DefaultFogDistance = 200f;
+	private const float DefaultAtmosphereDistance = 200f;
 
-	private const float UnderwaterFogDistance = 80f;
+	private const float UnderwaterAtmosphereDistance = 80f;
 
 	private bool _isFullscreen;
 
@@ -310,11 +310,6 @@ public partial class Game : IDisposable
 	private const float DayTimeScale = 1f / 60f;
 
 	private float _dayTimeMultiplier = 1f;
-
-	private const float MaxRainParticles = 20000f;
-
-
-	private const float PlayerBaseHeightCm = 180f;
 
 	public Game(bool enableProfiler = false)
 	{

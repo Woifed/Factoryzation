@@ -7,7 +7,6 @@ using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
 using Factoryzation.Core.World;
 using Silk.NET.Input;
-using Silk.NET.Maths;
 
 namespace Factoryzation.Core.Engine;
 

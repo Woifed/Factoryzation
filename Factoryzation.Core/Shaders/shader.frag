@@ -11,8 +11,8 @@ uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform vec4 uLightDir;
-uniform vec4 uFogColor;
-uniform float uFogDistance;
+uniform vec4 uAtmosphereColor;
+uniform float uAtmosphereDistance;
 uniform vec3 uCameraPos;
 uniform sampler2D uAtlas;
 uniform int uIsOpaque;
@@ -177,37 +177,38 @@ void main() {
         color = applyBulletHoles(color, fragWorldPos, normal, lightDir);
 
     vec3 viewPos = (uView * vec4(fragWorldPos, 1.0)).xyz;
-    // Fog distance is measured in world space from the camera position (passed
-    // in as a uniform) so it depends only on where the player stands, never on
-    // where they look.
+    // Atmosphere distance is measured in world space from the camera position
+    // (passed in as a uniform) so it depends only on where the player stands,
+    // never on where they look.
     float dist = length(fragWorldPos - uCameraPos);
-    // Exponential-squared fog in world space: starts fading gently, reaches
-    // full strength a bit before uFogDistance (well inside the render radius)
-    // so distant chunks dissolve smoothly into the sky with no visible seam.
-    float k = 4.5 / max(uFogDistance, 1.0);
-    float fogFactor = 1.0 - exp(-pow(dist * k, 2.0));
-    fogFactor = clamp(fogFactor, 0.0, 1.0);
+    // Exponential-squared aerial perspective: starts fading gently, reaches
+    // full strength a bit before uAtmosphereDistance (well inside the render
+    // radius) so distant chunks dissolve smoothly into the sky with no visible
+    // seam.
+    float k = 4.5 / max(uAtmosphereDistance, 1.0);
+    float atmosphereFactor = 1.0 - exp(-pow(dist * k, 2.0));
+    atmosphereFactor = clamp(atmosphereFactor, 0.0, 1.0);
 
     // Super-rain haze: distant objects are progressively blurred by mixing
-    // them into the fog color, with depth-scaled animated mist that smears
-    // detail the farther away (and the heavier the rain) it is.
+    // them into the atmosphere color, with depth-scaled animated mist that
+    // smears detail the farther away (and the heavier the rain) it is.
     if (uRainBlur > 0.0) {
-        float depthN = clamp(dist / uFogDistance, 0.0, 1.0);
+        float depthN = clamp(dist / uAtmosphereDistance, 0.0, 1.0);
         float blur = smoothstep(0.2, 1.0, depthN) * uRainBlur;
         float mist = fbm(fragWorldPos.xz * 0.15 + uTime * 0.05)
                    + fbm(fragWorldPos.xz * 0.6 - uTime * 0.10) * 0.6;
         blur = clamp(blur + blur * mist * 0.25, 0.0, 1.0);
-        fogFactor = max(fogFactor, blur * 0.92);
+        atmosphereFactor = max(atmosphereFactor, blur * 0.92);
     }
 
-    // Fog may only lighten the scene toward the sky tint, never darken it.
-    // Blend in gamma space so daytime fog brightens rather than crushes the
-    // already-lit world. Clamp the fog target to never be darker than the
-    // current lit color on any channel.
+    // Aerial perspective may only lighten the scene toward the sky tint, never
+    // darken it. Blend in gamma space so daytime atmosphere brightens rather
+    // than crushes the already-lit world. Clamp the atmosphere target to never
+    // be darker than the current lit color on any channel.
     vec3 litGamma = pow(color, vec3(1.0 / 2.2));
-    vec3 fogGamma = pow(uFogColor.rgb, vec3(1.0 / 2.2));
-    fogGamma = max(fogGamma, litGamma);
-    color = mix(litGamma, fogGamma, fogFactor);
+    vec3 atmosphereGamma = pow(uAtmosphereColor.rgb, vec3(1.0 / 2.2));
+    atmosphereGamma = max(atmosphereGamma, litGamma);
+    color = mix(litGamma, atmosphereGamma, atmosphereFactor);
 
     bool isWater = fragColor.b > 0.8 && fragColor.r < 0.3 && fragColor.g < 0.5;
     bool isLava = fragColor.r > 0.7 && fragColor.g < 0.5 && fragColor.b < 0.3;
@@ -256,7 +257,7 @@ void main() {
         vec3 viewDir = normalize(-viewPos);
         float fresnel = pow(1.0 - max(dot(viewDir, waveNormal), 0.0), 4.0);
         fresnel = clamp(fresnel, 0.0, 1.0);
-        vec3 skyReflection = mix(uFogColor.rgb * 1.1, uFogColor.rgb * 1.3, fresnel);
+        vec3 skyReflection = mix(uAtmosphereColor.rgb * 1.1, uAtmosphereColor.rgb * 1.3, fresnel);
         waterColor = mix(waterColor, skyReflection, fresnel * 0.55);
 
         // -- Specular --
@@ -306,8 +307,8 @@ void main() {
         finalColor = mix(finalColor, foamColor * lighting, totalFoam * 0.7);
 
         vec3 waterGamma = pow(finalColor, vec3(1.0 / 2.2));
-        vec3 waterFogGamma = max(pow(uFogColor.rgb, vec3(1.0 / 2.2)), waterGamma);
-        finalColor = mix(waterGamma, waterFogGamma, fogFactor);
+        vec3 waterAtmosphereGamma = max(pow(uAtmosphereColor.rgb, vec3(1.0 / 2.2)), waterGamma);
+        finalColor = mix(waterGamma, waterAtmosphereGamma, atmosphereFactor);
 
         float shallowAlpha = 0.35 + fresnel * 0.3;
         float deepAlpha = 0.93;
@@ -347,10 +348,10 @@ void main() {
         // Slight pulsing.
         finalColor *= 0.92 + 0.08 * sin(t * 1.3 + fragWorldPos.x * 0.5 + fragWorldPos.z * 0.5);
 
-        // Fog applied in gamma space like the rest of the scene.
+        // Aerial perspective applied in gamma space like the rest of the scene.
         vec3 lavaGamma = pow(finalColor, vec3(1.0 / 2.2));
-        vec3 lavaFogGamma = max(pow(uFogColor.rgb, vec3(1.0 / 2.2)), lavaGamma);
-        finalColor = mix(lavaGamma, lavaFogGamma, fogFactor);
+        vec3 lavaAtmosphereGamma = max(pow(uAtmosphereColor.rgb, vec3(1.0 / 2.2)), lavaGamma);
+        finalColor = mix(lavaGamma, lavaAtmosphereGamma, atmosphereFactor);
 
         color = finalColor;
         alpha = 1.0;

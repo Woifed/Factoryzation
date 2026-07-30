@@ -69,7 +69,7 @@ public static class SkyMath
 		return nightColor;
 	}
 
-	public static Vector3 ComputeFogColor(float dayFactor)
+	public static Vector3 ComputeAtmosphereColor(float dayFactor)
 	{
 		Vector3 dayColor = new Vector3(0.52f, 0.73f, 0.92f);
 		Vector3 twilightColor = new Vector3(0.75f, 0.45f, 0.3f);

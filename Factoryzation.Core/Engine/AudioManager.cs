@@ -41,21 +41,6 @@ public sealed class AudioManager : IDisposable
         }
     }
 
-    public bool LoadMusic(string relativePath, ResourceLocator locator)
-    {
-        if (!_initialized) return false;
-
-        try
-        {
-            string fullPath = locator.Resolve(relativePath);
-            return LoadMusicFromFile(fullPath);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     public bool LoadMusicFromFile(string fullPath)
     {
         if (!_initialized) return false;
@@ -193,10 +178,6 @@ public sealed class AudioManager : IDisposable
     }
 
     public bool IsPlaying => _outputDevice?.PlaybackState == PlaybackState.Playing;
-
-    public void Play() => _outputDevice?.Play();
-
-    public void Pause() => _outputDevice?.Pause();
 
     public void Stop() => _outputDevice?.Stop();
 

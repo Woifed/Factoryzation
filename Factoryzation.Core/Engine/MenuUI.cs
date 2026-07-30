@@ -51,11 +51,8 @@ public sealed class MenuUI : IDisposable
 	public bool SettingsRequested { get; set; }
     public bool SettingsBackRequested { get; set; }
     public bool SettingsChanged { get; set; }
-    public bool ResetDefaultsRequested { get; set; }
 
     public GameSettings Settings { get; set; } = new GameSettings();
-
-    private float _scrollOffset;
 
     private bool _draggingSlider;
     private int _draggingSliderIndex = -1;
@@ -110,10 +107,6 @@ public sealed class MenuUI : IDisposable
 			_worldNames.Add("Creative World");
 		}
 	}
-
-    public void HandleMouseMove(float x, float y, int screenWidth, int screenHeight)
-    {
-    }
 
     public bool HandleMouseDown(float x, float y, int screenWidth, int screenHeight)
     {
@@ -447,59 +440,8 @@ public sealed class MenuUI : IDisposable
         _draggingSettingsSliderIndex = -1;
     }
 
-    public void HandleMouseDrag(float x, float y, int screenWidth, int screenHeight)
-    {
-        float nx = (x / screenWidth) * 2f - 1f;
-        float sliderBaseX = -0.35f;
-        float sliderWidth = 0.55f;
-
-        if (_draggingSettingsSlider)
-        {
-            float settingsSliderX = 0.12f;
-            float settingsSliderW = 0.45f;
-            float t = (nx - settingsSliderX) / settingsSliderW;
-            t = MathHelper.Clamp(t, 0f, 1f);
-            switch (_draggingSettingsSliderIndex)
-            {
-                case 0: Settings.Fov = 60f + t * 60f; break;
-                case 1: Settings.SimulationDistance = (int)(2 + t * 30); Settings.GrassDistance = System.Math.Min(Settings.GrassDistance, Settings.SimulationDistance); break;
-                case 2: Settings.MouseSensitivity = 0.05f + t * 0.95f; break;
-                case 3: Settings.MasterVolume = t; break;
-                case 4: Settings.LodDistance = (int)(2 + t * 14); break;
-                case 5: Settings.GrassDistance = (int)(t * Settings.SimulationDistance); break;
-                case 6: Settings.WorldSaturation = t * 2f; break;
-            }
-            SettingsChanged = true;
-            return;
-        }
-
-        if (!_draggingSlider) return;
-
-        float t2 = (nx - sliderBaseX) / sliderWidth;
-        t2 = MathHelper.Clamp(t2, 0f, 1f);
-
-        if (_draggingSliderIndex < 5)
-        {
-            float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity];
-            float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity];
-            float val = sliderMins[_draggingSliderIndex] + t2 * (sliderMaxs[_draggingSliderIndex] - sliderMins[_draggingSliderIndex]);
-            ApplySliderValue(_draggingSliderIndex, val);
-        }
-        else if (_draggingSliderIndex == 5)
-        {
-            int val = (int)(SliderMinOctaves + t2 * (SliderMaxOctaves - SliderMinOctaves));
-            _preview.Octaves = val;
-        }
-
-        _preview.Seed = WorldSeed;
-        _preview.Regenerate();
-        _previewTextureDirty = true;
-    }
-
     public void HandleScroll(float delta)
     {
-        _scrollOffset += delta * 0.05f;
-        _scrollOffset = MathHelper.Clamp(_scrollOffset, -2f, 2f);
     }
 
     private float[] GetSliderValues()

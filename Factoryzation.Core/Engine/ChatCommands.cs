@@ -40,21 +40,4 @@ namespace Factoryzation.Core.Engine;
 		return tuple.Item2.Where((string a) => a.StartsWith(current, StringComparison.OrdinalIgnoreCase) && a.Length > current.Length).ToArray();
 	}
 
-	public static string CommonPrefix(string[] values)
-	{
-		if (values.Length == 0)
-		{
-			return "";
-		}
-		string commonPrefix = values[0];
-		for (int i = 1; i < values.Length; i++)
-		{
-			int j;
-			for (j = 0; j < commonPrefix.Length && j < values[i].Length && char.ToLowerInvariant(commonPrefix[j]) == char.ToLowerInvariant(values[i][j]); j++)
-			{
-			}
-			commonPrefix = commonPrefix.Substring(0, j);
-		}
-		return commonPrefix;
-	}
 }

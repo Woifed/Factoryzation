@@ -132,9 +132,6 @@ public static class StairHelper
 
 	public static (int dx, int dz) AscendVector(ushort dir)
 	{
-		if (1 == 0)
-		{
-		}
 		(int, int) result = dir switch
 		{
 			0 => (0, -1),
@@ -143,9 +140,6 @@ public static class StairHelper
 			3 => (-1, 0),
 			_ => (0, 0),
 		};
-		if (1 == 0)
-		{
-		}
 		return result;
 	}
 
@@ -158,9 +152,6 @@ public static class StairHelper
 
 	public static ushort OppositeDir(ushort dir)
 	{
-		if (1 == 0)
-		{
-		}
 		ushort result = dir switch
 		{
 			0 => 1,
@@ -169,9 +160,6 @@ public static class StairHelper
 			3 => 2,
 			_ => dir,
 		};
-		if (1 == 0)
-		{
-		}
 		return result;
 	}
 

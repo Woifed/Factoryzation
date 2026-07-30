@@ -404,7 +404,6 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
         Chat = 4,
         BlockChange = 5,
         JumpEvent = 6,
-        PlayerState = 7,
         Damage = 8,
         Shot = 9,
         Death = 10,
