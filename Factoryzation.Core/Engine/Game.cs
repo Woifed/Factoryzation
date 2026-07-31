@@ -253,6 +253,8 @@ public partial class Game : IDisposable
 
 	private DroppedItemRenderer? _droppedItemRenderer;
 
+	private BlockModelRenderer? _blockModelRenderer;
+
 	private FallingTreeManager? _fallingTree;
 
 	private RainRenderer? _rainRenderer;
@@ -272,6 +274,10 @@ public partial class Game : IDisposable
 	private float _superRainBlur;
 
 	private float _lightningFlash;
+
+	private readonly Vector3[] _lanternLightPositions = new Vector3[GLRenderer.MaxPointLights];
+	private readonly float[] _lanternLightRadii = new float[GLRenderer.MaxPointLights];
+	private readonly Vector3[] _lanternLightColors = new Vector3[GLRenderer.MaxPointLights];
 
 	private float _lightningTimer;
 
@@ -366,6 +372,9 @@ public partial class Game : IDisposable
 			_tracerRenderer.Initialize(_gl);
 			_droppedItemRenderer = new DroppedItemRenderer(new ResourceLocator());
 			_droppedItemRenderer.Initialize(_gl);
+			_blockModelRenderer = new BlockModelRenderer(new ResourceLocator());
+			_blockModelRenderer.Initialize(_gl);
+			_blockModelRenderer.RegisterBlockModel(BlockId.Lantern, "Models/CrystalLanternUp.bbmodel");
 			ItemData[] allItems = ItemRegistry.GetAllItems();
 			for (int i = 0; i < allItems.Length; i++)
 			{
@@ -421,6 +430,8 @@ public partial class Game : IDisposable
 			_renderer?.DestroyChunkBuffer(coord);
 		};
 		_world.BlockChanged += OnWorldBlockChanged;
+		_world.BlockChanged += (x, y, z, block, _, _) => _blockModelRenderer?.OnBlockChanged(x, y, z, block);
+		_blockModelRenderer?.SetWorld(_world);
 
 		List<(Vector3Int Coord, uint[] VoxelData)> savedChunks = null;
 		if (saveHeader != null)
@@ -1086,6 +1097,7 @@ public partial class Game : IDisposable
 		_weaponRenderer?.Dispose();
 		_tracerRenderer?.Dispose();
 		_droppedItemRenderer?.Dispose();
+		_blockModelRenderer?.Dispose();
 		_menu?.Dispose();
 		_inputContext?.Dispose();
 	}

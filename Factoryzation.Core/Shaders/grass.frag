@@ -20,6 +20,10 @@ uniform float uBladeGradientTop;
 uniform float uBladeGradientCurve;
 uniform float uStyleVanilla;
 uniform float uSaturation;
+uniform float uFogDensity;
+uniform vec3 uFogColor;
+uniform float uFogStart;
+uniform vec3 uCameraPos;
 
 out vec4 outColor;
 
@@ -104,6 +108,15 @@ void main() {
     color = clamp(color * uGrassBrightness, 0.0, 1.0);
 
     color = pow(color, vec3(1.0 / 2.2));
+
+    if (uFogDensity > 0.0) {
+        float dist = length(fragWorldPos - uCameraPos);
+        float fogDist = max(0.0, dist - uFogStart);
+        float fogFactor = 1.0 - exp(-fogDist * uFogDensity);
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+        vec3 fogGamma = pow(uFogColor, vec3(1.0 / 2.2));
+        color = mix(color, fogGamma, fogFactor);
+    }
 
     outColor = vec4(applySaturation(color, uSaturation), alpha);
 }

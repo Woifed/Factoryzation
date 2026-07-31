@@ -12,12 +12,13 @@ public sealed class GrassRenderer : IDisposable
 {
     private readonly GL _gl;
     private GrassShader? _shader;
-    private uint _vao;
-    private uint _vbo;
+    private uint _bladeVao;
+    private uint _bladeVbo;
+    private uint _instanceVbo;
     private uint _windNoiseTex;
     private EntityTrailField? _trailField;
 
-    private readonly List<float> _vertices = new(8192);
+    private readonly List<float> _instanceData = new(8192);
 
     private const int BladesPerBlockNear = 12;
     private const int BladesPerBlockMid = 8;
@@ -25,42 +26,83 @@ public sealed class GrassRenderer : IDisposable
     private const float LodNearDist = 256f;
     private const float LodMidDist = 576f;
     private const float BladeHeight = 0.4f;
-    private const float BladeWidth = 0.04f;
 
     private const int ClumpsPerCell = 4;
     private const float ClumpCellSize = 4.0f;
 
-    private const uint Stride = 52;
-
     private const int NoiseSize = 128;
     private const float NoiseScale = 0.08f;
+
+    private const int InstanceStride = 32;
 
     public GrassRenderer(GL gl)
     {
         _gl = gl;
         _shader = new GrassShader(gl);
-        SetupVAO();
+        SetupBladeMesh();
+        SetupInstanceBuffer();
         CreateWindNoiseTexture();
         _trailField = new EntityTrailField(gl);
     }
 
-    private unsafe void SetupVAO()
+    private unsafe void SetupBladeMesh()
     {
-        _vao = _gl.GenVertexArray();
-        _vbo = _gl.GenBuffer();
-        _gl.BindVertexArray(_vao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+        _bladeVao = _gl.GenVertexArray();
+        _bladeVbo = _gl.GenBuffer();
 
-        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, Stride, (void*)0);
+        _gl.BindVertexArray(_bladeVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _bladeVbo);
+
+        float[] bladeVertices =
+        [
+            0, 0, 0,  -1, 0,
+            0, 0, 0,   1, 0,
+            0, 0, 0,  -1, 1,
+            0, 0, 0,   1, 0,
+            0, 0, 0,   1, 1,
+            0, 0, 0,  -1, 1,
+        ];
+
+        fixed (float* ptr = bladeVertices)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer,
+                (nuint)(bladeVertices.Length * sizeof(float)),
+                ptr, BufferUsageARB.StaticDraw);
+        }
+
+        uint bladeStride = 20;
+
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, bladeStride, (void*)0);
         _gl.EnableVertexAttribArray(0);
-        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, Stride, (void*)12);
+
+        _gl.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, bladeStride, (void*)12);
         _gl.EnableVertexAttribArray(1);
-        _gl.VertexAttribPointer(2, 1, VertexAttribPointerType.Float, false, Stride, (void*)24);
+
+        _gl.BindVertexArray(0);
+    }
+
+    private unsafe void SetupInstanceBuffer()
+    {
+        _instanceVbo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _instanceVbo);
+        _gl.BufferData(BufferTargetARB.ArrayBuffer, 0, null, BufferUsageARB.StreamDraw);
+
+        _gl.BindVertexArray(_bladeVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _instanceVbo);
+
+        uint stride = (uint)InstanceStride;
+
+        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
         _gl.EnableVertexAttribArray(2);
-        _gl.VertexAttribPointer(3, 2, VertexAttribPointerType.Float, false, Stride, (void*)28);
+        _gl.VertexAttribDivisor(2, 1);
+
+        _gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, stride, (void*)12);
         _gl.EnableVertexAttribArray(3);
-        _gl.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, Stride, (void*)36);
+        _gl.VertexAttribDivisor(3, 1);
+
+        _gl.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, stride, (void*)16);
         _gl.EnableVertexAttribArray(4);
+        _gl.VertexAttribDivisor(4, 1);
 
         _gl.BindVertexArray(0);
     }
@@ -158,23 +200,17 @@ public sealed class GrassRenderer : IDisposable
         _trailField?.Update(entities, playerPos, dt);
     }
 
-    private void EmitVertex(float px, float py, float pz, float nx, float ny, float nz,
-        float seed, float u, float v,
+    private void EmitInstance(float px, float py, float pz, float seed,
         float clumpOffX, float clumpOffZ, float clumpCoherence, float clumpRestCurve)
     {
-        _vertices.Add(px);
-        _vertices.Add(py);
-        _vertices.Add(pz);
-        _vertices.Add(nx);
-        _vertices.Add(ny);
-        _vertices.Add(nz);
-        _vertices.Add(seed);
-        _vertices.Add(u);
-        _vertices.Add(v);
-        _vertices.Add(clumpOffX);
-        _vertices.Add(clumpOffZ);
-        _vertices.Add(clumpCoherence);
-        _vertices.Add(clumpRestCurve);
+        _instanceData.Add(px);
+        _instanceData.Add(py);
+        _instanceData.Add(pz);
+        _instanceData.Add(seed);
+        _instanceData.Add(clumpOffX);
+        _instanceData.Add(clumpOffZ);
+        _instanceData.Add(clumpCoherence);
+        _instanceData.Add(clumpRestCurve);
     }
 
     private void FindNearestClump(float bx, float bz,
@@ -206,23 +242,9 @@ public sealed class GrassRenderer : IDisposable
         }
     }
 
-    private void AppendBladeCached(float bx, float by, float bz, float heightMul, float seed, float angle,
-        float offX, float offZ, float coherence, float restCurve)
-    {
-        float h = BladeHeight * heightMul;
-
-        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 0.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
-
-        EmitVertex(bx, by, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 0.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, 1.0f, 1.0f, offX, offZ, coherence, restCurve);
-        EmitVertex(bx, by + h, bz, 1.0f, 0.0f, 0.0f, seed, -1.0f, 1.0f, offX, offZ, coherence, restCurve);
-    }
-
     public void Rebuild(Func<int, int, int, BlockId> getWorldBlock, int centerX, int centerZ, int range, Frustum frustum, Vector3 cameraPos)
     {
-        _vertices.Clear();
+        _instanceData.Clear();
 
         int minX = centerX - range;
         int minZ = centerZ - range;
@@ -282,10 +304,7 @@ public sealed class GrassRenderer : IDisposable
                     float pz = wz + 0.10f + fz * 0.80f;
                     float py = wy + 1.0f;
 
-                    float heightMul = 0.65f + seed * 0.70f;
-                    float angle = seed2 * MathF.Tau;
-
-                    AppendBladeCached(px, py, pz, heightMul, seed, angle, clumpOffX, clumpOffZ, clumpCoherence, clumpRestCurve);
+                    EmitInstance(px, py, pz, seed, clumpOffX, clumpOffZ, clumpCoherence, clumpRestCurve);
                 }
 
                 break;
@@ -293,9 +312,9 @@ public sealed class GrassRenderer : IDisposable
         }
     }
 
-    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f, float ambient = 1.0f, float diffuse = 0.55f, float grassBrightness = 1.0f)
+    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f, float ambient = 1.0f, float diffuse = 0.55f, float grassBrightness = 1.0f, float fogDensity = 0f, Vector3 fogColor = default, float fogStart = 0f)
     {
-        if (_vertices.Count == 0) return;
+        if (_instanceData.Count == 0) return;
 
         _shader!.Use();
         _shader.SetView(view);
@@ -307,6 +326,10 @@ public sealed class GrassRenderer : IDisposable
         _shader.SetAmbient(ambient);
         _shader.SetDiffuse(diffuse);
         _shader.SetSaturation(saturation);
+        _shader.SetFogDensity(fogDensity);
+        _shader.SetFogColor(fogColor);
+        _shader.SetFogStart(fogStart);
+        _shader.SetCameraPos(playerPos);
         _shader.SetBladeGradientBottom(0.85f);
         _shader.SetBladeGradientTop(1.15f);
         _shader.SetBladeGradientCurve(1.4f);
@@ -344,11 +367,11 @@ public sealed class GrassRenderer : IDisposable
 
         _gl.ActiveTexture(TextureUnit.Texture0);
 
-        _gl.BindVertexArray(_vao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+        _gl.BindVertexArray(_bladeVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _instanceVbo);
 
-        int count = _vertices.Count;
-        Span<float> span = CollectionsMarshal.AsSpan(_vertices);
+        int count = _instanceData.Count;
+        Span<float> span = CollectionsMarshal.AsSpan(_instanceData);
 
         unsafe
         {
@@ -361,13 +384,15 @@ public sealed class GrassRenderer : IDisposable
             }
         }
 
+        int instanceCount = count / 8;
+
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.Disable(EnableCap.CullFace);
         _gl.DepthMask(true);
         _gl.DepthFunc(DepthFunction.Lequal);
 
-        _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_vertices.Count / 13));
+        _gl.DrawArraysInstanced(PrimitiveType.Triangles, 0, 6, (uint)instanceCount);
 
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);
@@ -378,8 +403,9 @@ public sealed class GrassRenderer : IDisposable
     public void Dispose()
     {
         _shader?.Dispose();
-        if (_vao != 0) { _gl.DeleteVertexArray(_vao); _vao = 0; }
-        if (_vbo != 0) { _gl.DeleteBuffer(_vbo); _vbo = 0; }
+        if (_bladeVao != 0) { _gl.DeleteVertexArray(_bladeVao); _bladeVao = 0; }
+        if (_bladeVbo != 0) { _gl.DeleteBuffer(_bladeVbo); _bladeVbo = 0; }
+        if (_instanceVbo != 0) { _gl.DeleteBuffer(_instanceVbo); _instanceVbo = 0; }
         if (_windNoiseTex != 0) { _gl.DeleteTexture(_windNoiseTex); _windNoiseTex = 0; }
         _trailField?.Dispose();
     }

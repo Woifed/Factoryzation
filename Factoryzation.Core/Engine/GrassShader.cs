@@ -33,6 +33,10 @@ public class GrassShader : ShaderProgram
     private readonly int _saturationLoc;
     private readonly int _ambientLoc;
     private readonly int _diffuseLoc;
+    private readonly int _fogDensityLoc;
+    private readonly int _fogColorLoc;
+    private readonly int _fogStartLoc;
+    private readonly int _cameraPosLoc;
 
     public GrassShader(GL gl) : base(gl, "Shaders/grass.vert", "Shaders/grass.frag")
     {
@@ -62,6 +66,10 @@ public class GrassShader : ShaderProgram
         _saturationLoc = GetLocationSafe("uSaturation");
         _ambientLoc = GetLocationSafe("uAmbient");
         _diffuseLoc = GetLocationSafe("uDiffuse");
+        _fogDensityLoc = GetLocationSafe("uFogDensity");
+        _fogColorLoc = GetLocationSafe("uFogColor");
+        _fogStartLoc = GetLocationSafe("uFogStart");
+        _cameraPosLoc = GetLocationSafe("uCameraPos");
     }
 
     public unsafe void SetView(Matrix4x4 view)
@@ -168,5 +176,25 @@ public class GrassShader : ShaderProgram
     public void SetDiffuse(float v)
     {
         if (_diffuseLoc >= 0) Gl.Uniform1(_diffuseLoc, v);
+    }
+
+    public void SetFogDensity(float v)
+    {
+        if (_fogDensityLoc >= 0) Gl.Uniform1(_fogDensityLoc, v);
+    }
+
+    public void SetFogColor(Vector3 v)
+    {
+        if (_fogColorLoc >= 0) Gl.Uniform3(_fogColorLoc, v);
+    }
+
+    public void SetFogStart(float v)
+    {
+        if (_fogStartLoc >= 0) Gl.Uniform1(_fogStartLoc, v);
+    }
+
+    public void SetCameraPos(Vector3 v)
+    {
+        if (_cameraPosLoc >= 0) Gl.Uniform3(_cameraPosLoc, v);
     }
 }

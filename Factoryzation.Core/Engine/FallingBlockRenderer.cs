@@ -25,7 +25,7 @@ internal sealed class FallingBlockRenderer : IDisposable
         _vbo = _gl.GenBuffer();
     }
 
-    public unsafe void Render(WorldShader shader, TextureAtlas? atlas, Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur)
+    public unsafe void Render(WorldShader shader, TextureAtlas? atlas, Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur, int pointLightCount = 0, float[]? pointLightPos = null, float[]? pointLightRadius = null, float[]? pointLightColor = null)
     {
         if (blocks.Count == 0) return;
 
@@ -44,6 +44,10 @@ internal sealed class FallingBlockRenderer : IDisposable
         shader.SetDiffuse(diffuse);
         shader.SetRainBlur(rainBlur);
         shader.SetModel(Matrix4x4.Identity);
+        if (pointLightCount > 0 && pointLightPos != null && pointLightRadius != null && pointLightColor != null)
+            shader.SetPointLights(pointLightPos, pointLightRadius, pointLightColor, pointLightCount);
+        else
+            shader.SetPointLights(pointLightPos ?? Array.Empty<float>(), pointLightRadius ?? Array.Empty<float>(), pointLightColor ?? Array.Empty<float>(), 0);
 
         _gl.Disable(EnableCap.Blend);
         _gl.Disable(EnableCap.CullFace);

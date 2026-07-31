@@ -25,6 +25,13 @@ public class WorldShader : ShaderProgram
     private readonly int _holeAgeLoc;
     private readonly int _holeCountLoc;
     private readonly int _saturationLoc;
+    private readonly int _fogDensityLoc;
+    private readonly int _fogColorLoc;
+    private readonly int _fogStartLoc;
+    private readonly int _pointLightPosLoc;
+    private readonly int _pointLightRadiusLoc;
+    private readonly int _pointLightColorLoc;
+    private readonly int _pointLightCountLoc;
 
     public WorldShader(GL gl) : base(gl, "Shaders/shader.vert", "Shaders/shader.frag")
     {
@@ -49,6 +56,13 @@ public class WorldShader : ShaderProgram
         if (_holeAgeLoc < 0) _holeAgeLoc = GetLocationSafe("uHoleAge");
         _holeCountLoc = GetLocation("uHoleCount");
         _saturationLoc = GetLocationSafe("uSaturation");
+        _fogDensityLoc = GetLocationSafe("uFogDensity");
+        _fogColorLoc = GetLocationSafe("uFogColor");
+        _fogStartLoc = GetLocationSafe("uFogStart");
+        _pointLightPosLoc = GetLocationSafe("uPointLightPos[0]");
+        _pointLightRadiusLoc = GetLocationSafe("uPointLightRadius[0]");
+        _pointLightColorLoc = GetLocationSafe("uPointLightColor[0]");
+        _pointLightCountLoc = GetLocationSafe("uPointLightCount");
     }
 
     public unsafe void SetModel(Matrix4x4 model)
@@ -96,5 +110,35 @@ public class WorldShader : ShaderProgram
     public void SetSaturation(float v)
     {
         if (_saturationLoc >= 0) Gl.Uniform1(_saturationLoc, v);
+    }
+
+    public void SetFogDensity(float v)
+    {
+        if (_fogDensityLoc >= 0) Gl.Uniform1(_fogDensityLoc, v);
+    }
+
+    public void SetFogColor(Vector3 v)
+    {
+        if (_fogColorLoc >= 0) Gl.Uniform3(_fogColorLoc, v);
+    }
+
+    public void SetFogStart(float v)
+    {
+        if (_fogStartLoc >= 0) Gl.Uniform1(_fogStartLoc, v);
+    }
+
+    public unsafe void SetPointLights(float[] positions, float[] radii, float[] colors, int count)
+    {
+        count = System.Math.Min(count, 16);
+        if (_pointLightPosLoc >= 0)
+        {
+            fixed (float* pPos = positions, pRad = radii, pCol = colors)
+            {
+                Gl.Uniform3(_pointLightPosLoc, (uint)count, pPos);
+                if (_pointLightRadiusLoc >= 0) Gl.Uniform1(_pointLightRadiusLoc, (uint)count, pRad);
+                if (_pointLightColorLoc >= 0) Gl.Uniform3(_pointLightColorLoc, (uint)count, pCol);
+            }
+        }
+        if (_pointLightCountLoc >= 0) Gl.Uniform1(_pointLightCountLoc, count);
     }
 }

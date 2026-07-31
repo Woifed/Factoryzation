@@ -39,6 +39,33 @@ public sealed class GLRenderer : IDisposable
     public float WorldSaturation { get; set; } = 1.4f;
     private Vector3 _cameraPos;
 
+    internal const int MaxPointLights = 16;
+    private readonly float[] _pointLightPosData = new float[MaxPointLights * 3];
+    private readonly float[] _pointLightColorData = new float[MaxPointLights * 3];
+    private readonly float[] _pointLightRadiusData = new float[MaxPointLights];
+    private int _pointLightCount;
+
+    public void SetPointLights(ReadOnlySpan<Vector3> positions, ReadOnlySpan<float> radii, ReadOnlySpan<Vector3> colors)
+    {
+        int count = System.Math.Min(System.Math.Min(positions.Length, colors.Length), MaxPointLights);
+        for (int i = 0; i < count; i++)
+        {
+            _pointLightPosData[i * 3] = positions[i].X;
+            _pointLightPosData[i * 3 + 1] = positions[i].Y;
+            _pointLightPosData[i * 3 + 2] = positions[i].Z;
+            _pointLightColorData[i * 3] = colors[i].X;
+            _pointLightColorData[i * 3 + 1] = colors[i].Y;
+            _pointLightColorData[i * 3 + 2] = colors[i].Z;
+            _pointLightRadiusData[i] = radii[i];
+        }
+        _pointLightCount = count;
+    }
+
+    private void ApplyPointLights(WorldShader shader)
+    {
+        shader.SetPointLights(_pointLightPosData, _pointLightRadiusData, _pointLightColorData, _pointLightCount);
+    }
+
     public TextureAtlas? Atlas => _atlas;
 
     private float[] _holePosData = new float[BulletHoles.Max * 3];
@@ -137,7 +164,7 @@ public sealed class GLRenderer : IDisposable
         _grassRenderer?.Rebuild(getWorldBlock, centerX, centerZ, GrassDistance * 32, _frustum, cameraPos);
     }
 
-    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f, Vector3 playerPos = default)
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, float ambient, float diffuse, Vector3 skyColor, Vector3 sunsetColor, Vector3 zenithColor, bool renderSun = true, float rainBlur = 0f, Vector3 playerPos = default, float fogDensity = 0f, Vector3 fogColor = default, float fogStart = 0f)
     {
         _sceneFbo!.Bind();
         _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
@@ -163,6 +190,9 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetDiffuse(diffuse);
         _worldShader.SetRainBlur(rainBlur);
         _worldShader.SetSaturation(WorldSaturation);
+        _worldShader.SetFogDensity(fogDensity);
+        _worldShader.SetFogColor(fogColor);
+        _worldShader.SetFogStart(fogStart);
 
         int holeCount = BulletHoles.Count;
         if (holeCount > 0)
@@ -174,6 +204,8 @@ public sealed class GLRenderer : IDisposable
         {
             _worldShader.SetHoleCount(0);
         }
+
+        ApplyPointLights(_worldShader);
 
         _atlas?.Bind(TextureUnit.Texture0);
 
@@ -199,7 +231,7 @@ public sealed class GLRenderer : IDisposable
         if (GrassDistance > 0 && _grassRenderer != null)
         {
             float grassBrightness = 1.0f - MathHelper.Clamp((ambient - 0.03f) / (0.4f - 0.03f), 0f, 1f) * 0.3f;
-            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation, ambient, diffuse, grassBrightness);
+            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation, ambient, diffuse, grassBrightness, fogDensity, fogColor, fogStart);
         }
 
         _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);
@@ -214,12 +246,12 @@ public sealed class GLRenderer : IDisposable
 
     public void RenderFallingBlocks(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<FallingBlock> blocks, float ambient, float diffuse, float rainBlur = 0f)
     {
-        _fallingBlockRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, atmosphereColor, atmosphereDistance, time, blocks, ambient, diffuse, rainBlur);
+        _fallingBlockRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, atmosphereColor, atmosphereDistance, time, blocks, ambient, diffuse, rainBlur, _pointLightCount, _pointLightPosData, _pointLightRadiusData, _pointLightColorData);
     }
 
     public void RenderDroppedItems(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, Vector3 atmosphereColor, float atmosphereDistance, float time, IReadOnlyList<CDroppedItemRender> items, float ambient, float diffuse, float rainBlur = 0f)
     {
-        _droppedItemRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, atmosphereColor, atmosphereDistance, time, items, ambient, diffuse, rainBlur);
+        _droppedItemRenderer!.Render(_worldShader!, _atlas, view, projection, lightDir, atmosphereColor, atmosphereDistance, time, items, ambient, diffuse, rainBlur, _pointLightCount, _pointLightPosData, _pointLightRadiusData, _pointLightColorData);
     }
 
     public void RenderCrosshair()

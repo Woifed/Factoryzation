@@ -55,6 +55,11 @@ public partial class Game
 						{
 							_renderer.DestroyChunkBuffer(coord);
 						}
+						if (_blockModelRenderer != null)
+						{
+							var chunk = _world.GetChunk(coord);
+							if (chunk != null) _blockModelRenderer.ScanChunk(chunk);
+						}
 				}
 			_profiler.Mark($"Render.UploadMeshes(x{_meshUpdateBuffer.Count},pending {_world.PendingMeshCount})");
 
@@ -117,6 +122,30 @@ public partial class Game
 					diffuse += _lightningFlash * 0.6f;
 				}
 			}
+
+			// Fog: denser during rain/storm, zero in clear weather
+			float fogDensity = 0f;
+			Vector3 fogColor = atmosphereColor;
+			float fogStart = 20f;
+			if (_weather == WeatherType.Rain)
+			{
+				fogDensity = 0.012f;
+				fogColor = new Vector3(0.55f, 0.58f, 0.62f);
+			}
+			else if (_weather == WeatherType.Thunder)
+			{
+				fogDensity = 0.022f;
+				fogColor = new Vector3(0.38f, 0.40f, 0.44f);
+			}
+			else if (_weather == WeatherType.SuperRain)
+			{
+				fogDensity = 0.03f;
+				fogColor = new Vector3(0.48f, 0.50f, 0.54f);
+			}
+			if (inFluid)
+			{
+				fogDensity = 0f;
+			}
 			_renderer.SetClearColor(skyColor.X, skyColor.Y, skyColor.Z);
 			float superRainTarget = ((_weather == WeatherType.SuperRain) ? 1f : 0f);
 			_superRainBlur += (superRainTarget - _superRainBlur) * (1f - MathF.Exp((0f - (float)dt) * 2f));
@@ -171,7 +200,16 @@ public partial class Game
 			}
 
 			Vector3 renderPlayerPos = _ecs != null ? _ecs.GetPlayerPosition() : Vector3.Zero;
-			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, atmosphereColor, atmosphereDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur, renderPlayerPos);
+			Vector3[] lightPositions = _lanternLightPositions;
+			float[] lightRadii = _lanternLightRadii;
+			Vector3[] lightColors = _lanternLightColors;
+			int lightCount = 0;
+			if (_blockModelRenderer != null)
+			{
+				lightCount = _blockModelRenderer.GetLanternLights(playerEyePosition.Value, 48f, lightPositions, lightRadii, lightColors);
+			}
+			_renderer.SetPointLights(lightPositions.AsSpan(0, lightCount), lightRadii.AsSpan(0, lightCount), lightColors.AsSpan(0, lightCount));
+			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, atmosphereColor, atmosphereDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur, renderPlayerPos, fogDensity, fogColor, fogStart);
 				_profiler.Mark("Render.World");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
 				if (_weather != WeatherType.Clear && _rainRenderer != null && _rainDensity > 0.001f)
@@ -198,6 +236,10 @@ public partial class Game
 						{
 							_droppedItemRenderer.RenderItems(itemDrops, playerMatrices.View, playerMatrices.Projection);
 						}
+					}
+					if (_world != null)
+					{
+						_blockModelRenderer?.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value);
 					}
 				}
 				if (_targetedBlock.HasValue && _targetedWireframe.Length != 0)

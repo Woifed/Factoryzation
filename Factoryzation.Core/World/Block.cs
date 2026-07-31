@@ -46,7 +46,8 @@ public enum BlockId : ushort
     DoorUp = 36,
     Frame = 37,
     Lava = 41,
-    SmallRock6 = 42
+    SmallRock6 = 42,
+    Lantern = 43
 }
 
 public struct BlockData

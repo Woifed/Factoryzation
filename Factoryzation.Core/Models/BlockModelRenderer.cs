@@ -1,0 +1,285 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Silk.NET.OpenGL;
+using Factoryzation.Core.Engine;
+using Factoryzation.Core.Items;
+using Factoryzation.Core.Math;
+using Factoryzation.Core.World;
+using StbImageSharp;
+
+namespace Factoryzation.Core.Models;
+
+/// <summary>
+/// Renders 3D bbmodel blocks (e.g. CrystalLanternUp) at cached positions.
+/// Positions are tracked via <see cref="OnBlockChanged"/> and only iterated
+/// during render, avoiding a full-chunk scan every frame.
+/// </summary>
+    public sealed class BlockModelRenderer : IDisposable
+    {
+        public const int MaxLights = 16;
+
+        private GL _gl = null!;
+        private uint _shaderProgram;
+        private int _viewLoc;
+        private int _projLoc;
+        private int _modelLoc;
+        private int _textureLoc;
+        private int _glowLoc;
+
+    private readonly ResourceLocator _locator;
+    private readonly ModelCache _modelCache;
+
+    private readonly Dictionary<BlockId, uint> _textures = new();
+    private readonly Dictionary<BlockId, (uint Vao, uint Vbo, uint Ibo, int IndexCount)> _gpuBuffers = new();
+    private readonly Dictionary<BlockId, (Vector3 Center, float Scale)> _modelInfo = new();
+
+    private readonly HashSet<BlockId> _registeredBlocks = new();
+    private readonly HashSet<Vector3Int> _positions = new();
+    private float _renderDistance = 80f;
+
+    public BlockModelRenderer(ResourceLocator locator)
+    {
+        _locator = locator;
+        _modelCache = new ModelCache(new BbModelLoader(locator));
+    }
+
+    public void Initialize(GL gl)
+    {
+        _gl = gl;
+        _shaderProgram = ShaderHelper.CompileProgram(_gl, "Shaders/item.vert", "Shaders/item.frag");
+        _viewLoc = _gl.GetUniformLocation(_shaderProgram, "uView");
+        _projLoc = _gl.GetUniformLocation(_shaderProgram, "uProjection");
+        _modelLoc = _gl.GetUniformLocation(_shaderProgram, "uModel");
+        _textureLoc = _gl.GetUniformLocation(_shaderProgram, "uTexture");
+        _glowLoc = _gl.GetUniformLocation(_shaderProgram, "uGlow");
+    }
+
+    public void RegisterBlockModel(BlockId blockId, string modelPath)
+    {
+        if (_gpuBuffers.ContainsKey(blockId)) return;
+
+        BbModelData model;
+        try
+        {
+            model = _modelCache.GetOrLoad(modelPath);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[BlockModelRenderer] Failed to load {modelPath}: {ex.Message}");
+            return;
+        }
+
+        var mesh = new BbMeshBuilder();
+        mesh.Build(model);
+
+        Vector3 min = new Vector3(float.MaxValue);
+        Vector3 max = new Vector3(float.MinValue);
+        foreach (var v in mesh.Vertices)
+        {
+            min = Vector3.Min(min, v.Position);
+            max = Vector3.Max(max, v.Position);
+        }
+        Vector3 center = (min + max) * 0.5f;
+
+        uint tex = LoadTextureFromData(model.TextureData);
+        _textures[blockId] = tex;
+        _modelInfo[blockId] = (center, 1f);
+        _registeredBlocks.Add(blockId);
+
+        UploadMesh(blockId, mesh);
+        mesh.Dispose();
+    }
+
+    public void OnBlockChanged(int x, int y, int z, BlockId block)
+    {
+        var pos = new Vector3Int(x, y, z);
+        if (_registeredBlocks.Contains(block))
+            _positions.Add(pos);
+        else
+            _positions.Remove(pos);
+    }
+
+    public void ScanChunk(Chunk chunk)
+    {
+        Vector3 origin = chunk.WorldOrigin;
+        for (int z = 0; z < Chunk.Size; z++)
+        for (int y = 0; y < Chunk.Size; y++)
+        for (int x = 0; x < Chunk.Size; x++)
+        {
+            BlockId blockId = chunk.GetVoxel(x, y, z);
+            if (_registeredBlocks.Contains(blockId))
+                _positions.Add(new Vector3Int((int)origin.X + x, (int)origin.Y + y, (int)origin.Z + z));
+        }
+    }
+
+    public unsafe void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 cameraPos)
+    {
+        if (_shaderProgram == 0 || _positions.Count == 0) return;
+
+        _gl.UseProgram(_shaderProgram);
+        _gl.UniformMatrix4(_viewLoc, 1, false, (float*)&view);
+        _gl.UniformMatrix4(_projLoc, 1, false, (float*)&projection);
+
+        _gl.Enable(EnableCap.DepthTest);
+        _gl.DepthMask(true);
+        _gl.DepthFunc(DepthFunction.Less);
+        _gl.Disable(EnableCap.CullFace);
+        _gl.Enable(EnableCap.Blend);
+
+        float distSq = _renderDistance * _renderDistance;
+
+        foreach (var pos in _positions)
+        {
+            Vector3 blockWorldPos = new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f);
+            if (Vector3.DistanceSquared(blockWorldPos, cameraPos) > distSq)
+                continue;
+
+            BlockId blockId = _world?.GetBlock(pos.X, pos.Y, pos.Z) ?? BlockId.Air;
+            if (!_gpuBuffers.TryGetValue(blockId, out var buffers)) continue;
+            if (!_textures.TryGetValue(blockId, out var tex)) continue;
+            if (!_modelInfo.TryGetValue(blockId, out var info)) continue;
+
+            Matrix4x4 center = Matrix4x4.CreateTranslation(-info.Center);
+            Matrix4x4 scale = Matrix4x4.CreateScale(info.Scale);
+            Matrix4x4 lift = Matrix4x4.CreateTranslation(blockWorldPos);
+            Matrix4x4 modelMatrix = center * scale * lift;
+
+            _gl.UniformMatrix4(_modelLoc, 1, false, (float*)&modelMatrix);
+            if (_glowLoc >= 0) _gl.Uniform1(_glowLoc, blockId == BlockId.Lantern ? 1 : 0);
+
+            _gl.ActiveTexture(TextureUnit.Texture0);
+            _gl.BindTexture(TextureTarget.Texture2D, tex);
+            _gl.Uniform1(_textureLoc, 0);
+
+            _gl.BindVertexArray(buffers.Vao);
+            _gl.DrawElements(PrimitiveType.Triangles, (uint)buffers.IndexCount, DrawElementsType.UnsignedInt, (void*)0);
+        }
+
+        _gl.BindVertexArray(0);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Enable(EnableCap.CullFace);
+    }
+
+    public int GetLanternLights(Vector3 around, float maxDistance, Span<Vector3> positions, Span<float> radii, Span<Vector3> colors)
+    {
+        int count = 0;
+        float distSq = maxDistance * maxDistance;
+        foreach (var pos in _positions)
+        {
+            if (_world?.GetBlock(pos.X, pos.Y, pos.Z) != BlockId.Lantern) continue;
+            Vector3 center = new Vector3(pos.X + 0.5f, pos.Y + 0.6f, pos.Z + 0.5f);
+            if (Vector3.DistanceSquared(center, around) > distSq) continue;
+            if (count >= positions.Length || count >= radii.Length || count >= colors.Length) break;
+            positions[count] = center;
+            radii[count] = 14f;
+            colors[count] = new Vector3(1.0f, 0.85f, 0.55f);
+            count++;
+        }
+        return count;
+    }
+
+    private VoxelWorld? _world;
+
+    public void SetWorld(VoxelWorld world)
+    {
+        _world = world;
+        _positions.Clear();
+        foreach (var chunk in world.GetLoadedChunks())
+            ScanChunk(chunk);
+    }
+
+    private unsafe void UploadMesh(BlockId blockId, BbMeshBuilder mesh)
+    {
+        if (mesh.VertexCount == 0) return;
+
+        uint vao = _gl.GenVertexArray();
+        _gl.BindVertexArray(vao);
+
+        uint vbo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
+        fixed (BbVertex* ptr = mesh.Vertices)
+        {
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.VertexCount * BbVertex.Stride), ptr, BufferUsageARB.StaticDraw);
+        }
+
+        uint ibo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, ibo);
+        fixed (uint* ptr = mesh.Indices)
+        {
+            _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(mesh.IndexCount * sizeof(uint)), ptr, BufferUsageARB.StaticDraw);
+        }
+
+        uint stride = BbVertex.Stride;
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
+        _gl.EnableVertexAttribArray(0);
+        _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)12);
+        _gl.EnableVertexAttribArray(1);
+        _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, stride, (void*)24);
+        _gl.EnableVertexAttribArray(2);
+
+        _gl.BindVertexArray(0);
+
+        _gpuBuffers[blockId] = (vao, vbo, ibo, mesh.IndexCount);
+    }
+
+    private unsafe uint LoadTextureFromData(byte[]? pngData)
+    {
+        if (pngData == null || pngData.Length == 0)
+            return CreateFallbackTexture();
+
+        var image = ImageResult.FromMemory(pngData, ColorComponents.RedGreenBlueAlpha);
+
+        uint tex = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, tex);
+
+        int wrapRepeat = (int)TextureWrapMode.Repeat;
+        int filterNearest = (int)TextureMagFilter.Nearest;
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterNearest);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterNearest);
+
+        fixed (byte* ptr = image.Data)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
+                (uint)image.Width, (uint)image.Height, 0,
+                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+        }
+
+        _gl.GenerateTextureMipmap(tex);
+        return tex;
+    }
+
+    private unsafe uint CreateFallbackTexture()
+    {
+        uint tex = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, tex);
+
+        byte[] data = [255, 0, 255, 255];
+        fixed (byte* ptr = data)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, 1, 1, 0,
+                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+        }
+
+        return tex;
+    }
+
+    public void Dispose()
+    {
+        foreach (var buf in _gpuBuffers.Values)
+        {
+            _gl.DeleteVertexArray(buf.Vao);
+            _gl.DeleteBuffer(buf.Vbo);
+            _gl.DeleteBuffer(buf.Ibo);
+        }
+        _gpuBuffers.Clear();
+
+        foreach (var tex in _textures.Values)
+            _gl.DeleteTexture(tex);
+        _textures.Clear();
+
+        _gl.DeleteProgram(_shaderProgram);
+    }
+}

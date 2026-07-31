@@ -21,6 +21,9 @@ uniform float uAmbient;
 uniform float uDiffuse;
 uniform float uRainBlur;
 uniform float uSaturation;
+uniform float uFogDensity;
+uniform vec3 uFogColor;
+uniform float uFogStart;
 
 #define MAX_BULLET_HOLES 64
 uniform vec3 uHolePos[MAX_BULLET_HOLES];
@@ -28,7 +31,34 @@ uniform vec3 uHoleNormal[MAX_BULLET_HOLES];
 uniform float uHoleAge[MAX_BULLET_HOLES];
 uniform int uHoleCount;
 
+#define MAX_POINT_LIGHTS 16
+uniform vec3 uPointLightPos[MAX_POINT_LIGHTS];
+uniform float uPointLightRadius[MAX_POINT_LIGHTS];
+uniform vec3 uPointLightColor[MAX_POINT_LIGHTS];
+uniform int uPointLightCount;
+
 out vec4 outColor;
+
+// Point lights from lanterns and other emissive blocks. Each light adds
+// directional diffuse + a small ambient term with quadratic falloff and a
+// smooth edge, plus a subtle warm flicker driven by uTime.
+vec3 computePointLights(vec3 wpos, vec3 nrm) {
+    vec3 result = vec3(0.0);
+    for (int i = 0; i < MAX_POINT_LIGHTS; i++) {
+        if (i >= uPointLightCount) break;
+        vec3 toLight = uPointLightPos[i] - wpos;
+        float r = uPointLightRadius[i];
+        float dist = length(toLight);
+        if (dist >= r) continue;
+        float x = 1.0 - dist / r;
+        float att = x * x * (3.0 - 2.0 * x);
+        vec3 ldir = toLight / max(dist, 1e-4);
+        float diff = max(dot(nrm, ldir), 0.0);
+        float flicker = 0.88 + 0.12 * sin(uTime * 6.3 + uPointLightPos[i].x * 3.1 + uPointLightPos[i].z * 7.7);
+        result += uPointLightColor[i] * (att * (0.4 + 0.8 * diff) * flicker);
+    }
+    return result;
+}
 
 vec3 applySaturation(vec3 c, float s) {
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -163,6 +193,9 @@ void main() {
     float ambient = uAmbient;
     float diffuse = max(dot(normal, lightDir), 0.0) * uDiffuse;
     float lighting = ambient + diffuse;
+    vec3 pointLight = vec3(0.0);
+    if (uPointLightCount > 0)
+        pointLight = computePointLights(fragWorldPos, normal);
 
     bool hasOverlay = fragUV2.x > 0.0 || fragUV2.y > 0.0;
     if (hasOverlay) {
@@ -172,6 +205,7 @@ void main() {
 
     vec3 color = (texColor.rgb * (hasOverlay ? vec3(1.0) : fragColor)) * lighting;
     color *= fragAO;
+    color += (texColor.rgb * (hasOverlay ? vec3(1.0) : fragColor)) * pointLight * fragAO;
 
     if (uHoleCount > 0)
         color = applyBulletHoles(color, fragWorldPos, normal, lightDir);
@@ -201,6 +235,19 @@ void main() {
         atmosphereFactor = max(atmosphereFactor, blur * 0.92);
     }
 
+    // Volumetric fog: noise-modulated exponential fog that starts at uFogStart
+    // distance and fades to uFogColor. When uFogDensity is 0 this is a no-op.
+    float fogFactor = 0.0;
+    if (uFogDensity > 0.0) {
+        float fogDist = max(0.0, dist - uFogStart);
+        // Multi-octave noise for wispy, uneven fog density
+        float fogNoise = fbm(fragWorldPos.xz * 0.025 + uTime * 0.015)
+                       + fbm(fragWorldPos.xz * 0.08 - uTime * 0.025) * 0.5;
+        fogNoise = fogNoise * 0.33 + 0.85;
+        fogFactor = 1.0 - exp(-fogDist * uFogDensity * fogNoise);
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    }
+
     // Aerial perspective may only lighten the scene toward the sky tint, never
     // darken it. Blend in gamma space so daytime atmosphere brightens rather
     // than crushes the already-lit world. Clamp the atmosphere target to never
@@ -209,6 +256,12 @@ void main() {
     vec3 atmosphereGamma = pow(uAtmosphereColor.rgb, vec3(1.0 / 2.2));
     atmosphereGamma = max(atmosphereGamma, litGamma);
     color = mix(litGamma, atmosphereGamma, atmosphereFactor);
+
+    // Fog applied after aerial perspective in gamma space
+    if (fogFactor > 0.0) {
+        vec3 fogGamma = pow(uFogColor, vec3(1.0 / 2.2));
+        color = mix(color, fogGamma, fogFactor);
+    }
 
     bool isWater = fragColor.b > 0.8 && fragColor.r < 0.3 && fragColor.g < 0.5;
     bool isLava = fragColor.r > 0.7 && fragColor.g < 0.5 && fragColor.b < 0.3;
@@ -310,6 +363,11 @@ void main() {
         vec3 waterAtmosphereGamma = max(pow(uAtmosphereColor.rgb, vec3(1.0 / 2.2)), waterGamma);
         finalColor = mix(waterGamma, waterAtmosphereGamma, atmosphereFactor);
 
+        if (fogFactor > 0.0) {
+            vec3 fogGamma = pow(uFogColor, vec3(1.0 / 2.2));
+            finalColor = mix(finalColor, fogGamma, fogFactor);
+        }
+
         float shallowAlpha = 0.35 + fresnel * 0.3;
         float deepAlpha = 0.93;
         alpha = mix(shallowAlpha, deepAlpha, waterDepth);
@@ -352,6 +410,11 @@ void main() {
         vec3 lavaGamma = pow(finalColor, vec3(1.0 / 2.2));
         vec3 lavaAtmosphereGamma = max(pow(uAtmosphereColor.rgb, vec3(1.0 / 2.2)), lavaGamma);
         finalColor = mix(lavaGamma, lavaAtmosphereGamma, atmosphereFactor);
+
+        if (fogFactor > 0.0) {
+            vec3 fogGamma = pow(uFogColor, vec3(1.0 / 2.2));
+            finalColor = mix(finalColor, fogGamma, fogFactor);
+        }
 
         color = finalColor;
         alpha = 1.0;

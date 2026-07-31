@@ -1,10 +1,10 @@
 #version 330 core
 
 layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in float inAO;
-layout(location = 3) in vec2 inUV;
-layout(location = 4) in vec4 inClumpData;
+layout(location = 1) in vec2 inUV;
+layout(location = 2) in vec3 inInstancePos;
+layout(location = 3) in float inInstanceSeed;
+layout(location = 4) in vec4 inInstanceClump;
 
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -12,14 +12,11 @@ uniform float uTime;
 uniform vec3 uWindDir;
 
 uniform sampler2D Sampler3;
-uniform sampler2D Sampler4;
 
 uniform vec2 uNoiseScrollOffset;
 uniform float uWindStrength;
 uniform vec2 uWindDirection;
 uniform float uPlantBobPhase;
-uniform vec4 uTrailParams;
-uniform vec2 uTrailNoiseOrigin;
 
 uniform float uBladeVisualHeight;
 uniform float uBladeWidth;
@@ -61,20 +58,11 @@ const float PLANT_BOB_STRENGTH = 0.06;
 const float PLANT_IDLE_BOB_STRENGTH = 0.14;
 const float WIND_FIELD_SCALE = 0.5;
 const float NOISE_TILE = 32.0;
-const float TRAIL_WIND_SUPPRESSION = 1.0;
-const float TRAIL_CURVE_SUPPRESSION = 0.9;
-const float TRAIL_FLUTTER_SUPPRESSION = 1.0;
-
-const float TRAIL_RADIAL_PUSH_STRENGTH = 1.2;
-const float TRAIL_RADIAL_PUSH_FALLOFF_MIN = 0.0;
-const float TRAIL_RADIAL_PUSH_FALLOFF_MAX = 0.5;
-const float TRAIL_RADIAL_PUSH_HEIGHT_POWER = 1.5;
-const float TRAIL_RADIAL_PUSH_WIDTH_FLATTEN = 0.35;
 
 const float HEIGHT_NOISE_SHORT = 0.15;
 const float HEIGHT_NOISE_TALL = 1.3;
 const float REGIONAL_LENGTH_FRACTION = 0.55;
-const float MIN_BLADE_LENGTH = 0.02;
+const float MIN_BLADE_LENGTH = 0.25;
 
 const float PER_BLADE_HEIGHT_MIN = 0.88;
 const float PER_BLADE_HEIGHT_MAX = 1.14;
@@ -136,26 +124,6 @@ float sampleSmoothNoise(vec2 uv) {
     return texture(Sampler3, (base + blend + 0.5) / size).r;
 }
 
-vec4 sampleSmoothTrail(vec2 uv) {
-    vec2 textureSizePixels = vec2(textureSize(Sampler4, 0));
-    vec2 halfPixel = 0.5 / textureSizePixels;
-    vec2 clampedUv = clamp(uv, halfPixel, vec2(1.0) - halfPixel);
-    vec2 pixel = clampedUv * textureSizePixels - 0.5;
-    vec2 pixelFloor = floor(pixel);
-    vec2 blend = smoothstep(vec2(0.0), vec2(1.0), fract(pixel));
-    vec2 baseUv = (pixelFloor + 0.5) / textureSizePixels;
-    vec2 pixelStep = 1.0 / textureSizePixels;
-    vec2 maxUv = vec2(1.0) - halfPixel;
-
-    vec4 bottomLeft = texture(Sampler4, clamp(baseUv, halfPixel, maxUv));
-    vec4 bottomRight = texture(Sampler4, clamp(baseUv + vec2(pixelStep.x, 0.0), halfPixel, maxUv));
-    vec4 topLeft = texture(Sampler4, clamp(baseUv + vec2(0.0, pixelStep.y), halfPixel, maxUv));
-    vec4 topRight = texture(Sampler4, clamp(baseUv + pixelStep, halfPixel, maxUv));
-    vec4 bottom = mix(bottomLeft, bottomRight, blend.x);
-    vec4 top = mix(topLeft, topRight, blend.x);
-    return mix(bottom, top, blend.y);
-}
-
 float bladeWidth(float h, float tipWidth) {
     float taperedWidth = TAPERED_WIDTH_SCALE;
     if (h <= BLADE_SPLIT_FRACTION) {
@@ -188,17 +156,18 @@ vec2 cameraFacingSideDir(vec3 center, vec2 originalDir, float height) {
 }
 
 void main() {
-    float seed = inAO;
+    float seed = inInstanceSeed;
     float heightT = inUV.y;
     float side = inUV.x;
 
-    vec2 clumpOffset = inClumpData.xy;
-    float clumpCoherence = inClumpData.z;
-    float clumpRestCurve = inClumpData.w;
+    vec2 clumpOffset = inInstanceClump.xy;
+    float clumpCoherence = inInstanceClump.z;
+    float clumpRestCurve = inInstanceClump.w;
 
-    vec2 bladePos2D = inPosition.xz;
-    float blockX = floor(inPosition.x);
-    float blockZ = floor(inPosition.z);
+    vec3 worldPos = inInstancePos + inPosition;
+    vec2 bladePos2D = worldPos.xz;
+    float blockX = floor(worldPos.x);
+    float blockZ = floor(worldPos.z);
     float blockHash = hash21(vec2(blockX, blockZ));
 
     vec2 noiseCoord = bladePos2D * 0.5 + 0.5;
@@ -231,39 +200,13 @@ void main() {
     float resistedWind = windField * windStrength * leanResponse;
     float windRotation = clamp(resistedWind, 0.0, 1.0) * MAX_ROTATION_RADIANS;
 
-    vec2 trailDir = windDir;
-    float trailEffect = 0.0;
-    float trailWindMultiplier = 1.0;
-    vec2 trailRadialDir = vec2(0.0);
-    float trailRadialDist = 1.0;
-    if (uTrailParams.w > 0.0) {
-        vec2 trailUv = (bladePos2D - uTrailParams.xy) * uTrailParams.z;
-        vec2 trailInside = step(vec2(0.0), trailUv) * step(trailUv, vec2(1.0));
-        vec4 trailSample = sampleSmoothTrail(trailUv);
-        vec2 sampledDir = trailSample.rg * 2.0 - 1.0;
-        float sampledDirLength = length(sampledDir);
-        trailDir = sampledDirLength > 0.001 ? sampledDir / sampledDirLength : windDir;
-        trailEffect = clamp(trailSample.b * trailInside.x * trailInside.y * uTrailParams.w, 0.0, 1.0);
-        trailWindMultiplier = 1.0 - trailEffect * TRAIL_WIND_SUPPRESSION;
-
-        vec2 fromCenter = bladePos2D - uTrailParams.xy;
-        float fromCenterLen = length(fromCenter);
-        trailRadialDir = fromCenterLen > 0.001 ? fromCenter / fromCenterLen : vec2(0.0, 1.0);
-        trailRadialDist = fromCenterLen / (1.0 / uTrailParams.z);
-    }
-
-    windRotation *= trailWindMultiplier;
-    float trailRotation = trailEffect * MAX_ROTATION_RADIANS;
-
     float restCurveRandom = hash21(noiseCoord + vec2(7.13, 91.77));
     float restFade = 1.0 - smoothstep(0.0, REST_CURVE_FADE, windField * windStrength);
     float baseRestCurve = mix(REST_CURVE_MIN, REST_CURVE_MAX, restCurveRandom);
     float clumpRestOffset = clumpRestCurve * CLUMP_REST_CURVE_RANGE * clumpCoherence;
     float restCurveRotation = (baseRestCurve + clumpRestOffset) * restFade;
-    restCurveRotation *= 1.0 - trailEffect * TRAIL_CURVE_SUPPRESSION;
 
     float windCurveRotation = WIND_CURVE_ROTATION * windCurveResponse(windRotation);
-    windCurveRotation *= 1.0 - trailEffect * TRAIL_CURVE_SUPPRESSION;
 
     float clumpDist = length(clumpOffset);
     float clumpInfluence = smoothstep(0.0, 2.0, clumpDist);
@@ -271,20 +214,17 @@ void main() {
     vec2 clumpDir = clumpDist > 0.001 ? normalize(-clumpOffset) : vec2(0.0);
     float clumpLean = CLUMP_LEAN_STRENGTH * clumpCoherence * (1.0 - clumpInfluence);
 
-    float leanLength = length(windDir * windRotation + trailDir * trailRotation + clumpDir * clumpLean);
+    float leanLength = length(windDir * windRotation + clumpDir * clumpLean);
     float totalRotation = clamp(leanLength, 0.0, MAX_ROTATION_RADIANS);
-    vec2 leanDir = leanLength > 0.001 ? (windDir * windRotation + trailDir * trailRotation + clumpDir * clumpLean) / leanLength : windDir;
+    vec2 leanDir = leanLength > 0.001 ? (windDir * windRotation + clumpDir * clumpLean) / leanLength : windDir;
 
-    float trailLeanBlend = smoothstep(0.3, 0.9, trailEffect);
-    leanDir = normalize(mix(leanDir, trailRadialDir, trailLeanBlend));
     vec2 crossLeanDir = vec2(-leanDir.y, leanDir.x);
 
     float tipRotation = totalRotation + windCurveRotation + restCurveRotation;
 
-    vec3 sourceCenter = inPosition;
+    vec3 sourceCenter = worldPos;
     float animationBladeLength = max(bladeLength, 0.5);
     vec3 basePoint = sourceCenter;
-    basePoint.y -= bladeLength * heightT;
 
     vec3 tipPoint = basePoint;
     tipPoint.xz += leanDir * (sin(tipRotation) * animationBladeLength);
@@ -303,7 +243,6 @@ void main() {
     float flutterSpeed = mix(3.5, 6.0, hash21(noiseCoord + vec2(73.17, 29.43)));
     float bendWave = sin(uTime * flutterSpeed + bendPhase);
     float bend = bendWave * BEND_AMOUNT * animationBladeLength * bendCalmness;
-    bend *= 1.0 - trailEffect * TRAIL_FLUTTER_SUPPRESSION;
     vec2 bendOffset = crossLeanDir * bend;
 
     lowerControlPoint.xz += bendOffset * BEND_LOWER_CONTROL_FRACTION;
@@ -318,24 +257,18 @@ void main() {
 
     vec3 pos = bladeCenter;
 
-    float radialPushFalloff = 1.0 - smoothstep(TRAIL_RADIAL_PUSH_FALLOFF_MIN, TRAIL_RADIAL_PUSH_FALLOFF_MAX, trailRadialDist);
-    float heightPushFactor = pow(heightT, TRAIL_RADIAL_PUSH_HEIGHT_POWER);
-    float radialPushAmount = trailEffect * TRAIL_RADIAL_PUSH_STRENGTH * radialPushFalloff * heightPushFactor;
-    pos.xz += trailRadialDir * radialPushAmount;
-
     vec2 visualSideDir = cameraFacingSideDir(sourceCenter, sideDir, heightT);
     float drawnWidth = BLADE_BASE_WIDTH * TAPERED_WIDTH_SCALE;
     float regionalWidth = mix(HEIGHT_NOISE_THIN_WIDTH, 1.0, heightN);
     float clumpWidthMul = mix(1.0, mix(CLUMP_WIDTH_MIN, CLUMP_WIDTH_MAX, shapedRandom), clumpInfluence);
     float perBladeWidthMul = mix(1.0 + PER_BLADE_WIDTH_COMPENSATION, 1.0 - PER_BLADE_WIDTH_COMPENSATION, shapedRandom);
-    float trailWidthFlatten = mix(1.0, TRAIL_RADIAL_PUSH_WIDTH_FLATTEN, trailEffect);
-    float bladeW = drawnWidth * regionalWidth * clumpWidthMul * perBladeWidthMul * trailWidthFlatten;
+    float bladeW = drawnWidth * regionalWidth * clumpWidthMul * perBladeWidthMul;
     pos.xz += visualSideDir * side * bladeW;
 
     vec2 crossWindDir = vec2(-windDir.y, windDir.x);
     float phase = dot(noiseCoord, vec2(97.0, 151.0));
     float bob = sin(uPlantBobPhase + phase) * PLANT_BOB_STRENGTH * heightT * heightT;
-    pos.xz += crossWindDir * (bob * bobStrength * trailWindMultiplier);
+    pos.xz += crossWindDir * (bob * bobStrength);
 
     vec2 scrollNoiseUv = noiseCoord * 2.0 + vec2(uTime * 0.12, uTime * 0.08);
     float scrollNoise = noiseFast(scrollNoiseUv);
