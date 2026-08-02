@@ -10,3 +10,4 @@ ANIMATION_DEBUG_LOG.md
 *.mp3
 *.wav
 Factoryzation.Core/Sounds/
+*.log
