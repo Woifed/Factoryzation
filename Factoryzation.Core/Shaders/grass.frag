@@ -25,7 +25,41 @@ uniform vec3 uFogColor;
 uniform float uFogStart;
 uniform vec3 uCameraPos;
 
+#define MAX_POINT_LIGHTS 16
+uniform vec3 uPointLightPos[MAX_POINT_LIGHTS];
+uniform float uPointLightRadius[MAX_POINT_LIGHTS];
+uniform vec3 uPointLightColor[MAX_POINT_LIGHTS];
+uniform int uPointLightCount;
+
 out vec4 outColor;
+
+// Static (flicker-free) lantern light on grass blades. Like the world shader,
+// contributions are composited with 1 - product of (1 - c) so nearby lanterns
+// do not stack into overbright light. Blades are lit more towards the tip, as
+// light scattering in thin translucent foliage is strongest there.
+vec3 computePointLights(vec3 wpos, float h) {
+    vec3 remain = vec3(1.0);
+    vec3 result = vec3(0.0);
+    vec3 nrm = vec3(0.0, 1.0, 0.0);
+    float tipBoost = 0.35 + 0.65 * h;
+    for (int i = 0; i < MAX_POINT_LIGHTS; i++) {
+        if (i >= uPointLightCount) break;
+        vec3 toLight = uPointLightPos[i] - wpos;
+        float r = uPointLightRadius[i];
+        float distSq = dot(toLight, toLight);
+        if (distSq >= r * r) continue;
+        float dist = sqrt(distSq);
+        float x = 1.0 - dist / r;
+        float att = x * x * (3.0 - 2.0 * x);
+        vec3 ldir = toLight / max(dist, 1e-4);
+        float wrap = clamp(dot(nrm, ldir) * 0.5 + 0.5, 0.0, 1.0);
+        float strength = att * wrap * tipBoost;
+        vec3 contribution = uPointLightColor[i] * strength;
+        result += contribution * remain;
+        remain *= clamp(1.0 - contribution, 0.0, 1.0);
+    }
+    return result;
+}
 
 vec3 applySaturation(vec3 c, float s) {
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -101,6 +135,9 @@ void main() {
     float lighting = uAmbient + diffuse;
 
     color *= lighting;
+
+    if (uPointLightCount > 0)
+        color += grassColor * computePointLights(fragWorldPos, h);
 
     float edgeDarken = 1.0 - abs(fragSide) * 0.15;
     color *= edgeDarken;

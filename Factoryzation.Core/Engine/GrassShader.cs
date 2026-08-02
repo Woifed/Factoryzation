@@ -37,6 +37,10 @@ public class GrassShader : ShaderProgram
     private readonly int _fogColorLoc;
     private readonly int _fogStartLoc;
     private readonly int _cameraPosLoc;
+    private readonly int _pointLightPosLoc;
+    private readonly int _pointLightRadiusLoc;
+    private readonly int _pointLightColorLoc;
+    private readonly int _pointLightCountLoc;
 
     public GrassShader(GL gl) : base(gl, "Shaders/grass.vert", "Shaders/grass.frag")
     {
@@ -70,6 +74,25 @@ public class GrassShader : ShaderProgram
         _fogColorLoc = GetLocationSafe("uFogColor");
         _fogStartLoc = GetLocationSafe("uFogStart");
         _cameraPosLoc = GetLocationSafe("uCameraPos");
+        _pointLightPosLoc = GetLocationSafe("uPointLightPos[0]");
+        _pointLightRadiusLoc = GetLocationSafe("uPointLightRadius[0]");
+        _pointLightColorLoc = GetLocationSafe("uPointLightColor[0]");
+        _pointLightCountLoc = GetLocationSafe("uPointLightCount");
+    }
+
+    public unsafe void SetPointLights(float[] positions, float[] radii, float[] colors, int count)
+    {
+        count = System.Math.Min(count, 16);
+        if (_pointLightPosLoc >= 0)
+        {
+            fixed (float* pPos = positions, pRad = radii, pCol = colors)
+            {
+                Gl.Uniform3(_pointLightPosLoc, (uint)count, pPos);
+                if (_pointLightRadiusLoc >= 0) Gl.Uniform1(_pointLightRadiusLoc, (uint)count, pRad);
+                if (_pointLightColorLoc >= 0) Gl.Uniform3(_pointLightColorLoc, (uint)count, pCol);
+            }
+        }
+        if (_pointLightCountLoc >= 0) Gl.Uniform1(_pointLightCountLoc, count);
     }
 
     public unsafe void SetView(Matrix4x4 view)

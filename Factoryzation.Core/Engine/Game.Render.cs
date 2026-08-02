@@ -36,42 +36,61 @@ public partial class Game
 			}
 			else
 			{
-				_profiler.BeginRender();
-				if (_ecs == null || _renderer == null || _world == null)
-				{
-					_profiler.EndFrame();
-					return;
-				}
-				_profiler.Mark("Render.PrePass");
-				if (_world.ConsumeMeshesUpdated() && _world.ConsumeUpdatedMeshes(_meshUpdateBuffer))
-				{
-					foreach (var (coord, mesh) in _meshUpdateBuffer)
-					{
-						if (mesh.IsValid)
-						{
-							_renderer.UploadChunkMesh(coord, mesh);
-						}
-						else
-						{
-							_renderer.DestroyChunkBuffer(coord);
-						}
-						if (_blockModelRenderer != null)
-						{
-							var chunk = _world.GetChunk(coord);
-							if (chunk != null) _blockModelRenderer.ScanChunk(chunk);
-						}
-				}
-			_profiler.Mark($"Render.UploadMeshes(x{_meshUpdateBuffer.Count},pending {_world.PendingMeshCount})");
-
-			CEyePosition grassEyePos = _ecs.GetPlayerEyePosition();
-			int grassPX = (int)MathF.Floor(grassEyePos.Value.X);
-			int grassPZ = (int)MathF.Floor(grassEyePos.Value.Z);
-			_renderer.RebuildGrass((wx2, wy2, wz2) => _world.GetBlock(wx2, wy2, wz2), _totalTime, grassPX, grassPZ, grassEyePos.Value);
+			_profiler.BeginRender();
+			_gpuProfiler?.BeginFrame();
+			if (_ecs == null || _renderer == null || _world == null)
+			{
+				_profiler.EndFrame();
+				return;
 			}
+		_gpuProfiler?.Begin("Gpu.PrePass");
+		// Временной лимит вместо лимита по количеству: BufferData на 128 мешей
+		// может занять 2–10 мс (см. profiler.log), что даёт резкие спайки.
+		// Останавливаемся после первого меша, когда бюджет исчерпан — так хотя бы
+		// один новый меш появляется каждый кадр, но мы не съедаем frame-time.
+		const double MeshUploadBudgetMs = 3.0;
+		int meshUploadLimit = MaxMeshUploadsPerFrameCap;
+		if (_world.ConsumeMeshesUpdated() && _world.ConsumeUpdatedMeshes(_meshUpdateBuffer, meshUploadLimit))
+		{
+			var uploadSw = System.Diagnostics.Stopwatch.StartNew();
+			int uploadedCount = 0;
+			foreach (var (coord, mesh) in _meshUpdateBuffer)
+			{
+				if (uploadedCount > 0 && uploadSw.Elapsed.TotalMilliseconds > MeshUploadBudgetMs)
+					break;
+				if (mesh.IsValid)
+				{
+					_renderer.UploadChunkMesh(coord, mesh);
+				}
 				else
 				{
-					_profiler.Mark($"Render.NoMeshUpload(pending {_world.PendingMeshCount})");
+					_renderer.DestroyChunkBuffer(coord);
 				}
+				if (_blockModelRenderer != null)
+				{
+					var chunk = _world.GetChunk(coord);
+					if (chunk != null) _blockModelRenderer.ScanChunk(chunk);
+				}
+				uploadedCount++;
+			}
+			// Возвращаем не загруженные меши обратно в начало очереди, чтобы обработать их на следующем кадре.
+			for (int i = _meshUpdateBuffer.Count - 1; i >= uploadedCount; i--)
+			{
+				_world.RequeueMeshUpload(_meshUpdateBuffer[i]);
+			}
+			_profiler.MarkRender($"Render.UploadMeshes(x{uploadedCount}, backlog {_world.PendingUploadCount}, {uploadSw.Elapsed.TotalMilliseconds:F1}ms)");
+
+		CEyePosition grassEyePos = _ecs.GetPlayerEyePosition();
+		int grassPX = (int)MathF.Floor(grassEyePos.Value.X);
+		int grassPZ = (int)MathF.Floor(grassEyePos.Value.Z);
+		_renderer.RebuildGrass((wx2, wy2, wz2) => _world.GetBlock(wx2, wy2, wz2), _totalTime, grassPX, grassPZ, grassEyePos.Value);
+		_profiler.MarkRender("Render.Grass");
+		}
+			else
+			{
+				_profiler.MarkRender($"Render.NoMeshUpload(pending {_world.PendingMeshCount})");
+			}
+			_gpuProfiler?.End();
 				CCameraMatrices playerMatrices = _ecs.GetPlayerMatrices();
 				CEyePosition playerEyePosition = _ecs.GetPlayerEyePosition();
 				int wx = (int)MathF.Floor(playerEyePosition.Value.X);
@@ -200,22 +219,36 @@ public partial class Game
 			}
 
 			Vector3 renderPlayerPos = _ecs != null ? _ecs.GetPlayerPosition() : Vector3.Zero;
-			Vector3[] lightPositions = _lanternLightPositions;
-			float[] lightRadii = _lanternLightRadii;
-			Vector3[] lightColors = _lanternLightColors;
-			int lightCount = 0;
+			// Lantern lights are static: the (cached) light list is only re-queried
+			// when lanterns are placed/broken or the player moved enough to change
+			// which of the nearest lights are selected.
 			if (_blockModelRenderer != null)
 			{
-				lightCount = _blockModelRenderer.GetLanternLights(playerEyePosition.Value, 48f, lightPositions, lightRadii, lightColors);
+				float moveDx = playerEyePosition.Value.X - _lastLightQueryPos.X;
+				float moveDy = playerEyePosition.Value.Y - _lastLightQueryPos.Y;
+				float moveDz = playerEyePosition.Value.Z - _lastLightQueryPos.Z;
+				if (_blockModelRenderer.LightsVersion != _lastLightsVersion
+					|| moveDx * moveDx + moveDy * moveDy + moveDz * moveDz > 9f)
+				{
+					_lastLightsVersion = _blockModelRenderer.LightsVersion;
+					_lastLightQueryPos = playerEyePosition.Value;
+					_lanternLightCount = _blockModelRenderer.GetLanternLights(playerEyePosition.Value, 48f, _lanternLightPositions, _lanternLightRadii, _lanternLightColors);
+					_renderer.SetPointLights(_lanternLightPositions.AsSpan(0, _lanternLightCount), _lanternLightRadii.AsSpan(0, _lanternLightCount), _lanternLightColors.AsSpan(0, _lanternLightCount));
+				}
 			}
-			_renderer.SetPointLights(lightPositions.AsSpan(0, lightCount), lightRadii.AsSpan(0, lightCount), lightColors.AsSpan(0, lightCount));
+			_gpuProfiler?.Begin("Gpu.World");
 			_renderer.Render(playerMatrices.View, playerMatrices.Projection, _sunDir, atmosphereColor, atmosphereDistance, _totalTime, ambient, diffuse, skyColor, sunsetColor, zenithColor, _weather != WeatherType.Thunder && _weather != WeatherType.SuperRain, _superRainBlur, renderPlayerPos, fogDensity, fogColor, fogStart);
-				_profiler.Mark("Render.World");
+			_gpuProfiler?.End();
+				_profiler.MarkRender("Render.World");
+				_gpuProfiler?.Begin("Gpu.PostProcess");
 				_renderer.PresentBlur(_superRainBlur, 0.1f, 500f, _totalTime);
+				_gpuProfiler?.End();
 				if (_weather != WeatherType.Clear && _rainRenderer != null && _rainDensity > 0.001f)
 				{
 					float streakScale = ((_weather == WeatherType.SuperRain) ? 2.4f : 1f);
+					_gpuProfiler?.Begin("Gpu.Rain");
 					_rainRenderer.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value, atmosphereDistance, (float)dt, _rainSpeed, _rainDensity, _rainWind, _world, streakScale);
+					_gpuProfiler?.End();
 				}
 				if (_fallingTree != null && _fallingTree.ActiveCount > 0)
 				{
@@ -242,6 +275,7 @@ public partial class Game
 						_blockModelRenderer?.Render(playerMatrices.View, playerMatrices.Projection, playerEyePosition.Value);
 					}
 				}
+				_gpuProfiler?.Begin("Gpu.Entities");
 				if (_targetedBlock.HasValue && _targetedWireframe.Length != 0)
 				{
 					_renderer.RenderBlockHighlight(playerMatrices.View, playerMatrices.Projection, new Vector3(_targetedBlock.Value.X, _targetedBlock.Value.Y, _targetedBlock.Value.Z), _targetedWireframe);
@@ -271,6 +305,7 @@ public partial class Game
 				}
 				_tracerRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
 				_weaponRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
+				_gpuProfiler?.End();
 				float miningTime = 0f;
 				float miningProgress = 0f;
 				if (_miningTarget.HasValue && _world != null)
@@ -278,8 +313,9 @@ public partial class Game
 					miningTime = ((_gameMode != GameMode.Creative) ? _world.GetBlockMiningTime(_miningTarget.Value.X, _miningTarget.Value.Y, _miningTarget.Value.Z, _ecs.GetPlayerToolSpeedMultiplier()) : 0.01f);
 					miningProgress = _miningProgress;
 				}
+				_gpuProfiler?.Begin("Gpu.Hud");
 				_renderer.RenderHotbar(_inventory?.GetHotbarBlocks() ?? new BlockId[9], _selectedSlot, miningProgress, miningTime, _inventory?.GetHotbarCounts(), _inventory?.GetHotbarItems(), _inventoryOpen ? _lastMousePos.X : (-1f), _inventoryOpen ? _lastMousePos.Y : (-1f), _window.Size.X, _window.Size.Y);
-				_profiler.Mark("Render.Hud");
+				_profiler.MarkRender("Render.Hud");
 			if (inFluid && !inLava)
 			{
 				_renderer.RenderWaterOverlay(0.35f);
@@ -310,11 +346,15 @@ public partial class Game
 		string[] suggestions = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
 		int selectedIndex = ((suggestions.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1) : 0);
 		_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selectedIndex);
+		_gpuProfiler?.End();
 		if (_gameState == GameState.Paused || _gameState == GameState.Settings)
 		{
 			_menu?.Render(_totalTime);
+			_profiler.MarkRender("Render.MenuOverlay");
 		}
+		_profiler.MarkRender("Render.Other");
 		}
+			_gpuProfiler?.EndFrame();
 			_profiler.EndRenderFrame();
 		}
 		catch (Exception ex)

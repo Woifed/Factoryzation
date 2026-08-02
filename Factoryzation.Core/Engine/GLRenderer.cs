@@ -36,6 +36,12 @@ public sealed class GLRenderer : IDisposable
     private double _lastGrassRebuildTime;
     private const double GrassRebuildCooldown = 0.5;
     public int GrassDistance { get; set; }
+    // Пропускаем rebuild травы, если камера не сдвинулась на блок и кадровый
+    // cooldown не истёк. Полный Rebuild сканирует до (GrassDistance*64)^2 блоков
+    // — это даёт заметный спайк кадра, даже если ничего не изменилось.
+    private int _lastGrassBlockX = int.MinValue;
+    private int _lastGrassBlockZ = int.MinValue;
+    private Frustum _grassFrustum;
     public float WorldSaturation { get; set; } = 1.4f;
     private Vector3 _cameraPos;
 
@@ -156,10 +162,28 @@ public sealed class GLRenderer : IDisposable
         _grassRenderer?.UpdateTrail(entities, playerPos, dt);
     }
 
+    // Трава перестраивается инкрементально: только когда игрок пересёк границу
+    // чанка (32 блока). Раньше rebuild запускался каждые GrassRebuildCooldown
+    // секунд при ЛЮБОМ сдвиге на блок и сканировал до (GrassDistance*64)^2
+    // блоков на главном потоке — это давало спайки ~80-180 мс, спрятанные внутри
+    // Render.PrePass (см. профайлер: период ~5 с, средний кадр 2-4 мс).
+    // Теперь триггер = смена чанка игрока, а не "любое движение", и трава
+    // редко меняется чаще раза в секунду даже при беге.
+    private int _lastGrassChunkX = int.MinValue;
+    private int _lastGrassChunkZ = int.MinValue;
+
     public void RebuildGrass(Func<int, int, int, BlockId> getWorldBlock, double currentTime, int centerX, int centerZ, Vector3 cameraPos)
     {
         if (GrassDistance <= 0) return;
         if (currentTime - _lastGrassRebuildTime < GrassRebuildCooldown) return;
+        int chunkX = centerX >> 5;   // 32 = chunk size
+        int chunkZ = centerZ >> 5;
+        if (chunkX == _lastGrassChunkX && chunkZ == _lastGrassChunkZ && _grassFrustum == _frustum) return;
+        _lastGrassChunkX = chunkX;
+        _lastGrassChunkZ = chunkZ;
+        _lastGrassBlockX = centerX;
+        _lastGrassBlockZ = centerZ;
+        _grassFrustum = _frustum;
         _lastGrassRebuildTime = currentTime;
         _grassRenderer?.Rebuild(getWorldBlock, centerX, centerZ, GrassDistance * 32, _frustum, cameraPos);
     }
@@ -219,19 +243,19 @@ public sealed class GLRenderer : IDisposable
         _worldShader.SetIsOpaque(true);
         _gl.Disable(EnableCap.Blend);
         _gl.DepthMask(true);
-        _chunkRenderer!.DrawAllChunks(_frustum, playerPos);
+        _chunkRenderer!.DrawOpaque(_frustum, playerPos);
 
         _worldShader.SetIsOpaque(false);
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.DepthMask(false);
         _gl.DepthFunc(DepthFunction.Lequal);
-        _chunkRenderer.DrawAllChunks(_frustum, playerPos);
+        _chunkRenderer.DrawTransparent(_frustum, playerPos);
 
         if (GrassDistance > 0 && _grassRenderer != null)
         {
             float grassBrightness = 1.0f - MathHelper.Clamp((ambient - 0.03f) / (0.4f - 0.03f), 0f, 1f) * 0.3f;
-            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation, ambient, diffuse, grassBrightness, fogDensity, fogColor, fogStart);
+            _grassRenderer.Render(view, projection, lightDir, time, Vector3.UnitX, playerPos, WorldSaturation, ambient, diffuse, grassBrightness, fogDensity, fogColor, fogStart, _pointLightCount, _pointLightPosData, _pointLightRadiusData, _pointLightColorData);
         }
 
         _gl.PolygonMode(GLEnum.FrontAndBack, GLEnum.Fill);

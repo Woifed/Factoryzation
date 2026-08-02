@@ -312,7 +312,7 @@ public sealed class GrassRenderer : IDisposable
         }
     }
 
-    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f, float ambient = 1.0f, float diffuse = 0.55f, float grassBrightness = 1.0f, float fogDensity = 0f, Vector3 fogColor = default, float fogStart = 0f)
+    public void Render(Matrix4x4 view, Matrix4x4 projection, Vector3 lightDir, float time, Vector3 windDir, Vector3 playerPos, float saturation = 1.0f, float ambient = 1.0f, float diffuse = 0.55f, float grassBrightness = 1.0f, float fogDensity = 0f, Vector3 fogColor = default, float fogStart = 0f, int pointLightCount = 0, float[]? pointLightPos = null, float[]? pointLightRadius = null, float[]? pointLightColor = null)
     {
         if (_instanceData.Count == 0) return;
 
@@ -330,6 +330,10 @@ public sealed class GrassRenderer : IDisposable
         _shader.SetFogColor(fogColor);
         _shader.SetFogStart(fogStart);
         _shader.SetCameraPos(playerPos);
+        if (pointLightCount > 0 && pointLightPos != null && pointLightRadius != null && pointLightColor != null)
+            _shader.SetPointLights(pointLightPos, pointLightRadius, pointLightColor, pointLightCount);
+        else
+            _shader.SetPointLights(Array.Empty<float>(), Array.Empty<float>(), Array.Empty<float>(), 0);
         _shader.SetBladeGradientBottom(0.85f);
         _shader.SetBladeGradientTop(1.15f);
         _shader.SetBladeGradientCurve(1.4f);

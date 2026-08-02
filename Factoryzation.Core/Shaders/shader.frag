@@ -39,10 +39,15 @@ uniform int uPointLightCount;
 
 out vec4 outColor;
 
-// Point lights from lanterns and other emissive blocks. Each light adds
-// directional diffuse + a small ambient term with quadratic falloff and a
-// smooth edge, plus a subtle warm flicker driven by uTime.
+// Point lights from lanterns and other emissive blocks. The light is static
+// (no flicker). Each light contributes directional diffuse + a small ambient
+// term with quadratic falloff and a smooth edge. Contributions are combined
+// with screen-style compositing (1 - product of (1 - c)) instead of plain
+// addition, so two lanterns standing next to each other do not stack into
+// overbright light: the combined intensity asymptotically approaches the
+// color of a single light.
 vec3 computePointLights(vec3 wpos, vec3 nrm) {
+    vec3 remain = vec3(1.0);
     vec3 result = vec3(0.0);
     for (int i = 0; i < MAX_POINT_LIGHTS; i++) {
         if (i >= uPointLightCount) break;
@@ -54,8 +59,10 @@ vec3 computePointLights(vec3 wpos, vec3 nrm) {
         float att = x * x * (3.0 - 2.0 * x);
         vec3 ldir = toLight / max(dist, 1e-4);
         float diff = max(dot(nrm, ldir), 0.0);
-        float flicker = 0.88 + 0.12 * sin(uTime * 6.3 + uPointLightPos[i].x * 3.1 + uPointLightPos[i].z * 7.7);
-        result += uPointLightColor[i] * (att * (0.4 + 0.8 * diff) * flicker);
+        float strength = att * (0.4 + 0.8 * diff);
+        vec3 contribution = uPointLightColor[i] * strength;
+        result += contribution * remain;
+        remain *= clamp(1.0 - contribution, 0.0, 1.0);
     }
     return result;
 }

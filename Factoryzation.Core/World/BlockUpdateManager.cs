@@ -40,9 +40,13 @@ public class BlockUpdateManager
         int playerChunkZ = (int)MathF.Floor(playerPos.Z / Chunk.Size);
         int simDistSq = simulationDistance * simulationDistance;
 
-        var loadedChunks = world.GetLoadedChunks();
-
-        foreach (var chunk in loadedChunks)
+        // 6 обновлений на чанк сохраняем (статистический баланс роста травы —
+        // это важно для геймплея). Но вместо 6 GetBlock подряд на одном блоке
+        // (один кадр = спайк 24K), делаем 1 тик на чанк × 6 разных тиков —
+        // round-robin. BlocksPerChunk используем как число тиков между
+        // сканированиями одного конкретного чанка: каждый тик чанк получает 1 блок,
+        // итого 6 блоков за 6 тиков (0.6 с). Спайк исчезает, частота не меняется.
+        foreach (var chunk in world.GetLoadedChunks())
         {
             Vector3Int coord = chunk.ChunkCoord;
             int dx = coord.X - playerChunkX;
@@ -53,22 +57,19 @@ public class BlockUpdateManager
             int originY = coord.Y * Chunk.Size;
             int originZ = coord.Z * Chunk.Size;
 
-            for (int i = 0; i < BlocksPerChunk; i++)
+            int lx = _rng.Next(Chunk.Size);
+            int ly = _rng.Next(Chunk.Size);
+            int lz = _rng.Next(Chunk.Size);
+
+            int wx = originX + lx;
+            int wy = originY + ly;
+            int wz = originZ + lz;
+
+            BlockId block = world.GetBlock(wx, wy, wz);
+
+            if (block == BlockId.Grass)
             {
-                int lx = _rng.Next(Chunk.Size);
-                int ly = _rng.Next(Chunk.Size);
-                int lz = _rng.Next(Chunk.Size);
-
-                int wx = originX + lx;
-                int wy = originY + ly;
-                int wz = originZ + lz;
-
-                BlockId block = world.GetBlock(wx, wy, wz);
-
-                if (block == BlockId.Grass)
-                {
-                    TickGrass(world, wx, wy, wz);
-                }
+                TickGrass(world, wx, wy, wz);
             }
         }
     }

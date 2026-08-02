@@ -38,6 +38,7 @@ public partial class Game : IDisposable
 	private MenuUI? _menu;
 
 	private readonly Profiler _profiler = new Profiler();
+	private GpuProfiler? _gpuProfiler;
 	private bool _renderFrameOpen;
 
 	private VoxelWorld? _world;
@@ -125,7 +126,10 @@ public partial class Game : IDisposable
 
 	private float _miningProgress;
 
-	private readonly List<(Vector3Int Coord, ChunkMeshData Mesh)> _meshUpdateBuffer = new List<(Vector3Int, ChunkMeshData)>();
+	// Жёсткий потолок защищает от аномальных очередей, но реальный лимит
+	// регулируется временем (мс) в Game.Render.cs, чтобы не было спайков.
+	private const int MaxMeshUploadsPerFrameCap = 512;
+	private readonly List<(Vector3Int Coord, ChunkMeshData Mesh)> _meshUpdateBuffer = new List<(Vector3Int, ChunkMeshData)>(MaxMeshUploadsPerFrameCap);
 
 	private bool _showFps;
 
@@ -278,6 +282,9 @@ public partial class Game : IDisposable
 	private readonly Vector3[] _lanternLightPositions = new Vector3[GLRenderer.MaxPointLights];
 	private readonly float[] _lanternLightRadii = new float[GLRenderer.MaxPointLights];
 	private readonly Vector3[] _lanternLightColors = new Vector3[GLRenderer.MaxPointLights];
+	private int _lanternLightCount;
+	private int _lastLightsVersion = -1;
+	private Vector3 _lastLightQueryPos = new Vector3(float.MaxValue);
 
 	private float _lightningTimer;
 
@@ -361,6 +368,9 @@ public partial class Game : IDisposable
 			}
 			_renderer = new GLRenderer();
 			_renderer.Initialize(_gl);
+			_gpuProfiler = new GpuProfiler(_gl);
+			_profiler.Gpu = _gpuProfiler;
+			if (_profiler.Enabled) _gpuProfiler.Enable();
 			_renderer.Resize(size.X, size.Y);
 			_renderer.GrassDistance = _gameSettings.GrassDistance;
 			_renderer.WorldSaturation = _gameSettings.WorldSaturation;

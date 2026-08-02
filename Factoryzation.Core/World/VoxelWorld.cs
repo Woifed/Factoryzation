@@ -64,17 +64,29 @@ public class VoxelWorld : IDisposable
     private int _renderDistance = 8;
     public int LoadedChunkCount => _chunks.Count;
 
+    // Диагностика PendingGenCount — раньше геттер делал O(N) итерацию по
+    // _genQueueSet + _chunks.ContainsKey каждый раз при чтении
+    // (например, из profiler). Считаем sample лениво — только когда очередь
+    // реально не пуста, а профайлер хочет SetGenQueueStats.
     public int PendingGenCount
     {
         get
         {
             int inSet;
-            int inChannel;
-            int inChunksCount;
-            string? sample = null;
             lock (_genQueueSet)
             {
                 inSet = _genQueueSet.Count;
+            }
+            if (inSet == 0)
+            {
+                _profiler?.SetGenQueueStats(0, TryGetGenChannelCount(), null, _chunks.Count);
+                return 0;
+            }
+            int inChannel;
+            int inChunksCount;
+            string sample;
+            lock (_genQueueSet)
+            {
                 // Split pending into two groups to pinpoint the stall:
                 //  - NOT in _chunks -> worker never picked it up (channel bug?)
                 //  - already in _chunks -> worker read it but failed to remove from set
@@ -99,11 +111,16 @@ public class VoxelWorld : IDisposable
                       + " | ALREADY-in-_chunks: " + (takenIn == 0 ? "(none)" : sbIn.ToString());
             }
             inChunksCount = _chunks.Count;
-            try { inChannel = _genChannel.Reader.Count; }
-            catch { inChannel = -1; }
+            inChannel = TryGetGenChannelCount();
             _profiler?.SetGenQueueStats(inSet, inChannel, sample, inChunksCount);
             return inSet;
         }
+    }
+
+    private int TryGetGenChannelCount()
+    {
+        try { return _genChannel.Reader.Count; }
+        catch { return -1; }
     }
 
     public int PendingMeshCount
@@ -113,6 +130,10 @@ public class VoxelWorld : IDisposable
             lock (_meshQueueSet) return _meshQueueSet.Count;
         }
     }
+
+    // Сколько мешей ещё не забрано рендером из _updatedMeshes (backlog,
+    // который ConsumeUpdatedMeshes не успел выкачать из-за лимита за кадр).
+    public int PendingUploadCount => _updatedMeshes.Count;
 
     private int _simulationDistance = 8;
     public int SimulationDistance
@@ -147,6 +168,10 @@ public class VoxelWorld : IDisposable
     }
 
     private bool _forceLodRecalc;
+    // Одиночный проход UpdateChunkLod после полного исчерпания очереди
+    // LodUpgrade; защищает от O(r^2) пересчёта каждый кадр, когда вокруг всё
+    // уже загружено и обновлений не осталось.
+    private bool _lodUpgradeDrainFrame;
 
     private readonly ConcurrentDictionary<Vector3Int, int> _chunkLod = new();
 
@@ -341,31 +366,33 @@ public class VoxelWorld : IDisposable
                                 GrowWorldTrees(chunk, coord, saplings);
                             EnqueueMesh(chunk);
 
-                            if (isLodUpgrade && !chunk.IsEmpty)
+                            // Раньше каждый сгенерированный чанк помечал ВСЕХ 6
+                            // соседей dirty — это давало каскад до 1024 dirty за
+                            // одну генерацию (см. profiler.log Update.WorldChunks).
+                            // Мешер смотрит на соседа только через блоки на грани,
+                            // поэтому помечаем лишь тех соседей, у которых эта грань
+                            // реально может измениться (в новом чанке есть не-Air
+                            // блоки вдоль этой грани ИЛИ чанк вообще пуст —
+                            // LOD-апгрейд может полностью сменить профиль грани).
+                            bool isEmpty = chunk.IsEmpty;
+                            for (int i = 0; i < NeighborOffsets.Length; i++)
                             {
-                                for (int i = 0; i < NeighborOffsets.Length; i++)
+                                var neighbor = coord + NeighborOffsets[i];
+                                if (_pendingLodZero.ContainsKey(neighbor)) continue;
+                                if (isLodUpgrade)
                                 {
-                                    var neighbor = coord + NeighborOffsets[i];
-                                    if (_pendingLodZero.ContainsKey(neighbor)) continue;
                                     if (_chunkLod.TryGetValue(neighbor, out var nLod) && nLod > 0) continue;
-                                    if (_chunks.TryGetValue(neighbor, out var nChunk))
-                                    {
-                                        nChunk.IsDirty = true;
-                                        EnqueueMesh(nChunk);
-                                    }
+                                    if (isEmpty) continue;
                                 }
-                            }
-                            else
-                            {
-                                for (int i = 0; i < NeighborOffsets.Length; i++)
+                                else if (!isEmpty && !ChunkHasSolidFace(chunk, i))
                                 {
-                                    var neighbor = coord + NeighborOffsets[i];
-                                    if (_pendingLodZero.ContainsKey(neighbor)) continue;
-                                    if (_chunks.TryGetValue(neighbor, out var nChunk))
-                                    {
-                                        nChunk.IsDirty = true;
-                                        EnqueueMesh(nChunk);
-                                    }
+                                    continue;
+                                }
+                                if (_chunks.TryGetValue(neighbor, out var nChunk))
+                                {
+                                    if (nChunk.IsDirty) continue;
+                                    nChunk.IsDirty = true;
+                                    EnqueueMesh(nChunk);
                                 }
                             }
                             didWork = true;
@@ -628,6 +655,12 @@ public class VoxelWorld : IDisposable
             _meshChannel.Writer.TryWrite(chunk);
     }
 
+    // Сколько requeue-chanков может вернуть назад в канал RequeueDirtyChunks
+    // за один кадр. Небольшой лимит разглаживает пиковую нагрузку на
+    // меш-воркеры при массовой генерации: без него один кадр мог вернуть
+    // сотни чанков, и Render.UploadMeshes в них упирался.
+    private const int MaxRequeuesPerFrame = 32;
+
     private void RequeueDirtyChunks()
     {
         int queuedMeshCount;
@@ -637,13 +670,23 @@ public class VoxelWorld : IDisposable
         // Доставляем только пропущенные из-за backpressure dirty-чанки,
         // без полного перебора _chunks каждый кадр (O(1) по числу
         // пропущенных вместо O(всех загруженных чанков)).
+        // ВАЖНО: лимит на число requeue за кадр — иначе при массовой пометке
+        // dirty (новый чанк -> 6 соседей) один кадр пытался влить сотни
+        // мешей, и Render.UploadMeshes спайкил.
         List<Vector3Int>? toRequeue = null;
         lock (_dirtyPending)
         {
-            if (_dirtyPending.Count > 0)
-                toRequeue = new List<Vector3Int>(_dirtyPending);
+            if (_dirtyPending.Count == 0) return;
+            int take = System.Math.Min(_dirtyPending.Count, MaxRequeuesPerFrame);
+            toRequeue = new List<Vector3Int>(take);
+            // HashSet<Vector3Int>.GetEnumerator идёт в порядке добавления —
+            // FIFO, старые чанки доставляются первыми.
+            foreach (var c in _dirtyPending)
+            {
+                toRequeue.Add(c);
+                if (toRequeue.Count >= take) break;
+            }
         }
-        if (toRequeue == null) return;
 
         foreach (var coord in toRequeue)
         {
@@ -703,10 +746,17 @@ public class VoxelWorld : IDisposable
         {
             // Если есть чанки, ожидающие апгрейда с LOD > 0 на LOD 0,
             // продолжаем обработку даже без смены чанка — иначе они застрянут
-            // навсегда (UpdateChunkLod вызывается только при movedChunk).
-            if (_pendingLodZero.Count > 0)
+            // навсегда. НО ограничиваем вызов одним кадром после наполнения очереди:
+            // когда gen-воркеры разгребли _pendingLodZero, больше пересчитывать
+            // полный радиус не нужно (иначе O(r^2 * Y) каждый кадр бесплатно).
+            if (_pendingLodZero.Count > 0 && !_lodUpgradeDrainFrame)
             {
                 UpdateChunkLod(playerChunk);
+                _lodUpgradeDrainFrame = true;
+            }
+            else if (_pendingLodZero.Count == 0)
+            {
+                _lodUpgradeDrainFrame = false;
             }
             RequeueDirtyChunks();
             return;
@@ -903,6 +953,7 @@ public class VoxelWorld : IDisposable
             _pendingLodZero[coord] = 0;
             EnqueueGeneration(coord, 0);
             processed++;
+            _lodUpgradeDrainFrame = false;
         }
     }
 
@@ -928,6 +979,32 @@ public class VoxelWorld : IDisposable
         new(0, 1, 0), new(0, -1, 0),
         new(0, 0, 1), new(0, 0, -1)
     ];
+
+    // Есть ли в чанке хотя бы один не-Air блок на грани, обращённой к соседу
+    // (NeighborOffsets[faceIndex]). Мешер трогает соседа только через эти
+    // блоки — если по грани Air, ремеш соседа не нужен.
+    private static bool ChunkHasSolidFace(Chunk chunk, int faceIndex)
+    {
+        int s = ChunkSize;
+        int x0 = 0, y0 = 0, z0 = 0, x1 = s - 1, y1 = s - 1, z1 = s - 1;
+        switch (faceIndex)
+        {
+            case 0: x0 = s - 1; break;        // +X
+            case 1: x1 = 0; break;            // -X
+            case 2: y0 = s - 1; break;        // +Y
+            case 3: y1 = 0; break;            // -Y
+            case 4: z0 = s - 1; break;        // +Z
+            case 5: z1 = 0; break;            // -Z
+        }
+        for (int z = z0; z <= z1; z++)
+        for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++)
+        {
+            if (chunk.GetVoxel(x, y, z) != BlockId.Air)
+                return true;
+        }
+        return false;
+    }
 
     private void RemeshNeighbors(Vector3Int coord)
     {
@@ -1033,14 +1110,25 @@ public class VoxelWorld : IDisposable
         return _chunkLod.GetValueOrDefault(coord);
     }
 
-    public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> output)
+    // Забирает не больше maxCount мешей за вызов. Остаток остаётся в
+    // _updatedMeshes и будет обработан следующими вызовами (распределяем
+    // стоимость glBufferData по кадрам, убирая worst-frame спайки).
+    public bool ConsumeUpdatedMeshes(List<(Vector3Int Coord, ChunkMeshData Mesh)> output, int maxCount)
     {
         output.Clear();
-        while (_updatedMeshes.TryDequeue(out var updatedMesh))
+        while (output.Count < maxCount && _updatedMeshes.TryDequeue(out var updatedMesh))
         {
             output.Add(updatedMesh);
         }
         return output.Count > 0;
+    }
+
+    // Возвращает меш в очередь загрузки (для time-budgeted upload).
+    // Может вызываться только если ConsumeUpdatedMeshes вернул true.
+    public void RequeueMeshUpload((Vector3Int Coord, ChunkMeshData Mesh) item)
+    {
+        _updatedMeshes.Enqueue(item);
+        _meshesUpdated = true;
     }
 
     public void Dispose()

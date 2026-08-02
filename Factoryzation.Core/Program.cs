@@ -19,6 +19,23 @@ public static class Program
         stream.CopyTo(fs);
     }
 
+    private static void TryStartNoGCRegion()
+    {
+        try
+        {
+            // 256 МБ – запас с учётом ~4 МБ/с аллокаций при полёте через мир.
+            // TotalSize = 256 МБ → Gen0 + LOH + SOH суммарно ограничены этим.
+            if (System.GC.TryStartNoGCRegion(256L * 1024 * 1024))
+            {
+                Console.WriteLine("[GC] NoGCRegion started (256 MB)");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[GC] TryStartNoGCRegion failed: {ex.Message}");
+        }
+    }
+
     private static IntPtr? TryLoadNative(string name)
     {
         string fileName = name.Contains('.') ? name : name + ".dll";
@@ -76,6 +93,14 @@ public static class Program
             editor.Run();
             return;
         }
+
+        // NoGCRegion + SustainedLowLatency: NoGCRegion отключает ВСЕ сборки
+        // (включая Gen0), пока мы не выйдем из области. При 4 МБ/с выделений
+        // 128 МБ хватает на ~2 мин игры. Если лимит исчерпан, GC делает
+        // принудительный full-GC один раз, потом снова без пауз. SLL оставляем
+        // как страховку на случай выхода из NoGCRegion.
+        System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
+        TryStartNoGCRegion();
 
         bool enableProfiler = args.Contains("--profile");
 

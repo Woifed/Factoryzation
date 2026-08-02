@@ -77,4 +77,17 @@ public struct Frustum
             plane.W *= inv;
         }
     }
+
+    // Точечное сравнение всех плоскостей для кэширования фрустума в рендерере
+    // (камера неподвижна -> не пересчитывать видимый набор чанков).
+    public bool Equals(Frustum other)
+        => _left == other._left && _right == other._right
+        && _bottom == other._bottom && _top == other._top
+        && _near == other._near && _far == other._far;
+
+    public static bool operator ==(Frustum left, Frustum right) => left.Equals(right);
+    public static bool operator !=(Frustum left, Frustum right) => !left.Equals(right);
+
+    public override bool Equals(object? obj) => obj is Frustum f && Equals(f);
+    public override int GetHashCode() => _left.GetHashCode() ^ _far.GetHashCode();
 }

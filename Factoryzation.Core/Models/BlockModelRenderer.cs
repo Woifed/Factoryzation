@@ -38,6 +38,16 @@ namespace Factoryzation.Core.Models;
     private readonly HashSet<Vector3Int> _positions = new();
     private float _renderDistance = 80f;
 
+    // Cached lantern lights: rebuilt only when a lantern is placed/broken or a
+    // chunk is rescanned, not every frame. Lights are static (no flicker).
+    private readonly List<Vector3> _lanternPositions = new();
+    private readonly HashSet<Vector3Int> _lanternSet = new();
+    private int _lightsVersion;
+    public int LightsVersion => _lightsVersion;
+
+    private const float LanternLightRadius = 14f;
+    private static readonly Vector3 LanternLightColor = new(1.0f, 0.85f, 0.55f);
+
     public BlockModelRenderer(ResourceLocator locator)
     {
         _locator = locator;
@@ -98,6 +108,30 @@ namespace Factoryzation.Core.Models;
             _positions.Add(pos);
         else
             _positions.Remove(pos);
+
+        if (block == BlockId.Lantern)
+        {
+            if (_lanternSet.Add(pos))
+            {
+                _lanternPositions.Add(new Vector3(pos.X + 0.5f, pos.Y + 0.6f, pos.Z + 0.5f));
+                _lightsVersion++;
+            }
+        }
+        else if (_lanternSet.Remove(pos))
+        {
+            _lightsVersion++;
+            for (int i = 0; i < _lanternPositions.Count; i++)
+            {
+                var p = _lanternPositions[i];
+                if ((int)(p.X - 0.5f) == pos.X && (int)(p.Y - 0.6f) == pos.Y && (int)(p.Z - 0.5f) == pos.Z)
+                {
+                    int last = _lanternPositions.Count - 1;
+                    _lanternPositions[i] = _lanternPositions[last];
+                    _lanternPositions.RemoveAt(last);
+                    break;
+                }
+            }
+        }
     }
 
     public void ScanChunk(Chunk chunk)
@@ -108,8 +142,14 @@ namespace Factoryzation.Core.Models;
         for (int x = 0; x < Chunk.Size; x++)
         {
             BlockId blockId = chunk.GetVoxel(x, y, z);
-            if (_registeredBlocks.Contains(blockId))
-                _positions.Add(new Vector3Int((int)origin.X + x, (int)origin.Y + y, (int)origin.Z + z));
+            if (!_registeredBlocks.Contains(blockId)) continue;
+            var pos = new Vector3Int((int)origin.X + x, (int)origin.Y + y, (int)origin.Z + z);
+            _positions.Add(pos);
+            if (blockId == BlockId.Lantern && _lanternSet.Add(pos))
+            {
+                _lanternPositions.Add(new Vector3(pos.X + 0.5f, pos.Y + 0.6f, pos.Z + 0.5f));
+                _lightsVersion++;
+            }
         }
     }
 
@@ -161,22 +201,69 @@ namespace Factoryzation.Core.Models;
         _gl.Enable(EnableCap.CullFace);
     }
 
+    /// <summary>
+    /// Copies up to <paramref name="positions"/>.Length nearest cached lantern
+    /// lights into the output spans. Allocation-free: selection is done with an
+    /// incremental partial selection sort over squared distances.
+    /// </summary>
     public int GetLanternLights(Vector3 around, float maxDistance, Span<Vector3> positions, Span<float> radii, Span<Vector3> colors)
     {
-        int count = 0;
-        float distSq = maxDistance * maxDistance;
-        foreach (var pos in _positions)
+        int maxOut = System.Math.Min(positions.Length, System.Math.Min(radii.Length, colors.Length));
+        int lanternCount = _lanternPositions.Count;
+        if (maxOut == 0 || lanternCount == 0) return 0;
+
+        float maxDistSq = maxDistance * maxDistance;
+        Span<float> bestDistSq = maxOut <= 64 ? stackalloc float[maxOut] : new float[maxOut];
+        int outCount = 0;
+        float worstDistSq = float.MaxValue;
+        int worstIdx = 0;
+
+        for (int i = 0; i < lanternCount; i++)
         {
-            if (_world?.GetBlock(pos.X, pos.Y, pos.Z) != BlockId.Lantern) continue;
-            Vector3 center = new Vector3(pos.X + 0.5f, pos.Y + 0.6f, pos.Z + 0.5f);
-            if (Vector3.DistanceSquared(center, around) > distSq) continue;
-            if (count >= positions.Length || count >= radii.Length || count >= colors.Length) break;
-            positions[count] = center;
-            radii[count] = 14f;
-            colors[count] = new Vector3(1.0f, 0.85f, 0.55f);
-            count++;
+            Vector3 center = _lanternPositions[i];
+            float dx = center.X - around.X;
+            float dy = center.Y - around.Y;
+            float dz = center.Z - around.Z;
+            float dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq > maxDistSq || dSq >= worstDistSq) continue;
+
+            if (outCount < maxOut)
+            {
+                bestDistSq[outCount] = dSq;
+                positions[outCount] = center;
+                if (dSq > worstDistSq || outCount == 0) { worstDistSq = dSq; worstIdx = outCount; }
+                outCount++;
+                if (outCount == maxOut)
+                {
+                    // Buffer full once: from now on track the true farthest entry.
+                    worstDistSq = bestDistSq[0];
+                    worstIdx = 0;
+                    for (int j = 1; j < outCount; j++)
+                    {
+                        if (bestDistSq[j] > worstDistSq) { worstDistSq = bestDistSq[j]; worstIdx = j; }
+                    }
+                }
+            }
+            else
+            {
+                // Replace the farthest selected light with this closer one.
+                bestDistSq[worstIdx] = dSq;
+                positions[worstIdx] = center;
+                worstDistSq = bestDistSq[0];
+                worstIdx = 0;
+                for (int j = 1; j < outCount; j++)
+                {
+                    if (bestDistSq[j] > worstDistSq) { worstDistSq = bestDistSq[j]; worstIdx = j; }
+                }
+            }
         }
-        return count;
+
+        for (int i = 0; i < outCount; i++)
+        {
+            radii[i] = LanternLightRadius;
+            colors[i] = LanternLightColor;
+        }
+        return outCount;
     }
 
     private VoxelWorld? _world;
@@ -185,6 +272,8 @@ namespace Factoryzation.Core.Models;
     {
         _world = world;
         _positions.Clear();
+        _lanternPositions.Clear();
+        _lanternSet.Clear();
         foreach (var chunk in world.GetLoadedChunks())
             ScanChunk(chunk);
     }

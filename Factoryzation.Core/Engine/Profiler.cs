@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -17,11 +18,18 @@ public sealed class Profiler : IDisposable
     }
 
     private readonly object _lock = new();
-    private readonly List<Span> _current = new();
+    private readonly List<Span> _updateSections = new();
+    private readonly List<Span> _renderSections = new();
     private readonly Stopwatch _frameSw = new();
     private readonly Stopwatch _sw = new();
     private readonly Timer _reportTimer;
     private bool _enabled;
+
+    // Aggregate CPU section times between reports (avg per frame), so the report
+    // shows the average cost of each section instead of a single (arbitrary) frame.
+    private readonly Dictionary<string, double> _aggUpdate = new();
+    private readonly Dictionary<string, double> _aggRender = new();
+    private long _aggFrames;
 
     private double _lastFrameMs;
     private readonly Queue<double> _frameTimes = new();
@@ -59,12 +67,16 @@ public sealed class Profiler : IDisposable
     private string? _genSample;
     private int _genChunksCount;
 
+    // GPU side. Created lazily from Game after the GL context is initialized
+    // (OnInit). Until then the GPU column simply shows "no data".
+    public GpuProfiler? Gpu { get; set; }
+
     public void BeginFrame()
     {
         if (!_enabled) return;
         lock (_lock)
         {
-            _current.Clear();
+            _updateSections.Clear();
         }
         _sw.Restart();
         _frameSw.Restart();
@@ -76,7 +88,28 @@ public sealed class Profiler : IDisposable
         _sw.Stop();
         lock (_lock)
         {
-            _current.Add(new Span { Name = name, Milliseconds = _sw.Elapsed.TotalMilliseconds });
+            _updateSections.Add(new Span { Name = name, Milliseconds = _sw.Elapsed.TotalMilliseconds });
+        }
+        _sw.Restart();
+    }
+
+    public void BeginRender()
+    {
+        if (!_enabled) return;
+        lock (_lock)
+        {
+            _renderSections.Clear();
+        }
+        _sw.Restart();
+    }
+
+    public void MarkRender(string name)
+    {
+        if (!_enabled) return;
+        _sw.Stop();
+        lock (_lock)
+        {
+            _renderSections.Add(new Span { Name = name, Milliseconds = _sw.Elapsed.TotalMilliseconds });
         }
         _sw.Restart();
     }
@@ -88,6 +121,7 @@ public sealed class Profiler : IDisposable
         _lastFrameMs = _frameSw.Elapsed.TotalMilliseconds;
         lock (_lock)
         {
+            Aggregate(_updateSections, _aggUpdate);
             _maxFrameMs = System.Math.Max(_maxFrameMs, _lastFrameMs);
             double wall = _wallSw.Elapsed.TotalSeconds;
             _frameTimes.Enqueue(_lastFrameMs);
@@ -103,12 +137,6 @@ public sealed class Profiler : IDisposable
     // The render pass happens after OnUpdate in the same frame. To include
     // "Render.*" sections in the per-frame breakdown we must keep the frame
     // open across both callbacks and close it here, at the very end of OnRender.
-    public void BeginRender()
-    {
-        if (!_enabled) return;
-        _sw.Restart();
-    }
-
     public void EndRenderFrame()
     {
         if (!_enabled) return;
@@ -117,6 +145,9 @@ public sealed class Profiler : IDisposable
         _lastFrameMs = _frameSw.Elapsed.TotalMilliseconds;
         lock (_lock)
         {
+            Aggregate(_updateSections, _aggUpdate);
+            Aggregate(_renderSections, _aggRender);
+            _aggFrames++;
             _maxFrameMs = System.Math.Max(_maxFrameMs, _lastFrameMs);
             double wall = _wallSw.Elapsed.TotalSeconds;
             _frameTimes.Enqueue(_lastFrameMs);
@@ -129,15 +160,26 @@ public sealed class Profiler : IDisposable
         }
     }
 
+    private static void Aggregate(List<Span> sections, Dictionary<string, double> agg)
+    {
+        foreach (Span s in sections)
+        {
+            agg.TryGetValue(s.Name, out double cur);
+            agg[s.Name] = cur + s.Milliseconds;
+        }
+    }
+
     public void Enable()
     {
         _enabled = true;
+        Gpu?.Enable();
         _reportTimer.Change(0, 1000);
     }
 
     public void Disable()
     {
         _enabled = false;
+        Gpu?.Disable();
         _reportTimer.Change(Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -209,12 +251,21 @@ public sealed class Profiler : IDisposable
         double max;
         double fps;
         int count;
+        long aggFrames;
+        Dictionary<string, double> updSnapshot;
+        Dictionary<string, double> rndSnapshot;
         lock (_lock)
         {
             count = _frameTimes.Count;
             avg = count == 0 ? 0 : _frameTimes.Average();
             max = _maxFrameMs;
             fps = count < 2 ? 0 : (count - 1) / (_frameWall.Last() - _frameWall.Peek());
+            aggFrames = _aggFrames;
+            updSnapshot = new Dictionary<string, double>(_aggUpdate);
+            rndSnapshot = new Dictionary<string, double>(_aggRender);
+            _aggUpdate.Clear();
+            _aggRender.Clear();
+            _aggFrames = 0;
         }
 
         // Whole-process CPU utilization between reports. On Windows this is
@@ -240,26 +291,48 @@ public sealed class Profiler : IDisposable
             _cpuPercent = 0;
         }
         _prevWallCpu = wallCpu;
+
+        double gpuTotal = 0;
+        int gpuFrames = 0;
+        Dictionary<string, double>? gpuSections = null;
+        if (Gpu != null)
+        {
+            Gpu.SnapshotAndReset();
+            gpuFrames = Gpu.FramesMeasured;
+            gpuSections = Gpu.LastResults;
+            foreach (double v in gpuSections.Values) gpuTotal += v;
+        }
+
         sb.AppendLine($"CPU: {_cpuPercent,6:F1}%   cores: {System.Environment.ProcessorCount}   FPS: {fps,6:F0}   frames sampled: {count,4}   avg frame: {avg,8:F2} ms   worst frame: {max,8:F2} ms   (budget 16.67ms @60fps)");
 
-        List<Span> snapshot;
-        lock (_lock)
+        if (aggFrames > 0)
         {
-            snapshot = new List<Span>(_current);
-        }
-        if (snapshot.Count > 0)
-        {
-            double total = snapshot.Sum(s => s.Milliseconds);
-            foreach (Span s in snapshot.OrderByDescending(s => s.Milliseconds))
-            {
-                double pct = total > 0 ? s.Milliseconds / total * 100.0 : 0;
-                string bar = new string('#', System.Math.Min(40, (int)(pct / 2.5)));
-                sb.AppendLine($"  {s.Name,-22} {s.Milliseconds,8:F2} ms  {pct,5:F1}%  {bar}");
-            }
+            sb.AppendLine($"  -- CPU per frame (avg over {aggFrames} frames) --");
+            AppendCpuTable(sb, "Update", updSnapshot, aggFrames);
+            AppendCpuTable(sb, "Render", rndSnapshot, aggFrames);
+            double updateTotal = updSnapshot.Values.Sum() / aggFrames;
+            double renderTotal = rndSnapshot.Values.Sum() / aggFrames;
+            sb.AppendLine($"  {"TOTAL",-24} {updateTotal + renderTotal,8:F2} ms   (Update {updateTotal:F2} + Render {renderTotal:F2})");
         }
         else
         {
             sb.AppendLine("  (no frame sections recorded yet)");
+        }
+
+        if (gpuSections != null && gpuFrames > 0)
+        {
+            sb.AppendLine($"  -- GPU per frame (avg over {gpuFrames} frames, async GL_TIME_ELAPSED) --");
+            foreach (var kv in gpuSections.OrderByDescending(kv => kv.Value))
+            {
+                double pct = gpuTotal > 0 ? kv.Value / gpuTotal * 100.0 : 0;
+                string bar = new string('#', System.Math.Min(40, (int)(pct / 2.5)));
+                sb.AppendLine($"  {kv.Key,-24} {kv.Value,8:F3} ms  {pct,5:F1}%  {bar}");
+            }
+            sb.AppendLine($"  {"GPU.Total",-24} {gpuTotal,8:F3} ms   (vs frame budget 16.67ms)");
+        }
+        else
+        {
+            sb.AppendLine("  GPU: no async timer data yet (first frames after enable)");
         }
 
         double bgGenMs, bgMeshMs;
@@ -271,22 +344,22 @@ public sealed class Profiler : IDisposable
         long bgGenDup = Interlocked.Exchange(ref _bgGenDuplicates, 0);
         long bgGenEnq = Interlocked.Exchange(ref _bgGenEnqueued, 0);
         double bgTotal = bgGenMs + bgMeshMs;
-        if (bgTotal > 0)
+        if (bgTotal > 0 || bgGenEnq > 0)
         {
             double span = count < 2 ? 1 : (_frameWall.Last() - _frameWall.Peek());
             double genPerSec = bgGenMs / span;
             double meshPerSec = bgMeshMs / span;
-            double genPct = bgGenMs / bgTotal * 100.0;
-            double meshPct = bgMeshMs / bgTotal * 100.0;
+            double genPct = bgTotal > 0 ? bgGenMs / bgTotal * 100.0 : 0;
+            double meshPct = bgTotal > 0 ? bgMeshMs / bgTotal * 100.0 : 0;
             // Fraction of one CPU core consumed by the background workers.
             double genCore = genPerSec / 1000.0;
             double meshCore = meshPerSec / 1000.0;
             string genBar = new string('#', System.Math.Min(40, (int)(genPct / 2.5)));
             string meshBar = new string('#', System.Math.Min(40, (int)(meshPct / 2.5)));
             sb.AppendLine($"  -- background threads (per sec) --");
-            sb.AppendLine($"  {"Thread.Gen",-22} {genPerSec,8:F2} ms/s  {genCore,6:F2} core  {bgGenCalls,6} calls  {genPct,5:F1}%  {genBar}");
-            sb.AppendLine($"  {"Thread.Mesh",-22} {meshPerSec,8:F2} ms/s  {meshCore,6:F2} core  {bgMeshCalls,6} calls  {meshPct,5:F1}%  {meshBar}");
-            sb.AppendLine($"  {"Thread.Total",-22} {genPerSec + meshPerSec,8:F2} ms/s  {genCore + meshCore,6:F2} core");
+            sb.AppendLine($"  {"Thread.Gen",-24} {genPerSec,8:F2} ms/s  {genCore,6:F2} core  {bgGenCalls,6} calls  {genPct,5:F1}%  {genBar}");
+            sb.AppendLine($"  {"Thread.Mesh",-24} {meshPerSec,8:F2} ms/s  {meshCore,6:F2} core  {bgMeshCalls,6} calls  {meshPct,5:F1}%  {meshBar}");
+            sb.AppendLine($"  {"Thread.Total",-24} {genPerSec + meshPerSec,8:F2} ms/s  {genCore + meshCore,6:F2} core");
             // Wasted generation: coords enqueued but already loaded when the
             // worker picked them up. A high dup rate means the main thread is
             // re-offering already-generated chunks every frame -> CPU spin.
@@ -304,12 +377,35 @@ public sealed class Profiler : IDisposable
                 sb.AppendLine($"  Gen pending split: {sample}");
         }
         sb.AppendLine("================================");
-        Console.WriteLine(sb.ToString());
+        string text = sb.ToString();
+        Console.WriteLine(text);
+        try
+        {
+            File.AppendAllText("profiler.log", text);
+        }
+        catch
+        {
+            // Never let file IO break the profiler.
+        }
         _maxFrameMs = 0;
+    }
+
+    private static void AppendCpuTable(StringBuilder sb, string label, Dictionary<string, double> sections, long frames)
+    {
+        double total = sections.Values.Sum() / frames;
+        foreach (var kv in sections.OrderByDescending(kv => kv.Value))
+        {
+            double msPerFrame = kv.Value / frames;
+            double pct = total > 0 ? msPerFrame / total * 100.0 : 0;
+            string bar = new string('#', System.Math.Min(40, (int)(pct / 2.5)));
+            sb.AppendLine($"  {kv.Key,-24} {msPerFrame,8:F2} ms  {pct,5:F1}%  {bar}");
+        }
+        sb.AppendLine($"  {label + ".Total",-24} {total,8:F2} ms");
     }
 
     public void Dispose()
     {
         _reportTimer?.Dispose();
+        Gpu?.Dispose();
     }
 }

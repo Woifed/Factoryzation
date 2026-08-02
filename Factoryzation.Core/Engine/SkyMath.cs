@@ -87,12 +87,12 @@ public static class SkyMath
 
 	public static float ComputeAmbient(float dayFactor)
 	{
-		return MathHelper.Lerp(0.03f, 0.4f, dayFactor);
+		return MathHelper.Lerp(0.01f, 0.4f, dayFactor);
 	}
 
 	public static float ComputeDiffuse(float dayFactor)
 	{
-		return MathHelper.Lerp(0.02f, 0.6f, dayFactor);
+		return MathHelper.Lerp(0.008f, 0.6f, dayFactor);
 	}
 
 	public static Vector3 PlayerColor(int playerId)
