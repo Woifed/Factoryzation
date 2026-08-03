@@ -393,7 +393,7 @@ public sealed class MenuUI : IDisposable
                 {
                     float t = (nx - sliderX) / sliderW;
                     t = MathHelper.Clamp(t, 0f, 1f);
-                    Settings.LodDistance = (int)(2 + t * 14);
+                    Settings.LodDistance = (int)(2 + t * 126);
                     SettingsChanged = true;
                     _draggingSettingsSlider = true;
                     _draggingSettingsSliderIndex = 4;
@@ -770,7 +770,7 @@ public sealed class MenuUI : IDisposable
         {
             float ry = rowStartY - 6 * rowGap;
             _text.DrawText("LOD DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.LodDistance - 2f) / 14f);
+            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.LodDistance - 2f) / 126f);
             string valText = $"{Settings.LodDistance} chunks";
             _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
         }

@@ -14,6 +14,7 @@ public static class CollisionSystem
     public const float DefaultWidth = 0.6f;
     public const float CrouchHeight = 1.2f;
     public const float StepHeight = 0.6f;
+    private const float CrouchEdgeCheckDepth = 0.7f;
 
     private static readonly QueryDescription PlayerQuery = new QueryDescription()
         .WithAll<CPlayerTag, CPosition, CVelocity, CPhysics, CMoveInput, CParkour, CPlayerScale, CGravity>()
@@ -90,9 +91,21 @@ public static class CollisionSystem
 
         bool wasGrounded = phys.IsGrounded;
 
+        // While crouching on the ground, prevent the player from walking off
+        // a block edge (Minecraft-like "sneak on edge" behaviour).
+        bool blockFalling = input.CrouchHeld && wasGrounded && vel.Value.Y <= 0f;
+
         for (int i = 0; i < steps; i++)
         {
-            pos.Value = new Vector3(pos.Value.X + stepDisp.X, pos.Value.Y, pos.Value.Z);
+            if (blockFalling)
+            {
+                float stepX = ClampMoveToSolidGround(0, pos.Value.X + stepDisp.X, pos.Value, voxelWorld, width, h0, up, h1);
+                pos.Value = new Vector3(stepX, pos.Value.Y, pos.Value.Z);
+            }
+            else
+            {
+                pos.Value = new Vector3(pos.Value.X + stepDisp.X, pos.Value.Y, pos.Value.Z);
+            }
             if (!TryStepUp(ref pos, voxelWorld, height, width, stepHeight, wasGrounded, h0, up, h1))
                 ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 0, height, width, h0, up, h1);
 
@@ -101,7 +114,15 @@ public static class CollisionSystem
             ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 1, height, width, h0, up, h1);
             wasGrounded = phys.IsGrounded;
 
-            pos.Value = new Vector3(pos.Value.X, pos.Value.Y, pos.Value.Z + stepDisp.Z);
+            if (blockFalling)
+            {
+                float stepZ = ClampMoveToSolidGround(2, pos.Value.Z + stepDisp.Z, pos.Value, voxelWorld, width, h0, up, h1);
+                pos.Value = new Vector3(pos.Value.X, pos.Value.Y, stepZ);
+            }
+            else
+            {
+                pos.Value = new Vector3(pos.Value.X, pos.Value.Y, pos.Value.Z + stepDisp.Z);
+            }
             if (!TryStepUp(ref pos, voxelWorld, height, width, stepHeight, wasGrounded, h0, up, h1))
                 ResolveAxisCollision(ref pos, ref vel, ref phys, voxelWorld, 2, height, width, h0, up, h1);
             wasGrounded = phys.IsGrounded;
@@ -276,6 +297,88 @@ public static class CollisionSystem
                 }
             }
         }
+    }
+
+    /// <summary>
+    ///     Бинарный поиск по одной локальной горизонтальной оси (0 = X, 2 = Z):
+    ///     находит максимально далёкую от <paramref name="oldPos"/> координату
+    ///     <paramref name="end"/>, где под хитбоксом игрока всё ещё есть хотя бы
+    ///     один блок с коллизией (локальное пространство).
+    /// </summary>
+    private static float ClampMoveToSolidGround(int axis, float end, Vector3 oldPos, VoxelWorld world, float width, Vector3 h0, Vector3 up, Vector3 h1)
+    {
+        float start = axis == 0 ? oldPos.X : oldPos.Z;
+        if (MathF.Abs(end - start) < 1e-6f)
+            return start;
+
+        // Быстрый выход: если целевая позиция над блоком — можно двигаться.
+        Vector3 targetPos = axis == 0
+            ? new Vector3(end, oldPos.Y, oldPos.Z)
+            : new Vector3(oldPos.X, oldPos.Y, end);
+        if (HasSolidGround(targetPos, world, width, h0, up, h1))
+            return end;
+
+        // Движение назад к центру (в сторону old) всегда разрешено.
+        if (HasSolidGround(oldPos, world, width, h0, up, h1))
+        {
+            float low = start, high = end; // low — гарантированно над блоком, high — нет
+            for (int i = 0; i < 8; i++)
+            {
+                float mid = (low + high) * 0.5f;
+                Vector3 probe = axis == 0
+                    ? new Vector3(mid, oldPos.Y, oldPos.Z)
+                    : new Vector3(oldPos.X, oldPos.Y, mid);
+                if (HasSolidGround(probe, world, width, h0, up, h1))
+                    low = mid;
+                else
+                    high = mid;
+            }
+            return low;
+        }
+
+        // Игрок уже не над блоком (крайний случай) — не двигаем.
+        return start;
+    }
+
+    /// <summary>
+    ///     Проверяет, есть ли хотя бы один блок с коллизией под хитбоксом игрока
+    ///     (в пределах <see cref="CrouchEdgeCheckDepth"/> блоков ниже ног).
+    /// </summary>
+    private static bool HasSolidGround(Vector3 localPos, VoxelWorld world, float width, Vector3 h0, Vector3 up, Vector3 h1)
+    {
+        float halfWidth = width * 0.5f - 0.001f;
+        float feetY = localPos.Y;
+
+        // Четыре угла хитбокса на уровне ног.
+        ReadOnlySpan<Vector2> corners = stackalloc Vector2[]
+        {
+            new Vector2(-halfWidth, -halfWidth),
+            new Vector2( halfWidth, -halfWidth),
+            new Vector2(-halfWidth,  halfWidth),
+            new Vector2( halfWidth,  halfWidth),
+        };
+
+        foreach (Vector2 corner in corners)
+        {
+            Vector3 localCorner = new Vector3(localPos.X + corner.X, feetY, localPos.Z + corner.Y);
+
+            // Проверяем несколько слоёв вниз от ног.
+            for (float yOff = 0.05f; yOff <= CrouchEdgeCheckDepth; yOff += 0.3f)
+            {
+                Vector3 probeLocal = localCorner - new Vector3(0, yOff, 0);
+                Vector3 probeWorld = h0 * probeLocal.X + up * probeLocal.Y + h1 * probeLocal.Z;
+
+                int wx = (int)MathF.Floor(probeWorld.X);
+                int wy = (int)MathF.Floor(probeWorld.Y);
+                int wz = (int)MathF.Floor(probeWorld.Z);
+
+                BlockId block = world.GetBlock(wx, wy, wz);
+                if (BlockRegistry.HasCollision(block))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     public static void UpdateNoClip(ArchWorld world, float dt)
