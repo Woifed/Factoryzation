@@ -1105,7 +1105,7 @@ public class VoxelWorld : IDisposable
         return mesh;
     }
 
-    private int GetLod(Vector3Int coord)
+    public int GetLod(Vector3Int coord)
     {
         return _chunkLod.GetValueOrDefault(coord);
     }
@@ -1200,6 +1200,41 @@ public class VoxelWorld : IDisposable
     public int GetSurfaceHeight(int x, int z) => _generator.GetSurfaceHeight(x, z);
 
     public ICollection<Chunk> GetLoadedChunks() => _chunks.Values;
+
+    // Альтернатива GetLoadedChunks без аллокации: копирует значения в
+    // пуловый массив (ArrayPool). Между Count и CopyTo чанки могут
+    // выгрузиться — CopyTo бросит исключение; в этом случае считаем по
+    // фактическому chunkCount/повторной попытке через ToArray-подобный
+    // fallback. После использования обязателен ReturnLoadedChunks.
+    // Используется горячими тикерами (BlockUpdateManager), которые иначе
+    // аллоцируют массив + итератор Values каждые 0.1 с.
+    public Chunk[] RentLoadedChunks(out int count)
+    {
+        count = _chunks.Count;
+        var buffer = System.Buffers.ArrayPool<Chunk>.Shared.Rent(count);
+        try
+        {
+            _chunks.Values.CopyTo(buffer, 0);
+        }
+        catch (ArgumentException)
+        {
+            // Размер коллекции сократился между Count и CopyTo: повторим,
+            // зафиксировав, что актуальный count может быть меньше первого.
+            count = _chunks.Count;
+            if (count > buffer.Length)
+            {
+                // Крайне маловероятно (выгрузка быстрее добавления),
+                // но не роняем игру: выделяем новый под фактический объём.
+                System.Buffers.ArrayPool<Chunk>.Shared.Return(buffer, clearArray: true);
+                buffer = System.Buffers.ArrayPool<Chunk>.Shared.Rent(count);
+            }
+            _chunks.Values.CopyTo(buffer, 0);
+        }
+        return buffer;
+    }
+
+    public void ReturnLoadedChunks(Chunk[] buffer)
+        => System.Buffers.ArrayPool<Chunk>.Shared.Return(buffer, clearArray: true);
 
     public IEnumerable<Chunk> GetLodZeroChunks()
     {

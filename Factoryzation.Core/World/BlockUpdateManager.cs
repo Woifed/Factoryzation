@@ -46,12 +46,27 @@ public class BlockUpdateManager
         // round-robin. BlocksPerChunk используем как число тиков между
         // сканированиями одного конкретного чанка: каждый тик чанк получает 1 блок,
         // итого 6 блоков за 6 тиков (0.6 с). Спайк исчезает, частота не меняется.
-        foreach (var chunk in world.GetLoadedChunks())
+        // Раньше foreach по GetLoadedChunks() (ConcurrentDictionary.Values):
+        // CopyTo аллоцирует массив + итератор каждые 0.1 с. Rent* берёт
+        // пуловый массив — чанки могут выгрузиться между Count и CopyTo,
+        // поэтому clamp'им фактическим скопированным размером. LOD>0 чанкам
+        // тики не нужны (трава там не визуализируется в полном разрешении —
+        // меш на LOD 1/2 её не показывает, а обратный апгрейд всё равно
+        // пересчитает блоки) — пропускаем их, снижая count в 2-3 раза после
+        // загрузки всего LOD-кольца.
+        var chunks = world.RentLoadedChunks(out int chunkCount);
+        try
         {
-            Vector3Int coord = chunk.ChunkCoord;
-            int dx = coord.X - playerChunkX;
-            int dz = coord.Z - playerChunkZ;
-            if (dx * dx + dz * dz > simDistSq) continue;
+            int lim = System.Math.Min(chunkCount, chunks.Length);
+            for (int i = 0; i < lim; i++)
+            {
+                var chunk = chunks[i];
+                if (chunk == null) continue;
+                Vector3Int coord = chunk.ChunkCoord;
+                if (world.GetLod(coord) > 0) continue;
+                int dx = coord.X - playerChunkX;
+                int dz = coord.Z - playerChunkZ;
+                if (dx * dx + dz * dz > simDistSq) continue;
 
             int originX = coord.X * Chunk.Size;
             int originY = coord.Y * Chunk.Size;
@@ -67,10 +82,15 @@ public class BlockUpdateManager
 
             BlockId block = world.GetBlock(wx, wy, wz);
 
-            if (block == BlockId.Grass)
-            {
-                TickGrass(world, wx, wy, wz);
+                if (block == BlockId.Grass)
+                {
+                    TickGrass(world, wx, wy, wz);
+                }
             }
+        }
+        finally
+        {
+            world.ReturnLoadedChunks(chunks);
         }
     }
 

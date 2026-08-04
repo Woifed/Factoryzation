@@ -25,10 +25,7 @@ public static class Program
         {
             // 256 МБ – запас с учётом ~4 МБ/с аллокаций при полёте через мир.
             // TotalSize = 256 МБ → Gen0 + LOH + SOH суммарно ограничены этим.
-            if (System.GC.TryStartNoGCRegion(256L * 1024 * 1024))
-            {
-                Console.WriteLine("[GC] NoGCRegion started (256 MB)");
-            }
+            System.GC.TryStartNoGCRegion(256L * 1024 * 1024);
         }
         catch (Exception ex)
         {

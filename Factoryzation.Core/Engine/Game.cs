@@ -227,6 +227,21 @@ public partial class Game : IDisposable
 
 	private bool _isFullscreen;
 
+	private bool _wasMinimized;
+
+	private double _minimizedPrevUpdatesPerSecond;
+
+	private double _minimizedPrevFramesPerSecond;
+
+	private bool _minimizedPrevVSync;
+
+	private bool _minimizedPrevLoaded;
+
+	// While minimized, update/render runs at 1 Hz so a background client does
+	// not burn CPU/GPU. Simulation, networking and world keep ticking via the
+	// remaining 1 update per second.
+	private const double MinimizedFps = 1.0;
+
 	private float _simAccumulator;
 
 	private GameState _gameState = GameState.MainMenu;
@@ -621,6 +636,7 @@ public partial class Game : IDisposable
 		{
 			return;
 		}
+		HandleMinimizedThrottle();
 		_profiler.BeginFrame();
 		try
 		{
@@ -1093,8 +1109,47 @@ public partial class Game : IDisposable
 
 	private void OnClose()
 	{
+		RestoreFromMinimizedThrottle();
 		SaveGame();
 		Dispose();
+	}
+
+	// CPU throttling while minimized: drop update/render to ~1 Hz so a
+	// background client does not burn a full core simulating and rendering.
+	private void HandleMinimizedThrottle()
+	{
+		bool minimized = _window.WindowState == WindowState.Minimized;
+		if (minimized == _wasMinimized)
+		{
+			return;
+		}
+		_wasMinimized = minimized;
+		if (minimized)
+		{
+			_minimizedPrevUpdatesPerSecond = _window.UpdatesPerSecond;
+			_minimizedPrevFramesPerSecond = _window.FramesPerSecond;
+			_minimizedPrevVSync = _window.VSync;
+			_minimizedPrevLoaded = true;
+			_window.VSync = false;
+			_window.UpdatesPerSecond = MinimizedFps;
+			_window.FramesPerSecond = MinimizedFps;
+		}
+		else
+		{
+			RestoreFromMinimizedThrottle();
+		}
+	}
+
+	private void RestoreFromMinimizedThrottle()
+	{
+		if (!_minimizedPrevLoaded)
+		{
+			return;
+		}
+		_minimizedPrevLoaded = false;
+		_window.UpdatesPerSecond = _minimizedPrevUpdatesPerSecond;
+		_window.FramesPerSecond = _minimizedPrevFramesPerSecond;
+		_window.VSync = _minimizedPrevVSync;
 	}
 
 	public void Dispose()
