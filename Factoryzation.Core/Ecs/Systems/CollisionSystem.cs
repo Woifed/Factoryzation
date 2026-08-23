@@ -24,6 +24,17 @@ public static class CollisionSystem
     {
         world.Query(in PlayerQuery, (ref CPosition pos, ref CVelocity vel, ref CPhysics phys, ref CMoveInput input, ref CParkour parkour, ref CPlayerScale scale, ref CGravity gravity) =>
         {
+            // Per-entity noclip (наблюдатель): просто интегрируем позицию,
+            // игнорируя воксельную коллизию — как раньше делал UpdateNoClip,
+            // но только для конкретного игрока, а не всей симуляции.
+            if (phys.NoClip)
+            {
+                pos.Value += vel.Value * dt;
+                phys.IsGrounded = false;
+                phys.WasCrouchHeld = input.CrouchHeld;
+                return;
+            }
+
             float s = scale.Value;
             float width = DefaultWidth * s;
             float stepHeight = StepHeight * s;

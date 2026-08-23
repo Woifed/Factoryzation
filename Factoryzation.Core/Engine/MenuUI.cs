@@ -26,10 +26,41 @@ public sealed class MenuUI : IDisposable
     private readonly WorldPreview _preview = new();
 
     public GameState State { get; set; } = GameState.MainMenu;
-    public int SelectedWorldIndex { get; set; } = -1;
 
     public string WorldName { get; set; } = "New World";
     public int WorldSeed { get; set; } = 42;
+    public string SeedInput { get; set; } = "42";
+    public bool SeedFocused { get; set; }
+    public string NameInput { get; set; } = "New World";
+    public bool NameFocused { get; set; }
+
+    /// <summary>Имена сохранённых миров для экрана выбора (обновляется при входе на экран).</summary>
+    public string[] SavedWorldNames { get; private set; } = Array.Empty<string>();
+    private int _worldListScroll;
+
+    /// <summary>Обновить список сохранённых миров с диска.</summary>
+    public void RefreshSavedWorlds()
+    {
+        try
+        {
+            SavedWorldNames = WorldSaveManager.GetSaveNames();
+            Array.Sort(SavedWorldNames, StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            SavedWorldNames = Array.Empty<string>();
+        }
+        _worldListScroll = 0;
+    }
+
+    // Настройки генерации мира (синхронизированы с превью)
+    public float GenFrequency => _preview.Frequency;
+    public float GenHeight => _preview.Height;
+    public float GenCaveScale { get; set; } = 1.0f;
+    public float GenPersistence => _preview.Persistence;
+    public float GenLacunarity => _preview.Lacunarity;
+    public int GenOctaves => _preview.Octaves;
+    public int GenSeaLevel => _preview.SeaLevel;
 
 	public bool StartGameRequested { get; set; }
 	public int? StartGameSeed { get; set; }
@@ -54,19 +85,15 @@ public sealed class MenuUI : IDisposable
 
     public GameSettings Settings { get; set; } = new GameSettings();
 
-    private bool _draggingSlider;
-    private int _draggingSliderIndex = -1;
     private bool _draggingSettingsSlider;
     private int _draggingSettingsSliderIndex = -1;
-
-    private readonly List<string> _worldNames = new();
 
     private const float SliderMinFreq = 0.001f;
     private const float SliderMaxFreq = 0.02f;
     private const float SliderMinHeight = 16f;
     private const float SliderMaxHeight = 128f;
-    private const float SliderMinCave = 0.3f;
-    private const float SliderMaxCave = 1.0f;
+    private const float SliderMinCave = 0.0f;
+    private const float SliderMaxCave = 3.0f;
     private const float SliderMinPersistence = 0.1f;
     private const float SliderMaxPersistence = 0.9f;
     private const float SliderMinLacunarity = 1.0f;
@@ -94,18 +121,6 @@ public sealed class MenuUI : IDisposable
 
 		_text = new TextRenderer(_gl, _hudProgram, _hudVao, _hudVbo);
 
-		_worldNames.Clear();
-		string[] savedNames = WorldSaveManager.GetSaveNames();
-		if (savedNames.Length > 0)
-		{
-			for (int i = 0; i < savedNames.Length; i++)
-				_worldNames.Add(savedNames[i]);
-		}
-		else
-		{
-			_worldNames.Add("Survival World");
-			_worldNames.Add("Creative World");
-		}
 	}
 
     public bool HandleMouseDown(float x, float y, int screenWidth, int screenHeight)
@@ -118,6 +133,7 @@ public sealed class MenuUI : IDisposable
             if (HitTest(nx, ny, -0.18f, 0.12f, 0.36f, 0.09f))
             {
                 State = GameState.WorldSelect;
+                RefreshSavedWorlds();
                 return true;
             }
             if (HitTest(nx, ny, -0.18f, 0.0f, 0.36f, 0.09f))
@@ -142,112 +158,119 @@ public sealed class MenuUI : IDisposable
             if (HitTest(nx, ny, 0.1f, -0.7f, 0.25f, 0.07f))
             {
                 State = GameState.CreateWorld;
+                // Всегда предлагаем свежее уникальное имя для нового мира
+                WorldName = GenerateUniqueWorldName("New World");
+                NameInput = WorldName;
+                NameFocused = false;
+                SeedFocused = false;
                 _preview.Seed = WorldSeed;
                 _preview.Regenerate();
                 _previewTextureDirty = true;
                 return true;
             }
 
-            for (int i = 0; i < _worldNames.Count; i++)
+            // Клик по миру в списке — загрузить его
+            float listX = -0.35f, listY = -0.45f, listW = 0.70f, rowH = 0.075f;
+            int visible = GetWorldListVisibleCount();
+            for (int i = 0; i < visible; i++)
             {
-                float itemY = 0.45f - i * 0.12f;
-                if (HitTest(nx, ny, -0.35f, itemY - 0.04f, 0.7f, 0.09f))
+                int idx = _worldListScroll + i;
+                if (idx >= SavedWorldNames.Length) break;
+                float rowY = 0.45f - rowH * (i + 1);
+                if (HitTest(nx, ny, listX, rowY, listW, rowH - 0.008f))
                 {
-                    SelectedWorldIndex = i;
+                    LoadSaveName = SavedWorldNames[idx];
+                    LoadSaveRequested = true;
                     return true;
                 }
             }
-
-		if (SelectedWorldIndex >= 0)
-		{
-			if (HitTest(nx, ny, 0.1f, -0.55f, 0.25f, 0.07f))
-			{
-				string selectedName = _worldNames[SelectedWorldIndex];
-				if (WorldSaveManager.SaveExists(selectedName))
-				{
-					LoadSaveRequested = true;
-					LoadSaveName = selectedName;
-				}
-				else
-				{
-					SelectedGameMode = SelectedWorldIndex == 0 ? GameMode.Survival : GameMode.Creative;
-					StartGameRequested = true;
-					StartGameSeed = WorldSeed;
-				}
-				return true;
-			}
-		}
         }
         else if (State == GameState.CreateWorld)
         {
-            if (HitTest(nx, ny, -0.35f, 0.58f, 0.32f, 0.06f))
+            // Кнопки режима игры
+            if (HitTest(nx, ny, CreateWorldLayout.ModeButtons[0].X, CreateWorldLayout.ModeButtons[0].Y,
+                        CreateWorldLayout.ModeBtnW, CreateWorldLayout.ModeBtnH))
             {
                 SelectedGameMode = GameMode.Survival;
                 return true;
             }
-            if (HitTest(nx, ny, 0.01f, 0.58f, 0.32f, 0.06f))
+            if (HitTest(nx, ny, CreateWorldLayout.ModeButtons[1].X, CreateWorldLayout.ModeButtons[1].Y,
+                        CreateWorldLayout.ModeBtnW, CreateWorldLayout.ModeBtnH))
             {
                 SelectedGameMode = GameMode.Creative;
                 return true;
             }
-            if (HitTest(nx, ny, 0.37f, 0.58f, 0.32f, 0.06f))
+
+            // Поле NAME
+            if (HitTest(nx, ny, CreateWorldLayout.NameField.X, CreateWorldLayout.NameField.Y,
+                        CreateWorldLayout.NameFieldW, CreateWorldLayout.FieldH))
             {
-                SelectedGameMode = GameMode.Spectator;
+                NameFocused = true;
+                SeedFocused = false;
                 return true;
             }
+            // Поле SEED
+            if (HitTest(nx, ny, CreateWorldLayout.SeedField.X, CreateWorldLayout.SeedField.Y,
+                        CreateWorldLayout.SeedFieldW, CreateWorldLayout.FieldH))
+            {
+                SeedFocused = true;
+                NameFocused = false;
+                return true;
+            }
+            // Кнопка RND
+            if (HitTest(nx, ny, CreateWorldLayout.RndButton.X, CreateWorldLayout.RndButton.Y,
+                        CreateWorldLayout.RndBtnW, CreateWorldLayout.FieldH))
+            {
+                SeedFocused = true;
+                NameFocused = false;
+                RandomizeSeed();
+                return true;
+            }
+            SeedFocused = false;
+            NameFocused = false;
 
-            if (HitTest(nx, ny, -0.35f, -0.7f, 0.25f, 0.07f))
+            // BACK
+            if (HitTest(nx, ny, CreateWorldLayout.BackBtn.X, CreateWorldLayout.BackBtn.Y,
+                        CreateWorldLayout.BigBtnW, CreateWorldLayout.BigBtnH))
             {
                 State = GameState.WorldSelect;
                 return true;
             }
 
-            if (HitTest(nx, ny, 0.1f, -0.7f, 0.25f, 0.07f))
+            // CREATE WORLD
+            if (HitTest(nx, ny, CreateWorldLayout.CreateBtn.X, CreateWorldLayout.CreateBtn.Y,
+                        CreateWorldLayout.CreateBtnW, CreateWorldLayout.BigBtnH))
             {
+                ApplyNameInput();
+                // Гарантируем, что CREATE всегда создаёт НОВЫЙ мир (не перезаписывает и не загружает существующий)
+                WorldName = GenerateUniqueWorldName(string.IsNullOrWhiteSpace(WorldName) ? "New World" : WorldName);
+                NameInput = WorldName;
                 StartGameRequested = true;
                 StartGameSeed = WorldSeed;
                 return true;
             }
 
-            float sliderBaseX = -0.35f;
-            float sliderWidth = 0.55f;
-            float[] sliderValues = GetSliderValues();
-            float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity, SliderMinSeaLevel];
-            float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity, SliderMaxSeaLevel];
+            // Слайдеры (совпадают с RenderCreateWorld)
+            float sliderPad = 0.03f;
+            float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity, SliderMinSeaLevel, SliderMinOctaves];
+            float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity, SliderMaxSeaLevel, SliderMaxOctaves];
 
-            float sliderPad = 0.015f;
-            for (int i = 0; i < sliderValues.Length; i++)
+            for (int i = 0; i < 7; i++)
             {
-                float sliderY = 0.35f - i * 0.1f;
-                if (HitTest(nx, ny, sliderBaseX - sliderPad, sliderY - 0.02f, sliderWidth + sliderPad * 2, 0.04f))
+                float sliderY = CreateWorldLayout.SliderTop - i * CreateWorldLayout.SliderStep;
+                if (HitTest(nx, ny,
+                            CreateWorldLayout.SliderTrackX - sliderPad,
+                            sliderY - CreateWorldLayout.SliderBarH / 2f - 0.025f,
+                            CreateWorldLayout.SliderTrackW + sliderPad * 2,
+                            CreateWorldLayout.SliderBarH + 0.09f))
                 {
-                    float t = (nx - sliderBaseX) / sliderWidth;
+                    float t = (nx - CreateWorldLayout.SliderTrackX) / CreateWorldLayout.SliderTrackW;
                     t = MathHelper.Clamp(t, 0f, 1f);
                     float val = sliderMins[i] + t * (sliderMaxs[i] - sliderMins[i]);
                     ApplySliderValue(i, val);
-                    _draggingSlider = true;
-                    _draggingSliderIndex = i;
-                    _preview.Seed = WorldSeed;
-                    _preview.Regenerate();
                     _previewTextureDirty = true;
                     return true;
                 }
-            }
-
-            float octSliderX = -0.35f;
-            float octSliderY = 0.35f - 5 * 0.1f;
-            if (HitTest(nx, ny, octSliderX - sliderPad, octSliderY - 0.02f, sliderWidth + sliderPad * 2, 0.04f))
-            {
-                float t = (nx - octSliderX) / sliderWidth;
-                t = MathHelper.Clamp(t, 0f, 1f);
-                int val = (int)(SliderMinOctaves + t * (SliderMaxOctaves - SliderMinOctaves));
-                _preview.Octaves = val;
-                _preview.Seed = WorldSeed;
-                _preview.Regenerate();
-                _previewTextureDirty = true;
-                _draggingSlider = true;
-                _draggingSliderIndex = 5;
-                return true;
             }
         }
         else if (State == GameState.MultiplayerConnect)
@@ -434,20 +457,70 @@ public sealed class MenuUI : IDisposable
 
     public void HandleMouseUp()
     {
-        _draggingSlider = false;
-        _draggingSliderIndex = -1;
         _draggingSettingsSlider = false;
         _draggingSettingsSliderIndex = -1;
     }
 
     public void HandleScroll(float delta)
     {
+        if (State == GameState.WorldSelect && SavedWorldNames.Length > WorldListMaxVisible)
+        {
+            _worldListScroll -= (int)MathF.Sign(delta);
+            _worldListScroll = System.Math.Clamp(_worldListScroll, 0, SavedWorldNames.Length - WorldListMaxVisible);
+        }
     }
 
-    private float[] GetSliderValues()
+    public void RandomizeSeed()
     {
-        return [_preview.Frequency, _preview.Height, _preview.CaveThreshold, _preview.Persistence, _preview.Lacunarity, (float)_preview.SeaLevel];
+        int seed = Random.Shared.Next();
+        SeedInput = seed.ToString();
+        ApplySeedInput();
     }
+
+    public bool ApplySeedInput()
+    {
+        if (int.TryParse(SeedInput, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int seed))
+        {
+            WorldSeed = seed;
+            _preview.Seed = seed;
+            _previewTextureDirty = true;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Применить введённое имя мира из текстового поля.</summary>
+    public void ApplyNameInput()
+    {
+        string trimmed = (NameInput ?? "").Trim();
+        WorldName = trimmed.Length > 0 ? trimmed : "New World";
+    }
+
+    /// <summary>Если имя уже занято — добавить суффикс " (2)", " (3)" и т.д.</summary>
+    public static string GenerateUniqueWorldName(string baseName)
+    {
+        baseName = (baseName ?? "").Trim();
+        if (baseName.Length == 0) baseName = "New World";
+        try
+        {
+            if (!WorldSaveManager.SaveExists(baseName))
+                return baseName;
+            for (int i = 2; i < 1000; i++)
+            {
+                string candidate = $"{baseName} ({i})";
+                if (!WorldSaveManager.SaveExists(candidate))
+                    return candidate;
+            }
+        }
+        catch { }
+        // fallback — добавить случайный суффикс
+        return $"{baseName} {Random.Shared.Next(1000, 9999)}";
+    }
+
+    private const int WorldListMaxVisible = 12;
+    private int GetWorldListVisibleCount()
+        => System.Math.Min(WorldListMaxVisible, SavedWorldNames.Length - _worldListScroll);
 
     private void ApplySliderValue(int index, float value)
     {
@@ -455,10 +528,11 @@ public sealed class MenuUI : IDisposable
         {
             case 0: _preview.Frequency = value; break;
             case 1: _preview.Height = value; break;
-            case 2: _preview.CaveThreshold = value; break;
+            case 2: GenCaveScale = value; _preview.CavesEnabled = value > 0f; break;
             case 3: _preview.Persistence = value; break;
             case 4: _preview.Lacunarity = value; break;
             case 5: _preview.SeaLevel = (int)value; break;
+            case 6: _preview.Octaves = (int)value; break;
         }
     }
 
@@ -554,111 +628,228 @@ public sealed class MenuUI : IDisposable
         float headerScale = 0.022f;
         _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.65f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
 
-        _text.DrawQuad(-0.38f, -0.5f, 0.76f, 1.1f, 0.15f, 0.15f, 0.2f, 0.8f);
+        // Панель списка
+        float listX = -0.35f, listW = 0.70f, rowH = 0.075f;
+        float panelTop = 0.52f, panelBottom = -0.52f;
+        _text.DrawQuad(listX - 0.03f, panelBottom, listW + 0.06f, panelTop - panelBottom, 0.15f, 0.15f, 0.2f, 0.8f);
 
-        float listY = 0.45f;
-        for (int i = 0; i < _worldNames.Count; i++)
+        int visible = GetWorldListVisibleCount();
+        if (SavedWorldNames.Length == 0)
         {
-            float itemY = listY - i * 0.12f;
-            float bgR = 0.22f, bgG = 0.22f, bgB = 0.28f;
-            if (i == SelectedWorldIndex)
-            {
-                bgR = 0.3f; bgG = 0.35f; bgB = 0.5f;
-            }
-            _text.DrawQuad(-0.35f, itemY - 0.04f, 0.7f, 0.09f, bgR, bgG, bgB, 0.9f);
-            float nameScale = 0.014f;
-            float nameY = itemY - 0.04f + 0.045f + _text.LineHeight(nameScale) / 2f;
-            _text.DrawText(_worldNames[i], -0.35f + (0.7f - TextHelper.MeasureWidth(_worldNames[i], nameScale)) / 2f, nameY, nameScale, 0.9f, 0.9f, 0.9f);
+            string empty = "NO SAVED WORLDS - CREATE ONE!";
+            float es = 0.010f;
+            _text.DrawText(empty, -TextHelper.MeasureWidth(empty, es) / 2f, 0.05f, es, 0.5f, 0.5f, 0.6f);
         }
-
-        if (_worldNames.Count == 0)
+        else
         {
-            string noWorlds = "NO WORLDS FOUND";
-            float nwScale = 0.014f;
-            _text.DrawText(noWorlds, -TextHelper.MeasureWidth(noWorlds, nwScale) / 2f, 0.2f, nwScale, 0.5f, 0.5f, 0.5f);
-            string createHint = "Create a new world to start playing";
-            float chScale = 0.01f;
-            _text.DrawText(createHint, -TextHelper.MeasureWidth(createHint, chScale) / 2f, 0.1f, chScale, 0.4f, 0.4f, 0.4f);
+            for (int i = 0; i < visible; i++)
+            {
+                int idx = _worldListScroll + i;
+                if (idx >= SavedWorldNames.Length) break;
+                string name = SavedWorldNames[idx];
+                float rowY = 0.45f - rowH * (i + 1);
+
+                // Подложка строки
+                float pulse = MathF.Sin(time * 3f + i) * 0.01f;
+                _text.DrawQuad(listX, rowY, listW, rowH - 0.008f, 0.20f * 0.7f, 0.35f * 0.7f, 0.55f * 0.7f, 0.9f);
+                _text.DrawQuad(listX + 0.003f, rowY + 0.003f, listW - 0.006f, rowH - 0.014f, 0.20f + pulse, 0.35f + pulse, 0.55f + pulse, 0.95f);
+
+                float nameScale = 0.011f;
+                float textY = rowY + (rowH - 0.008f) / 2f + _text.LineHeight(nameScale) / 2f;
+                // Обрезаем слишком длинные имена
+                string display = name;
+                float maxW = listW - 0.03f;
+                while (display.Length > 1 && TextHelper.MeasureWidth(display, nameScale) > maxW)
+                    display = display.Substring(0, display.Length - 1);
+                if (display.Length < name.Length)
+                    display = display.Substring(0, System.Math.Max(1, display.Length - 2)) + "..";
+                _text.DrawText(display, listX + 0.015f, textY, nameScale, 0.95f, 0.95f, 0.95f);
+            }
+
+            // Индикатор скролла
+            if (SavedWorldNames.Length > WorldListMaxVisible)
+            {
+                string scrollHint = $"{_worldListScroll + 1}-{System.Math.Min(_worldListScroll + WorldListMaxVisible, SavedWorldNames.Length)} / {SavedWorldNames.Length}";
+                float shScale = 0.008f;
+                _text.DrawText(scrollHint, -TextHelper.MeasureWidth(scrollHint, shScale) / 2f, -0.48f, shScale, 0.5f, 0.5f, 0.6f);
+            }
         }
 
         DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
         DrawButton("CREATE", 0.1f, -0.7f, 0.25f, 0.07f, 0.3f, 0.6f, 0.3f, time);
+    }
 
-        if (SelectedWorldIndex >= 0)
+    // ==================================================================
+    //  Раскладка экрана создания мира (единый источник для рендера и хит-тестов)
+    // ==================================================================
+    private static class CreateWorldLayout
+    {
+        public const float PanelLeft = -0.92f;
+        public const float PanelRight = 0.92f;
+        public const float PanelTop = 0.92f;
+        public const float PanelBottom = -0.92f;
+
+        public static readonly Vector2[] ModeButtons =
         {
-            DrawButton("PLAY", 0.1f, -0.55f, 0.25f, 0.07f, 0.2f, 0.6f, 0.3f, time);
-        }
+            new(-0.90f, 0.62f), // SURVIVAL
+            new(-0.46f, 0.62f), // CREATIVE
+        };
+        public const float ModeBtnW = 0.42f;
+        public const float ModeBtnH = 0.10f;
+
+        public static readonly Vector2 NameField = new(-0.90f, 0.28f);
+        public const float NameFieldW = 0.40f;
+        public const float FieldH = 0.09f;
+
+        public static readonly Vector2 SeedField = new(-0.46f, 0.28f);
+        public const float SeedFieldW = 0.26f;
+        public static readonly Vector2 RndButton = new(-0.17f, 0.28f);
+        public const float RndBtnW = 0.10f;
+
+        public const float SliderPanelX = -0.90f;
+        public const float SliderPanelW = 0.90f;
+        public const float SliderTrackX = -0.76f;
+        public const float SliderTrackW = 0.56f;
+        public const float SliderValueX = -0.17f;
+        public const float SliderStep = 0.115f;
+        public const float SliderTop = 0.14f;
+        public const float SliderBarH = 0.024f;
+
+        public const float PreviewX = 0.12f;
+        public const float PreviewTop = 0.80f;
+        public const float PreviewSize = 0.46f;
+        public const float PreviewLabelY = 0.84f;
+
+        public static readonly Vector2 BackBtn = new(-0.90f, -0.86f);
+        public static readonly Vector2 CreateBtn = new(0.30f, -0.86f);
+        public const float BigBtnW = 0.26f;
+        public const float CreateBtnW = 0.60f;
+        public const float BigBtnH = 0.09f;
     }
 
     private unsafe void RenderCreateWorld(float time)
     {
         string header = "CREATE WORLD";
         float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.75f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
+        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f,
+            CreateWorldLayout.PanelTop - 0.02f, headerScale, 0.9f, 0.9f, 0.9f);
 
-        _text.DrawQuad(-0.38f, -0.75f, 0.76f, 1.35f, 0.15f, 0.15f, 0.2f, 0.8f);
+        // Общая панель
+        _text.DrawQuad(CreateWorldLayout.PanelLeft - 0.02f, CreateWorldLayout.PanelBottom - 0.02f,
+            (CreateWorldLayout.PanelRight - CreateWorldLayout.PanelLeft) + 0.04f,
+            (CreateWorldLayout.PanelTop - CreateWorldLayout.PanelBottom) + 0.04f,
+            0.15f, 0.15f, 0.2f, 0.8f);
 
-        string modeLabel = "GAME MODE";
-        float modeLabelScale = 0.008f;
-        _text.DrawText(modeLabel, -0.35f, 0.66f, modeLabelScale, 0.6f, 0.6f, 0.7f);
-
-        DrawModeButton("SURVIVAL", -0.35f, 0.58f, 0.32f, 0.06f,
-            SelectedGameMode == GameMode.Survival, time);
-        DrawModeButton("CREATIVE", 0.01f, 0.58f, 0.32f, 0.06f,
-            SelectedGameMode == GameMode.Creative, time);
-        DrawModeButton("SPECTATE", 0.37f, 0.58f, 0.32f, 0.06f,
-            SelectedGameMode == GameMode.Spectator, time);
-
-        string seedText = "SEED: " + WorldSeed;
-        float seedScale = 0.012f;
-        _text.DrawText(seedText, -TextHelper.MeasureWidth(seedText, seedScale) / 2f, 0.52f, seedScale, 0.7f, 0.7f, 0.8f);
-
-        string[] sliderLabels = ["FREQUENCY", "HEIGHT", "CAVES", "PERSISTENCE", "LACUNARITY", "SEA LEVEL", "OCTAVES"];
-        float[] sliderValues = GetSliderValues();
-        sliderValues = [.. sliderValues, (float)_preview.Octaves];
-        float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity, SliderMinSeaLevel, SliderMinOctaves];
-        float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity, SliderMaxSeaLevel, SliderMaxOctaves];
-
-        float sliderBaseX = -0.35f;
-        float sliderWidth = 0.55f;
-
-        for (int i = 0; i < sliderLabels.Length; i++)
-        {
-            float sliderY = 0.35f - i * 0.1f;
-
-            float labelScale = 0.008f;
-            _text.DrawText(sliderLabels[i], sliderBaseX + (sliderWidth - TextHelper.MeasureWidth(sliderLabels[i], labelScale)) / 2f, sliderY + 0.055f, labelScale, 0.6f, 0.6f, 0.7f);
-
-            _text.DrawQuad(sliderBaseX, sliderY - 0.015f, sliderWidth, 0.03f, 0.18f, 0.18f, 0.22f, 1f);
-
-            float t = (sliderValues[i] - sliderMins[i]) / (sliderMaxs[i] - sliderMins[i]);
-            t = MathHelper.Clamp(t, 0f, 1f);
-            _text.DrawQuad(sliderBaseX, sliderY - 0.015f, sliderWidth * t, 0.03f, 0.3f, 0.5f, 0.8f, 1f);
-
-            _text.DrawQuad(sliderBaseX + sliderWidth * t - 0.008f, sliderY - 0.025f, 0.016f, 0.05f, 0.9f, 0.9f, 0.9f, 1f);
-
-            string valText = FormatSliderValue(i, sliderValues[i]);
-            _text.DrawText(valText, sliderBaseX + sliderWidth + 0.02f, sliderY, 0.008f, 0.8f, 0.8f, 0.8f);
-        }
-
+        // --- Превью (автоматически обновляется при изменении параметров) ---
         UpdatePreviewTexture();
 
-        float previewX = 0.28f;
-        float previewY = 0.55f;
-        float previewSize = 0.38f;
-
-        _text.DrawQuad(previewX - 0.005f, previewY - previewSize - 0.005f, previewSize + 0.01f, previewSize + 0.01f, 0.1f, 0.1f, 0.1f, 1f);
-
-        _gl.BindTexture(TextureTarget.Texture2D, _previewTexture);
-        DrawTexturedQuad(previewX, previewY - previewSize, previewSize, previewSize);
-        _gl.BindTexture(TextureTarget.Texture2D, 0);
+        float px = CreateWorldLayout.PreviewX;
+        float pTop = CreateWorldLayout.PreviewTop;
+        float pSize = CreateWorldLayout.PreviewSize;
 
         string previewLabel = "PREVIEW";
         float plScale = 0.008f;
-        _text.DrawText(previewLabel, previewX + (previewSize - TextHelper.MeasureWidth(previewLabel, plScale)) / 2f, previewY + 0.01f, plScale, 0.5f, 0.5f, 0.6f);
+        _text.DrawText(previewLabel,
+            px + (pSize - TextHelper.MeasureWidth(previewLabel, plScale)) / 2f,
+            CreateWorldLayout.PreviewLabelY, plScale, 0.5f, 0.5f, 0.6f);
 
-        DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
-        DrawButton("CREATE", 0.1f, -0.7f, 0.25f, 0.07f, 0.2f, 0.6f, 0.3f, time);
+        _text.DrawQuad(px - 0.005f, pTop - pSize - 0.005f, pSize + 0.01f, pSize + 0.01f, 0.1f, 0.1f, 0.1f, 1f);
+        _gl.BindTexture(TextureTarget.Texture2D, _previewTexture);
+        DrawTexturedQuad(px, pTop - pSize, pSize, pSize);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+
+        // --- Игровой режим ---
+        string modeLabel = "GAME MODE";
+        float modeLabelScale = 0.008f;
+        _text.DrawText(modeLabel, CreateWorldLayout.SliderPanelX,
+            CreateWorldLayout.ModeButtons[0].Y + CreateWorldLayout.ModeBtnH + 0.03f,
+            modeLabelScale, 0.6f, 0.6f, 0.7f);
+
+        DrawModeButton("SURVIVAL",
+            CreateWorldLayout.ModeButtons[0].X, CreateWorldLayout.ModeButtons[0].Y,
+            CreateWorldLayout.ModeBtnW, CreateWorldLayout.ModeBtnH,
+            SelectedGameMode == GameMode.Survival, time);
+        DrawModeButton("CREATIVE",
+            CreateWorldLayout.ModeButtons[1].X, CreateWorldLayout.ModeButtons[1].Y,
+            CreateWorldLayout.ModeBtnW, CreateWorldLayout.ModeBtnH,
+            SelectedGameMode == GameMode.Creative, time);
+
+        // --- Имя мира ---
+        string nameLabel = "WORLD NAME";
+        float nameLabelScale = 0.008f;
+        _text.DrawText(nameLabel, CreateWorldLayout.NameField.X,
+            CreateWorldLayout.NameField.Y + CreateWorldLayout.FieldH + 0.03f,
+            nameLabelScale, 0.6f, 0.6f, 0.7f);
+        DrawInputField(NameInput,
+            CreateWorldLayout.NameField.X, CreateWorldLayout.NameField.Y,
+            CreateWorldLayout.NameFieldW, CreateWorldLayout.FieldH, NameFocused);
+
+        // --- Seed (поле + кнопка RND) ---
+        string seedLabel = "SEED";
+        float seedLabelScale = 0.008f;
+        _text.DrawText(seedLabel, CreateWorldLayout.SeedField.X,
+            CreateWorldLayout.SeedField.Y + CreateWorldLayout.FieldH + 0.03f,
+            seedLabelScale, 0.6f, 0.6f, 0.7f);
+        DrawInputField(SeedInput,
+            CreateWorldLayout.SeedField.X, CreateWorldLayout.SeedField.Y,
+            CreateWorldLayout.SeedFieldW, CreateWorldLayout.FieldH, SeedFocused);
+        DrawButton("RND",
+            CreateWorldLayout.RndButton.X, CreateWorldLayout.RndButton.Y,
+            CreateWorldLayout.RndBtnW, CreateWorldLayout.FieldH,
+            0.45f, 0.45f, 0.6f, time);
+
+        // --- Слайдеры генерации ---
+        string[] sliderLabels = ["FREQUENCY", "HEIGHT", "CAVES", "PERSISTENCE", "LACUNARITY", "SEA LEVEL", "OCTAVES"];
+        float[] sliderVals = [_preview.Frequency, _preview.Height, GenCaveScale, _preview.Persistence, _preview.Lacunarity, (float)_preview.SeaLevel, (float)_preview.Octaves];
+        float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity, SliderMinSeaLevel, SliderMinOctaves];
+        float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity, SliderMaxSeaLevel, SliderMaxOctaves];
+
+        for (int i = 0; i < sliderLabels.Length; i++)
+        {
+            float sliderY = CreateWorldLayout.SliderTop - i * CreateWorldLayout.SliderStep;
+
+            float labelScale = 0.008f;
+            _text.DrawText(sliderLabels[i], CreateWorldLayout.SliderPanelX, sliderY + 0.035f,
+                labelScale, 0.6f, 0.6f, 0.7f);
+
+            // Трек
+            _text.DrawQuad(CreateWorldLayout.SliderTrackX, sliderY - CreateWorldLayout.SliderBarH / 2f,
+                CreateWorldLayout.SliderTrackW, CreateWorldLayout.SliderBarH,
+                0.18f, 0.18f, 0.22f, 1f);
+
+            float t = (sliderVals[i] - sliderMins[i]) / (sliderMaxs[i] - sliderMins[i]);
+            t = MathHelper.Clamp(t, 0f, 1f);
+
+            // Заполненная часть
+            _text.DrawQuad(CreateWorldLayout.SliderTrackX, sliderY - CreateWorldLayout.SliderBarH / 2f,
+                CreateWorldLayout.SliderTrackW * t, CreateWorldLayout.SliderBarH,
+                0.3f, 0.5f, 0.8f, 1f);
+
+            // Ручка
+            _text.DrawQuad(CreateWorldLayout.SliderTrackX + CreateWorldLayout.SliderTrackW * t - 0.008f,
+                sliderY - CreateWorldLayout.SliderBarH / 2f - 0.009f,
+                0.016f, CreateWorldLayout.SliderBarH + 0.018f,
+                0.9f, 0.9f, 0.9f, 1f);
+
+            // Значение
+            string valText = FormatSliderValue(i, sliderVals[i]);
+            _text.DrawText(valText, CreateWorldLayout.SliderValueX, sliderY + 0.01f,
+                0.009f, 0.8f, 0.8f, 0.8f);
+        }
+
+        // Разделитель между левой колонкой и превью
+        _text.DrawQuad(0.08f, CreateWorldLayout.PanelBottom + 0.14f, 0.002f,
+            (CreateWorldLayout.PanelTop - CreateWorldLayout.PanelBottom) - 0.14f,
+            0.35f, 0.35f, 0.45f, 0.6f);
+
+        DrawButton("BACK",
+            CreateWorldLayout.BackBtn.X, CreateWorldLayout.BackBtn.Y,
+            CreateWorldLayout.BigBtnW, CreateWorldLayout.BigBtnH,
+            0.4f, 0.4f, 0.5f, time);
+        DrawButton("CREATE WORLD",
+            CreateWorldLayout.CreateBtn.X, CreateWorldLayout.CreateBtn.Y,
+            CreateWorldLayout.CreateBtnW, CreateWorldLayout.BigBtnH,
+            0.2f, 0.6f, 0.3f, time);
     }
 
     private unsafe void RenderMultiplayerConnect(float time)
@@ -828,7 +1019,7 @@ public sealed class MenuUI : IDisposable
         {
             0 => $"{value:F3}",
             1 => $"{value:F0}",
-            2 => $"{value:F2}",
+            2 => value <= 0f ? "OFF" : $"{value:F1}",
             3 => $"{value:F2}",
             4 => $"{value:F2}",
             5 => $"{value:F0}",
@@ -839,10 +1030,8 @@ public sealed class MenuUI : IDisposable
 
     private unsafe void UpdatePreviewTexture()
     {
-        if (!_previewTextureDirty && _preview.Pixels != null) return;
-
-        if (_preview.Pixels == null || _preview.IsDirty)
-            _preview.Regenerate();
+        if (_previewTextureDirty || _preview.Pixels == null || _preview.IsDirty)
+            _preview.RegenerateIfNeeded();
 
         _gl.BindTexture(TextureTarget.Texture2D, _previewTexture);
 

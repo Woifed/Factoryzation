@@ -94,7 +94,10 @@ public partial class Game
 		case "/gravity":
 			HandleGravityCommand(tokens, okColor, errorColor, totalTime);
 			break;
-			default:
+		case "/genworld":
+			HandleGenWorldCommand(tokens, okColor, errorColor, totalTime);
+			break;
+		default:
 				_chat.AddMessage("Unknown command: " + commandName, errorColor, totalTime);
 				break;
 			}
@@ -187,25 +190,29 @@ public partial class Game
 			return;
 		}
 		string modeArg = parts[1].ToLowerInvariant();
+		GameMode target;
 		if (modeArg == "1" || modeArg == "creative")
-		{
-			SetGameMode(GameMode.Creative);
-			_chat.AddMessage("Game mode set to creative", okColor, time);
-		}
+			target = GameMode.Creative;
 		else if (modeArg == "0" || modeArg == "survival")
-		{
-			SetGameMode(GameMode.Survival);
-			_chat.AddMessage("Game mode set to survival", okColor, time);
-		}
+			target = GameMode.Survival;
 		else if (modeArg == "2" || modeArg == "spectator" || modeArg == "spec")
-		{
-			SetGameMode(GameMode.Spectator);
-			_chat.AddMessage("Game mode set to spectator", okColor, time);
-		}
+			target = GameMode.Spectator;
 		else
 		{
 			_chat.AddMessage("Unknown game mode: " + modeArg, errColor, time);
+			return;
 		}
+		if (_isMultiplayer && _multiplayer != null && !_isHost)
+		{
+			// Клиент НЕ меняет режим сам: только просит сервер. Применение
+			// произойдёт из авторитетного GameModeSet (иначе взломанный
+			// клиент назначал бы себе креатив без ведома сервера).
+			_multiplayer.SendGameModeRequest(target);
+			_chat.AddMessage("Requested game mode " + target + " from server", okColor, time);
+			return;
+		}
+		SetGameMode(target);
+		_chat.AddMessage("Game mode set to " + target, okColor, time);
 	}
 
 	private void SetGameMode(GameMode mode)
@@ -213,6 +220,14 @@ public partial class Game
 		if (_gameMode != mode)
 		{
 			_gameMode = mode;
+			// Wireframe (F3+V) разрешён только в креативе.
+			if (mode != GameMode.Creative && _wireframeMode)
+			{
+				_wireframeMode = false;
+				_renderer?.SetWireframeMode(false);
+				if (_weaponRenderer != null)
+					_weaponRenderer.WireframeMode = false;
+			}
 			_inventory.SetMode(mode);
 			if (mode == GameMode.Creative)
 			{
@@ -222,10 +237,22 @@ public partial class Game
 			{
 				_openStorage = null;
 			}
-			if (mode == GameMode.Spectator && _ecs != null)
-				_ecs.SetPlayerFlying(true);
-			else if (mode == GameMode.Survival && _ecs != null)
-				_ecs.SetPlayerFlying(false);
+			if (_ecs != null)
+			{
+				int localId = _isMultiplayer && _multiplayer != null ? _multiplayer.LocalPlayerId : 0;
+				if (mode == GameMode.Spectator)
+					_ecs.SetPlayerFlying(true);
+				else if (mode == GameMode.Survival)
+					_ecs.SetPlayerFlying(false);
+				_ecs.SetPlayerNoClip(localId, mode == GameMode.Spectator);
+				// Хост — владелец режимов: свой режим он применил локально и
+				// теперь рассылает авторитетное значение клиентам.
+				if (_isMultiplayer && _isHost && _multiplayer != null)
+				{
+					_playerGameModes[localId] = mode;
+					_multiplayer.SendGameModeSet(localId, mode);
+				}
+			}
 		}
 	}
 
@@ -299,6 +326,116 @@ public partial class Game
 		}
 		_playerSpeedMultiplier = speedMult;
 		_chat.AddMessage($"Player speed multiplier set to {speedMult:F2}x", okColor, time);
+	}
+
+	// Состояние предгенерации мира (/genworld).
+	private bool _pregenActive;
+	private int _pregenLastDone;
+	private float _pregenLastSampleTime;
+	private float _pregenEta = -1f;
+	private const string PregenChatKey = "genworld";
+
+	private void HandleGenWorldCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+	{
+		if (_world == null || _ecs == null)
+		{
+			_chat.AddMessage("World is not loaded", errColor, time);
+			return;
+		}
+
+		// /genworld stop — отменить запущенную предгенерацию.
+		if (parts.Length >= 2 && parts[1].Equals("stop", StringComparison.OrdinalIgnoreCase))
+		{
+			if (!_world.IsPregenerating)
+			{
+				_chat.AddMessage("No world pregeneration is running", errColor, time);
+				return;
+			}
+			_world.StopPregeneration();
+			return;
+		}
+
+		if (_world.IsPregenerating)
+		{
+			_chat.AddMessage("Pregeneration is already running — /genworld stop to cancel", errColor, time);
+			return;
+		}
+
+		if (parts.Length < 2
+			|| !int.TryParse(parts[1], CultureInfo.InvariantCulture, out int count)
+			|| count <= 0)
+		{
+			_chat.AddMessage("Usage: /genworld <chunks> | /genworld stop   (e.g. /genworld 256)", errColor, time);
+			return;
+		}
+
+		if (count > 100000)
+		{
+			_chat.AddMessage("Too many chunks (max 100000)", errColor, time);
+			return;
+		}
+
+		var centerChunk = _ecs.GetPlayerPosition().ToChunkCoords(VoxelWorld.ChunkSize);
+		_world.StartPregeneration(count, centerChunk);
+
+		if (!_world.IsPregenerating)
+		{
+			_chat.AddMessage("Nothing to generate — all chunks around you are already loaded", okColor, time);
+			return;
+		}
+
+		_pregenActive = true;
+		_pregenLastDone = 0;
+		_pregenLastSampleTime = time;
+		_pregenEta = -1f;
+		var (done, total) = _world.PregenProgress;
+		_chat.AddOrUpdateMessage(PregenChatKey, $"Generating world: 0/{total} chunks (0%)", okColor, time);
+	}
+
+	// Вызывается из Game.Update: двигает live-строку прогресса в чате и
+	// переводит её в финальное сообщение, когда предгенерация закончилась.
+	private void UpdatePregenProgress()
+	{
+		if (_world == null) return;
+
+		if (!_world.IsPregenerating)
+		{
+			if (_pregenActive)
+			{
+				_pregenActive = false;
+				var (done, total) = _world.PregenProgress;
+				string finalText = done >= total
+					? $"World pregeneration complete: {total} chunks"
+					: $"World pregeneration stopped: {done}/{total} chunks";
+				_chat.AddOrUpdateMessage(PregenChatKey, finalText, new Vector3(0.4f, 1f, 0.4f), _totalTime);
+				_chat.ReleaseMessage(PregenChatKey);
+				_pregenEta = -1f;
+			}
+			return;
+		}
+
+		var (doneNow, totalNow) = _world.PregenProgress;
+
+		// Скорость (чанков/с) по скользящему окну, ETA — с экспоненциальным
+		// сглаживанием, чтобы цифры не дёргались от кадра к кадру.
+		float dt = _totalTime - _pregenLastSampleTime;
+		if (dt >= 0.5f)
+		{
+			float rate = (doneNow - _pregenLastDone) / dt;
+			if (rate > 0.01f)
+			{
+				float eta = (totalNow - doneNow) / rate;
+				_pregenEta = _pregenEta < 0f ? eta : _pregenEta * 0.7f + eta * 0.3f;
+			}
+			_pregenLastDone = doneNow;
+			_pregenLastSampleTime = _totalTime;
+		}
+
+		int pct = totalNow > 0 ? (int)(100f * doneNow / totalNow) : 100;
+		string etaText = _pregenEta >= 0f ? $", ~{(int)_pregenEta}s left" : "";
+		_chat.AddOrUpdateMessage(PregenChatKey,
+			$"Generating world: {doneNow}/{totalNow} chunks ({pct}%{etaText}) — /genworld stop to cancel",
+			new Vector3(0.4f, 1f, 0.4f), _totalTime);
 	}
 
 	private void HandleGravityCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)

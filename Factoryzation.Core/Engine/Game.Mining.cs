@@ -76,14 +76,34 @@ public partial class Game
 					_miningTarget = hitBlock;
 					_miningProgress = 0f;
 				}
-				if (_gameMode == GameMode.Creative)
+			if (_gameMode == GameMode.Creative)
+			{
+				if (leftClicked)
 				{
-					if (leftClicked)
+					if (IsRemoteClient())
+					{
+						_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
+						TrackPendingBlockChange(hitBlock.X, hitBlock.Y, hitBlock.Z);
+						// Предсказание: блок сразу в Air, серверное эхо лишь
+						// подтвердит (тем же Air) — без «моргания» до посылки.
+						ApplyBlockChangeDirect(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air, 0, false);
+					}
+					else
+					{
+						BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+					}
+					_miningProgress = 0f;
+				}
+				else
+				{
+					_miningProgress += deltaTime;
+					if (_miningProgress >= 0.25f)
 					{
 						if (IsRemoteClient())
 						{
 							_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
-							_pendingBlockChanges.Add(new Vector3Int(hitBlock.X, hitBlock.Y, hitBlock.Z));
+							TrackPendingBlockChange(hitBlock.X, hitBlock.Y, hitBlock.Z);
+							ApplyBlockChangeDirect(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air, 0, false);
 						}
 						else
 						{
@@ -91,24 +111,8 @@ public partial class Game
 						}
 						_miningProgress = 0f;
 					}
-					else
-					{
-						_miningProgress += deltaTime;
-						if (_miningProgress >= 0.25f)
-						{
-							if (IsRemoteClient())
-							{
-								_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
-								_pendingBlockChanges.Add(new Vector3Int(hitBlock.X, hitBlock.Y, hitBlock.Z));
-							}
-							else
-							{
-								BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
-							}
-							_miningProgress = 0f;
-						}
-					}
 				}
+			}
 				else
 				{
 					float miningTime = _world.GetBlockMiningTime(hitBlock.X, hitBlock.Y, hitBlock.Z, _ecs.GetPlayerToolSpeedMultiplier());
@@ -119,11 +123,12 @@ public partial class Game
 					_miningProgress += deltaTime;
 					if (_miningProgress >= miningTime)
 					{
-						if (IsRemoteClient())
-						{
-							_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
-							_pendingBlockChanges.Add(new Vector3Int(hitBlock.X, hitBlock.Y, hitBlock.Z));
-						}
+					if (IsRemoteClient())
+					{
+						_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Break, _selectedSlot));
+						TrackPendingBlockChange(hitBlock.X, hitBlock.Y, hitBlock.Z);
+						ApplyBlockChangeDirect(hitBlock.X, hitBlock.Y, hitBlock.Z, BlockId.Air, 0, false);
+					}
 						else
 						{
 							BlockId brokenBlock = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
@@ -162,11 +167,14 @@ public partial class Game
 		{
 			return;
 		}
-		if (IsRemoteClient())
-		{
-			_multiplayer.SendAction(new PlayerActionPacket(_multiplayer.LocalPlayerId, PlayerActionType.Use, _selectedSlot));
-			return;
-		}
+		// Установка блоков в мультиплеере НЕ отправляется как «Use»-действие:
+		// раньше сервер пытался исполнить её через копию инвентаря клиента,
+		// которая у него пуста и всегда survival — установка клиентом вообще
+		// не работала. Теперь размещение вычисляется здесь и уходит через
+		// RequestBlockChange (предсказание + надёжный запрос), а СЕРВЕР
+		// валидирует каждое изменение: дистанция ≤8 м от своей позиции
+		// игрока, границы мира, тип блока, заменяемость цели, защита корней.
+		// Расход инвентаря — локальный по настоящему инвентарю клиента.
 		Ray placeRay = new Ray(playerEyePosition.Value, aimDir, 6f);
 		if (!_world.Raycast(placeRay.Origin, placeRay.Direction, placeRay.MaxDistance, out var placeHit, out var placeNormal, out var placePoint))
 		{
@@ -203,8 +211,8 @@ public partial class Game
 				{
 					if (BlockClassifier.IsCoverMaterial(selectedBlock) && _world.GetMaterial(placeHit.X, placeHit.Y, placeHit.Z) == BlockId.Air)
 					{
-						RequestBlockChange(placeHit.X, placeHit.Y, placeHit.Z, selectedBlock, 0, true);
-						_inventory.ConsumeBlock(_selectedSlot);
+						RequestBlockChange(placeHit.X, placeHit.Y, placeHit.Z, selectedBlock, 0, true, (sbyte)_selectedSlot);
+						_inventory.ConsumeBlock(_selectedSlot); // предсказание
 					}
 					return;
 				}
@@ -350,7 +358,7 @@ public partial class Game
 				float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
 				doorVariant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)1) : ((ushort)0));
 			}
-			RequestBlockChange(placeX, placeY, placeZ, BlockId.DoorDown, doorVariant, false);
+			RequestBlockChange(placeX, placeY, placeZ, BlockId.DoorDown, doorVariant, false, (sbyte)_selectedSlot);
 			RequestBlockChange(placeX, placeY + 1, placeZ, BlockId.DoorUp, doorVariant, false);
 			break;
 		}
@@ -370,7 +378,7 @@ public partial class Game
 				float topOffset = placePoint.Y - (float)placeHit.Y;
 				plateVariant = ((topOffset > 0.5f) ? ((ushort)1) : ((ushort)0));
 			}
-			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false, (sbyte)_selectedSlot);
 			break;
 		}
 		case BlockId.VerticalPlate:
@@ -398,7 +406,7 @@ public partial class Game
 				float offsetZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
 				plateVariant = ((!(MathF.Abs(offsetX) >= MathF.Abs(offsetZ))) ? ((ushort)((offsetZ < 0f) ? 2 : 3)) : ((!(offsetX < 0f)) ? ((ushort)1) : ((ushort)0)));
 			}
-			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false, (sbyte)_selectedSlot);
 			break;
 		}
 		case BlockId.Stair:
@@ -406,14 +414,14 @@ public partial class Game
 			bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);
 			ushort stairDir = StairHelper.DetermineStairDirection(_world, placeX, placeY, placeZ, aimDir, stairUpsideDown);
 			ushort stairVariant = (ushort)(stairDir | (stairUpsideDown ? 16 : 0));
-			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, stairVariant, false);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, stairVariant, false, (sbyte)_selectedSlot);
 			break;
 		}
 		default:
-			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, 0, false);
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, 0, false, (sbyte)_selectedSlot);
 			break;
 		}
-		_inventory.ConsumeBlock(_selectedSlot);
+		_inventory.ConsumeBlock(_selectedSlot); // предсказание: сервер подтвердит или откатит снапшотом
 	}
 
 	private bool IsRemoteClient()

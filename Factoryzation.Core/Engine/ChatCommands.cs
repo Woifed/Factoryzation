@@ -6,14 +6,15 @@ namespace Factoryzation.Core.Engine;
 
 	public static class ChatCommands
 	{
-		private static readonly (string Name, string[] Args)[] CommandDefs = new(string, string[])[6]
+		private static readonly (string Name, string[] Args)[] CommandDefs = new(string, string[])[7]
 		{
 			("/weather", new string[4] { "clear", "rain", "thunder", "superrain" }),
 			("/time", new string[2] { "speed", "set" }),
 			("/gm", new string[3] { "0", "1", "2" }),
 			("/scale", new string[1] { "set" }),
 			("/speed", new string[4] { "0.5", "1", "2", "3" }),
-			("/gravity", new string[6] { "down", "up", "north", "south", "east", "west" })
+			("/gravity", new string[6] { "down", "up", "north", "south", "east", "west" }),
+			("/genworld", new string[4] { "64", "256", "1024", "stop" })
 		};
 
 		public static string[] GetSuggestions(string input)

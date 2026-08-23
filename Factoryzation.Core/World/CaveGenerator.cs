@@ -26,6 +26,8 @@ public sealed class CaveGenerator
 {
     private readonly int _seed;
     private readonly int _seaLevel;
+    // Масштаб ширины пещер (0 = пещеры отключены).
+    private readonly float _scale;
 
     // Абсолютный низ мира — глубже пещеры не генерируются.
     private const int WorldBottom = -64;
@@ -47,28 +49,11 @@ public sealed class CaveGenerator
     // где низко — запрещены. Разбивает объём на отдельные карманы.
     private const double CheeseRegionFrequency = 0.008;
 
-    public CaveGenerator(int seed, int seaLevel)
+    public CaveGenerator(int seed, int seaLevel, float scale = 1.0f)
     {
         _seed = seed;
         _seaLevel = seaLevel;
-    }
-
-    /// <summary>
-    /// Возвращает true, если блок в мировых координатах должен быть вырезан
-    /// (превращён в воздух) для образования пещеры.
-    /// </summary>
-    public bool IsCaveCarved(int x, int y, int z, int surfaceHeight)
-    {
-        if (y >= surfaceHeight - 1) return false;
-        if (y < WorldBottom) return false;
-
-        double depthWeight = DepthWeight(x, y, z, surfaceHeight);
-        if (depthWeight <= 0.0) return false;
-
-        if (IsSpaghetti(x, y, z, depthWeight)) return true;
-        if (IsCheese(x, y, z, depthWeight)) return true;
-
-        return false;
+        _scale = scale;
     }
 
     /// <summary>
@@ -78,6 +63,7 @@ public sealed class CaveGenerator
     /// </summary>
     public bool IsCaveCarved(int x, int y, int z, int surfaceHeight, double jitter)
     {
+        if (_scale <= 0.0f) return false;
         if (y >= surfaceHeight - 1) return false;
         if (y < WorldBottom) return false;
 
@@ -127,7 +113,7 @@ public sealed class CaveGenerator
         double width = SpaghettiThresholdMin +
                        (SpaghettiThresholdMax - SpaghettiThresholdMin) * widthNoise;
 
-        double threshold = width * depthWeight;
+        double threshold = width * depthWeight * _scale;
         return System.Math.Abs(a) < threshold && System.Math.Abs(b) < threshold;
     }
 
@@ -137,6 +123,8 @@ public sealed class CaveGenerator
     /// </summary>
     private bool IsCheese(int x, int y, int z, double depthWeight)
     {
+        if (_scale < 0.5f) return false;
+
         // Регионное поле: сырные пещеры разрешены лишь в его «пиках».
         double rx = (x + _seed * 2) * CheeseRegionFrequency;
         double ry = y * CheeseRegionFrequency * 0.5;
@@ -158,7 +146,7 @@ public sealed class CaveGenerator
 
         // Чем сильнее регион и глубина, тем ниже порог (больше пустот),
         // но регион ограничивает горизонтальную протяжённость.
-        double threshold = CheeseThreshold - 0.08 * regionWeight * depthWeight;
+        double threshold = CheeseThreshold - 0.08 * regionWeight * depthWeight * _scale;
         return density > threshold;
     }
 

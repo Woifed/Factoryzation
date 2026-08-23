@@ -1,4 +1,5 @@
 using System.Numerics;
+using Arch.Core;
 using Factoryzation.Core.Ecs;
 using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
@@ -255,6 +256,24 @@ public partial class Game
 	private void BreakBlockWithTreeFall(int x, int y, int z)
 	{
 		BlockId block = _world.GetBlock(x, y, z);
+		if (IsRemoteClient())
+		{
+			// Клиент: предсказание. Блок (и вторая половина двери) уходит в Air
+			// немедленно; серверное эхо потом лишь подтвердит тем же Air
+			// (ApplyRemoteBlockChange идемпотентен). Falling tree / дроп —
+			// только на хосте, клиент ничего сам не спавнит.
+			RequestBlockChange(x, y, z, BlockId.Air, 0, false);
+			if (BlockClassifier.IsDoor(block))
+			{
+				BlockId blockId = ((block == BlockId.DoorDown) ? BlockId.DoorUp : BlockId.DoorDown);
+				int wy = ((block == BlockId.DoorDown) ? (y + 1) : (y - 1));
+				if (_world.GetBlock(x, wy, z) == blockId)
+				{
+					RequestBlockChange(x, wy, z, BlockId.Air, 0, false);
+				}
+			}
+			return;
+		}
 		if (BlockClassifier.IsDoor(block))
 		{
 			RequestBlockChange(x, y, z, BlockId.Air, 0, false);
@@ -278,37 +297,6 @@ public partial class Game
 			else
 			{
 				RequestBlockChange(x, y, z, BlockId.Air, 0, false);
-			}
-		}
-	}
-
-	private void ServerSpawnItemDrop(BlockId block, Vector3 center, int count)
-	{
-		if (block != BlockId.Air && _ecs != null)
-		{
-			float x = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
-			float z = (float)(Random.Shared.NextDouble() - 0.5) * 2.5f;
-			float y = 3f + (float)Random.Shared.NextDouble() * 1.5f;
-			Vector3 velocity = new Vector3(x, y, z);
-			SpawnDroppedItem(center, block, ItemId.None, count, velocity);
-			if (_isMultiplayer && _multiplayer != null)
-			{
-				_multiplayer.SendItemDrop(new ItemDropPacket(center, block, ItemId.None, count, velocity));
-			}
-		}
-	}
-
-	private void SpawnDroppedItem(Vector3 position, BlockId block, ItemId item, int count, Vector3 velocity)
-	{
-		if (_ecs != null && count > 0)
-		{
-			if (block != BlockId.Air)
-			{
-				_ecs.CreateItem(position, block, count, velocity);
-			}
-			else if (item != ItemId.None)
-			{
-				_ecs.CreateItem(position, item, count, velocity);
 			}
 		}
 	}
@@ -351,19 +339,41 @@ public partial class Game
 
 	private void DropToWorld(BlockId block, ItemId item, int count)
 	{
-		if (count > 0 && _ecs != null && (block != BlockId.Air || item != ItemId.None))
+		if (count <= 0 || _ecs == null || (block == BlockId.Air && item == ItemId.None))
 		{
-			Vector3 eyePos = _ecs.GetPlayerEyePosition().Value;
-			Vector3 playerForward = GetPlayerForward();
-			Vector3 position = eyePos + playerForward * 0.8f;
-			float x = playerForward.X * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
-			float z = playerForward.Z * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
-			float y = 3.5f;
-			Vector3 velocity = new Vector3(x, y, z);
-			SpawnDroppedItem(position, block, item, count, velocity);
-			if (_isMultiplayer && _multiplayer != null)
-				_multiplayer.SendItemDrop(new ItemDropPacket(position, block, item, count, velocity));
+			return;
 		}
+		Vector3 eyePos = _ecs.GetPlayerEyePosition().Value;
+		Vector3 playerForward = GetPlayerForward();
+		Vector3 position = eyePos + playerForward * 0.8f;
+		float x = playerForward.X * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
+		float z = playerForward.Z * 2.5f + (float)(Random.Shared.NextDouble() - 0.5) * 1.5f;
+		float y = 3.5f;
+		Vector3 velocity = new Vector3(x, y, z);
+		if (_isMultiplayer && _multiplayer != null && !_isHost)
+		{
+			// Клиент: ПРЕДСКАЗАНИЕ (спавн без сетевого id) + заявка серверу.
+			// Сервер проверит авторитетный инвентарь, спишет предметы и
+			// разошлёт эхо спавна с настоящим id — по нему мы «усыновим»
+			// это существо. Отказ (дюп-попытка) — эха не будет, призрак
+			// вычистится через PurgeExpiredPendingDrops.
+			Entity predicted = SpawnNetworkedItem(position, block, item, count, velocity, -1);
+			_pendingOwnDrops.Add((position, block, item, count, predicted, _totalTime));
+			_multiplayer.SendItemDrop(new ItemDropPacket(position, block, item, count, velocity));
+			return;
+		}
+		int netId = 0;
+		if (_isMultiplayer && _multiplayer != null && _isHost)
+		{
+			// Хост: его дроп уже авторитетен — списывать нечего (его
+			// локальный инвентарь и есть серверная копия), выдаём id
+			// и рассылаем клиентам.
+			netId = _multiplayer.NextNetItemId();
+			SpawnNetworkedItem(position, block, item, count, velocity, netId);
+			_multiplayer.SendItemDrop(new ItemDropPacket(position, block, item, count, velocity, netId));
+			return;
+		}
+		SpawnNetworkedItem(position, block, item, count, velocity, netId);
 	}
 
 	private Vector3 GetPlayerForward()

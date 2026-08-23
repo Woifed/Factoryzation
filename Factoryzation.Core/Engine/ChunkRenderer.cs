@@ -223,6 +223,11 @@ internal sealed class ChunkRenderer : IDisposable
 
     private static bool FrustumEquals(Frustum a, Frustum b) => a.Equals(b);
 
+    // Снимок всех чанковых координат — для безопасного массового удаления при
+    // смене клиентского пространства (мультиплеер, ротация обфусцированного
+    // offset'а). Итерация по live-словарю при удалении небезопасна.
+    public List<Vector3Int> GetAllCoords() => new List<Vector3Int>(_chunkBuffers.Keys);
+
     public void Dispose()
     {
         foreach (var buf in _chunkBuffers.Values)

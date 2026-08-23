@@ -179,4 +179,63 @@ public sealed class Inventory
         for (int i = 0; i < size && i < _storage.Size; i++)
             _storage.RestoreSlot(i, blocks[i], items[i], counts[i]);
     }
+
+    /// <summary>
+    /// Применить АВТОРИТЕТНЫЙ снапшот с сервера. Пишет напрямую, минуя
+    /// креативные guard'ы: это не предсказание, а навязанное сервером
+    /// состояние (откат неверных предсказаний в том числе).
+    /// </summary>
+    public void ApplySnapshot(BlockId[] blocks, ItemId[] items, int[] counts, BlockId heldBlock, ItemId heldItem, int heldCount)
+    {
+        int size = System.Math.Min(System.Math.Min(blocks.Length, items.Length), counts.Length);
+        for (int i = 0; i < size && i < _storage.Size; i++)
+            _storage.RestoreSlot(i, blocks[i], items[i], System.Math.Max(0, counts[i]));
+        for (int i = size; i < _storage.Size; i++)
+            _storage.ClearSlot(i);
+        _held.Set(heldBlock, heldItem, System.Math.Max(0, heldCount));
+    }
+
+    /// <summary>Сколько всего предметов такого типа лежит во всех слотах
+    /// И в руке. Используется сервером для валидации дропов.</summary>
+    public int CountOf(BlockId block, ItemId item)
+    {
+        int total = _held.Has && _held.Block == block && _held.Item == item ? _held.Count : 0;
+        var blocks = _storage.GetBlocks();
+        var items = _storage.GetItems();
+        var counts = _storage.GetCounts();
+        for (int i = 0; i < blocks.Length; i++)
+            if (blocks[i] == block && items[i] == item && counts[i] > 0)
+                total += counts[i];
+        return total;
+    }
+
+    /// <summary>Списать до count предметов такого типа (сначала из руки,
+    /// затем по слотам). Возвращает сколько реально списано.</summary>
+    public int DeductItems(BlockId block, ItemId item, int count)
+    {
+        if (_held.Has && _held.Block == block && _held.Item == item)
+        {
+            int take = System.Math.Min(count, _held.Count);
+            _held.Count -= take;
+            count -= take;
+            if (_held.Count <= 0) _held.Clear();
+        }
+        var counts = _storage.GetCounts();
+        for (int i = 0; i < _storage.Size && count > 0; i++)
+        {
+            if (_storage.GetBlock(i) != block || _storage.GetItem(i) != item) continue;
+            int have = counts[i];
+            if (have <= 0) continue;
+            int take = System.Math.Min(count, have);
+            int left = have - take;
+            if (left > 0)
+                _storage.RestoreSlot(i, block, item, left);
+            else
+                _storage.ClearSlot(i);
+            count -= take;
+        }
+        return count <= 0 ? 0 : count;
+    }
+
+    public (BlockId Block, ItemId Item, int Count) GetHeld() => (_held.Block, _held.Item, _held.Count);
 }

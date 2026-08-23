@@ -62,6 +62,32 @@ public partial class Game
 				else if (_menu.ConnectPortFocused && _menu.ConnectPort.Length > 0)
 					_menu.ConnectPort = _menu.ConnectPort.Substring(0, _menu.ConnectPort.Length - 1);
 			}
+			if (_gameState == GameState.CreateWorld && _menu != null && _menu.SeedFocused)
+			{
+				if (key == Key.Backspace && _menu.SeedInput.Length > 0)
+				{
+					_menu.SeedInput = _menu.SeedInput.Substring(0, _menu.SeedInput.Length - 1);
+					_menu.ApplySeedInput();
+				}
+				else if (key == Key.Enter || key == Key.KeypadEnter)
+				{
+					_menu.ApplySeedInput();
+					_menu.SeedFocused = false;
+				}
+			}
+			if (_gameState == GameState.CreateWorld && _menu != null && _menu.NameFocused)
+			{
+				if (key == Key.Backspace && _menu.NameInput.Length > 0)
+				{
+					_menu.NameInput = _menu.NameInput.Substring(0, _menu.NameInput.Length - 1);
+				}
+				else if (key == Key.Enter || key == Key.KeypadEnter)
+				{
+					_menu.ApplyNameInput();
+					_menu.NameInput = _menu.WorldName;
+					_menu.NameFocused = false;
+				}
+			}
 			return;
 		}
 		if (_chat != null && _chat.IsOpen)
@@ -261,6 +287,9 @@ public partial class Game
 		case Key.F3:
 			if (_keyboard.IsKeyPressed(Key.V))
 			{
+				// F3+V (wireframe) доступно только в креативе.
+				if (_gameMode != GameMode.Creative)
+					break;
 				_wireframeMode = !_wireframeMode;
 				_renderer?.SetWireframeMode(_wireframeMode);
 				WeaponRenderer? reloadWeaponRenderer = _weaponRenderer;
@@ -277,6 +306,9 @@ public partial class Game
 		case Key.V:
 			if (_keyboard.IsKeyPressed(Key.F3))
 			{
+				// F3+V (wireframe) доступно только в креативе.
+				if (_gameMode != GameMode.Creative)
+					break;
 				_wireframeMode = !_wireframeMode;
 				_renderer?.SetWireframeMode(_wireframeMode);
 				WeaponRenderer? weaponRenderer = _weaponRenderer;
@@ -346,12 +378,27 @@ public partial class Game
 		}
 		else if (_gameState == GameState.MultiplayerConnect && _menu != null)
 		{
-			if (c >= ' ' && c != '\uffff')
+			if (c >= ' ' && c != '�')
 			{
 				if (_menu.ConnectIpFocused)
 					_menu.ConnectIp += c;
 				else if (_menu.ConnectPortFocused)
 					_menu.ConnectPort += c;
+			}
+		}
+		else if (_gameState == GameState.CreateWorld && _menu != null && _menu.SeedFocused)
+		{
+			if ((char.IsDigit(c) || c == '-') && _menu.SeedInput.Length < 12)
+			{
+				_menu.SeedInput += c;
+				_menu.ApplySeedInput();
+			}
+		}
+		else if (_gameState == GameState.CreateWorld && _menu != null && _menu.NameFocused)
+		{
+			if (c >= ' ' && c != '�' && _menu.NameInput.Length < 24)
+			{
+				_menu.NameInput += c;
 			}
 		}
 	}
@@ -577,9 +624,25 @@ public partial class Game
 		CameraSyncSystem.BaseFov = settings.Fov;
 		if (_world != null)
 		{
-			_world.RenderDistance = settings.SimulationDistance;
-			_world.SimulationDistance = settings.SimulationDistance;
+			// В мультиплеере клиентская дистанция симуляции авторитетна за
+			// сервером: она придёт ServerConfig'ом. Меняем локально только на
+			// хосте/в одиночной; хост уведомит клиентов через ServerConfig.
+			bool serverOwnsSimDistance = _isMultiplayer && !_isHost;
+			if (!serverOwnsSimDistance)
+			{
+				_world.RenderDistance = settings.SimulationDistance;
+				_world.SimulationDistance = settings.SimulationDistance;
+				// Хост: рассылаем новую дистанцию всем подключённым клиентам.
+				if (_isMultiplayer && _isHost)
+				{
+					foreach (var kv in _knownPlayers)
+						if (kv.Key != (_multiplayer?.LocalPlayerId ?? 0))
+							_pendingConfigSends.Add(kv.Key);
+				}
+			}
 			_world.LodDistance = settings.LodDistance;
+			if (_isMultiplayer && !_isHost && settings.GrassDistance > _world.SimulationDistance)
+				settings.GrassDistance = _world.SimulationDistance;
 		}
 		if (_renderer != null)
 		{

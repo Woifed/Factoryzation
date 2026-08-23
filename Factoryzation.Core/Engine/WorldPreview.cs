@@ -28,9 +28,16 @@ public class WorldPreview
     public float Lacunarity { get => (float)_lacunarity; set { _lacunarity = value; _dirty = true; } }
     public int Seed { get => _seed; set { _seed = value; _dirty = true; } }
     public int SeaLevel { get => _seaLevel; set { _seaLevel = value; _dirty = true; } }
+    public bool CavesEnabled { get; set; } = true;
 
     public byte[] Pixels => _pixels;
     public bool IsDirty => _dirty;
+
+    public void RegenerateIfNeeded()
+    {
+        if (_dirty || _pixels == null)
+            Regenerate();
+    }
 
     public void MarkClean() => _dirty = false;
 

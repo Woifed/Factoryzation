@@ -32,15 +32,19 @@ public class VoxelWorld : IDisposable
     private readonly HashSet<(int X, int Y, int Z)> _exposedLogTops = new();
     private readonly object _exposedLogTopsLock = new();
 
-    private readonly WorldGenerator _generator;
+    // Клиент мультиплеера вообще не имеет генератора: он не знает seed и не
+    // умеет самостоятельно генерировать ландшафт. Все его чанки приходят с
+    // сервера (ApplyServerChunk) или строятся из уже присланных данных
+    // (LOD-экстраполяция из соседей).
+    private WorldGenerator? _generator;
     private readonly TreeGrowthManager _treeGrowth;
     private readonly BlockUpdateManager _blockUpdates;
     private readonly object _meshLock = new();
     private readonly Dictionary<Vector3Int, ChunkMeshData> _chunkMeshes = new();
 
-    private readonly Thread[] _meshThreads;
+    private Thread[] _meshThreads = [];
     private readonly Channel<Chunk> _meshChannel = Channel.CreateUnbounded<Chunk>();
-    private readonly Thread[] _genThreads;
+    private Thread[] _genThreads = [];
     private readonly Channel<(Vector3Int Coord, int LodLevel)> _genChannel = Channel.CreateUnbounded<(Vector3Int, int)>();
     private readonly CancellationTokenSource _cts = new();
     private volatile bool _meshesUpdated;
@@ -172,6 +176,44 @@ public class VoxelWorld : IDisposable
     // LodUpgrade; защищает от O(r^2) пересчёта каждый кадр, когда вокруг всё
     // уже загружено и обновлений не осталось.
     private bool _lodUpgradeDrainFrame;
+    // Метка последней активности gen-очереди (только хост/одиночная).
+    private long _lastGenProgressTick = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    /// <summary>
+    /// true на клиенте мультиплеера: мир НЕ генерируется локально (генератора
+    /// вообще нет), чанки приходят только от сервера; дальние LOD-чанки —
+    /// экстраполяция из уже загруженных данных, а не из seed. В одиночной
+    /// игре и на хосте false. Выставляется только через Game.StartGame.
+    /// </summary>
+    public bool IsClientAuthoritative { get; private set; }
+
+    // Клиентская "мягкая" дистанция видимости: если пользователь поставил
+    // SimulationDistance больше, чем шлёт сервер, клиент использует серверное
+    // направление для локального меш-стриминга, пока сервер заполняет
+    // полную область согласно СВОЕЙ настройке.
+    private int _serverSimulationDistance = -1;
+    public int ServerSimulationDistance
+    {
+        get => _serverSimulationDistance;
+        set
+        {
+            if (_serverSimulationDistance != value)
+            {
+                _serverSimulationDistance = value;
+                _fullyLoadedR = -1;
+                _forceLodRecalc = true;
+            }
+        }
+    }
+
+    // Дистанция, которую мир реально обходит при стриминге чанков. На хосте и
+    // в одиночной — просто SimulationDistance. На клиенте — bounded сверху
+    // тем, что сервер реально отдаёт (иначе по краям круга клиентского
+    // render'а сервер не будет знать, что чанки нужно слать).
+    public int EffectiveSimulationDistance
+        => IsClientAuthoritative && _serverSimulationDistance > 0
+            ? System.Math.Min(SimulationDistance, _serverSimulationDistance)
+            : SimulationDistance;
 
     private readonly ConcurrentDictionary<Vector3Int, int> _chunkLod = new();
 
@@ -193,9 +235,21 @@ public class VoxelWorld : IDisposable
     // пропускать каждый кадр без перепроверки).
     private int _fullyLoadedR = -1;
 
+    // Принудительный сброс "всё загружено, можно пропускать" курсоров. Нужен
+    // хосту мультиплеера: когда клиент респавнится в новом месте, мир хоста
+    // мог ещё не иметь там чанков (его gen-стриминг крутился вокруг старой
+    // позиции). Без сброса _fullyLoadedR стриминг считал бы кольца
+    // «уже полными» и не стал бы генерировать их в новой точке — клиент
+    // проваливался в вечную «чёрную дыру».
+    public void ResetStreamingCursors()
+    {
+        _fullyLoadedR = -1;
+        _forceLodRecalc = true;
+    }
+
     private int LodForDistance(int distSq)
     {
-        int sim = SimulationDistance;
+        int sim = EffectiveSimulationDistance;
         int simSq = sim * sim;
         if (distSq <= simSq) return 0;
         int total = sim + LodDistance;
@@ -219,38 +273,76 @@ public class VoxelWorld : IDisposable
         return false;
     }
 
+    /// <summary>Хост / одиночная игра: мир с настоящим генератором.</summary>
     public VoxelWorld(WorldGeneratorSettings settings, Profiler? profiler = null)
     {
         _profiler = profiler;
         _generator = new WorldGenerator(settings);
         _treeGrowth = new TreeGrowthManager(settings.Seed);
         _blockUpdates = new BlockUpdateManager();
+        StartThreads();
+    }
 
+    // Клиент мультиплеера: мира без генератора (seed неизвестен). Весь
+    // ландшафт приходит от сервера (ApplyServerChunk); LOD-экстраполяция
+    // строится из уже загруженных чанков, а не из seed.
+    private VoxelWorld(Profiler? profiler)
+    {
+        _profiler = profiler;
+        _treeGrowth = new TreeGrowthManager(0);
+        _blockUpdates = new BlockUpdateManager();
+        StartThreads();
+    }
+
+    public static VoxelWorld CreateClientWorld(Profiler? profiler = null)
+    {
+        var world = new VoxelWorld(profiler);
+        world.IsClientAuthoritative = true;
+        return world;
+    }
+
+    private void StartThreads()
+    {
+        _meshThreads = BuildMeshThreads();
+        _genThreads = BuildGenThreads();
+    }
+
+    private Thread[] BuildMeshThreads()
+    {
         int meshThreadCount = System.Math.Min(System.Environment.ProcessorCount, 4);
-        _meshThreads = new Thread[meshThreadCount];
+        var threads = new Thread[meshThreadCount];
         for (int i = 0; i < meshThreadCount; i++)
         {
             int idx = i;
-            _meshThreads[i] = new Thread(() => MeshWorkerLoop().GetAwaiter().GetResult())
+            threads[i] = new Thread(() => MeshWorkerLoop().GetAwaiter().GetResult())
             {
                 IsBackground = true,
                 Name = $"ChunkMeshWorker{idx}"
             };
-            _meshThreads[i].Start();
+            threads[i].Start();
         }
+        return threads;
+    }
 
+    // На клиенте мультиплеера (_generator == null) gen-воркеры не нужны:
+    // нечего генерировать. Меш-воркеры всё равно стартуют — они обслуживают
+    // серверные чанки и LOD-экстраполяции.
+    private Thread[] BuildGenThreads()
+    {
+        if (_generator == null) return [];
         int genThreadCount = System.Math.Max(2, System.Math.Min(System.Environment.ProcessorCount, 8));
-        _genThreads = new Thread[genThreadCount];
+        var threads = new Thread[genThreadCount];
         for (int i = 0; i < genThreadCount; i++)
         {
             int idx = i;
-            _genThreads[i] = new Thread(() => GenWorkerLoop().GetAwaiter().GetResult())
+            threads[i] = new Thread(() => GenWorkerLoop().GetAwaiter().GetResult())
             {
                 IsBackground = true,
                 Name = $"ChunkGenWorker{idx}"
             };
-            _genThreads[i].Start();
+            threads[i].Start();
         }
+        return threads;
     }
 
     private async Task MeshWorkerLoop()
@@ -418,6 +510,7 @@ public class VoxelWorld : IDisposable
                 if (didWork)
                 {
                     _meshesUpdated = true;
+                    _lastGenProgressTick = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
             }
         }
@@ -425,6 +518,86 @@ public class VoxelWorld : IDisposable
         {
         }
     }
+
+    /// <summary>Клиент мультиплеера: подключает дисковый кэш, в который
+    /// будут сбрасываться все полученные от сервера чанки, и из которого
+    /// LOD-слоты читаются до того, как рисовать угаданную плоскость.
+    /// Вызывается из Game.StartMultiplayer на клиенте. Не потокобезопасно
+    /// в момент attach — вызвать до реального сетевого трафика.</summary>
+    public void AttachClientChunkCache(ClientChunkDiskCache cache)
+    {
+        _clientChunkCache = cache;
+    }
+
+    /// <summary>Клиент мультиплеера: полный сброс мирового пространства после
+    /// ротации обфусцированного offset'а. Все загруженные чанки/меши/очереди
+    /// описаны в СТАРЫХ координатах и должны быть выкинуты, иначе рендер будет
+    /// рисовать старый мир поверх нового (моргание, двойной ландшафт).</summary>
+    public void ClearClientSpace()
+    {
+        _chunks.Clear();
+        lock (_meshLock)
+        {
+            _chunkMeshes.Clear();
+        }
+        lock (_meshQueueSet)
+        {
+            _meshQueueSet.Clear();
+        }
+        lock (_dirtyPending)
+        {
+            _dirtyPending.Clear();
+        }
+        lock (_genQueueSet)
+        {
+            _genQueueSet.Clear();
+        }
+        _chunkLod.Clear();
+        _expectedServerChunks.Clear();
+        _pendingLodZero.Clear();
+        _savedChunkData.Clear();
+        // Не читаем _updatedMeshes напрямую (это ConcurrentQueue) — просто
+        // пометим, что данные изменились, и оставим старые выгрузки «в пустоту».
+        _meshesUpdated = true;
+        _fullyLoadedR = -1;
+        _genCursorCenter = default;
+        _ringCache = null;
+        _ringCacheMaxR = -1;
+        _lodUpgradeDrainFrame = false;
+    }
+
+    /// <summary>После ротации offset'а кэш на диске тоже в старых координатах —
+    /// он больше не является истиной для текущего пространства и должен быть
+    /// очищен, иначе LOD-подъём выдаст мусор из чужого мира.</summary>
+    public void InvalidateClientChunkCache()
+    {
+        _clientChunkCache?.ClearSpace();
+    }
+
+    private ClientChunkDiskCache? _clientChunkCache;
+    // Разграничитель записи в диск-кэш: ApplyServerChunk выстреливает
+    // десятками/сотнями чанков в начале, без регулирования Task.Run на каждую
+    // ронял бы пул потоков. Полевой интерлок-флаг делает одну запись за раз.
+    private readonly SemaphoreSlim _cacheWriteGate = new(2, 2);
+
+    private void ScheduleCacheWrite(Vector3Int coord, uint[] snapshot)
+    {
+        if (_clientChunkCache == null) return;
+        _cacheWriteGate.Wait();
+        Task.Run(() =>
+        {
+            try { _clientChunkCache?.WriteSync(coord, snapshot); }
+            finally { _cacheWriteGate.Release(); }
+        });
+    }
+
+    /// <summary>Клиент: координата чанка, который пока не получен от сервера,
+    /// но нужен стримингом/рендером. Запоминается для LOD-диагонали, чтобы
+    /// UpdateChunkLod мог различить «нет данных, потому что пусто» и «ещё не
+    /// пришло» (дальние LOD-слоты без чанка мир не пересчитывает в LOD 0).</summary>
+    public void MarkChunkExpected(Vector3Int coord) => _expectedServerChunks.TryAdd(coord, 0);
+
+    private readonly ConcurrentDictionary<Vector3Int, byte> _expectedServerChunks = new();
 
     public Chunk? GetChunk(Vector3Int coord)
         => _chunks.TryGetValue(coord, out var chunk) ? chunk : null;
@@ -434,7 +607,22 @@ public class VoxelWorld : IDisposable
         if (_chunks.TryGetValue(coord, out var existing))
             return existing;
 
-        var chunk = _generator.GenerateChunk(coord, out var saplings);
+        // Клиент в мультиплеере НЕ имеет генератора и не создаёт чанки сам:
+        // если чанка нет, он ещё в пути от сервера. Возвращаем пустышку,
+        // чтобы Set* не упал; настоящие данные придут через ApplyServerChunk.
+        // Пустышка помечается IsModified=false как "ожидающая серверного
+        // чанка" — рендер её считает Air (она и есть Air), а стриминг через
+        // IsExpectedChunk понимает, что этот слот ещё не заполнен.
+        if (IsClientAuthoritative)
+        {
+            var empty = new Chunk(coord);
+            empty.IsDirty = false;
+            _expectedServerChunks.TryAdd(coord, 0);
+            _chunks.TryAdd(coord, empty);
+            return empty;
+        }
+
+        var chunk = _generator!.GenerateChunk(coord, out var saplings);
         var added = _chunks.GetOrAdd(coord, chunk);
         if (added != chunk)
             return added;
@@ -736,13 +924,17 @@ public class VoxelWorld : IDisposable
         // (и потребление памяти) не росла бесконечно.
         int genQueueLimit = 512;
 
+        // Зона, которая в принципе может быть заполнена: на хосте/в одиночной
+        // мир генерирует её сам, на клиенте — сервер шлёт по своему радиусу.
+        int maxR = EffectiveSimulationDistance + LodDistance;
+
         // Когда все Евклид-кольца вокруг уже загружены (movedChunk сбрасывает
         // этот флаг при смене чанка) и игрок не перемещался — НЕ запускаем
         // генерацию вообще. Без этого UpdateChunksAroundPlayer каждый кадр доливал бы
         // координаты, пока очередь не заполнится, создавая бесконечную
         // "догонялку": gen-воркеры крутятся на пределе (2.5+ ядра) вечно,
         // хотя вокруг всё уже сгенерировано. Это и было причиной 80% CPU.
-        if (!movedChunk && _fullyLoadedR >= SimulationDistance + LodDistance)
+        if (!movedChunk && _fullyLoadedR >= maxR)
         {
             // Если есть чанки, ожидающие апгрейда с LOD > 0 на LOD 0,
             // продолжаем обработку даже без смены чанка — иначе они застрянут
@@ -762,7 +954,6 @@ public class VoxelWorld : IDisposable
             return;
         }
 
-        int maxR = SimulationDistance + LodDistance;
         EnsureRingCache(maxR);
 
         // Центральная колонка (ox=0, oz=0) не входит ни в одно кольцо
@@ -772,7 +963,7 @@ public class VoxelWorld : IDisposable
         // Буфер переиспользуется между Евклид-кольцами, чтобы не делать
         // stackalloc внутри цикла (CA2014). Макс. размер Евклид-кольца ≈ 2πr,
         // что меньше 8r (старый Chebyshev-периметр), поэтому 8*maxR достаточно.
-        Span<(int ox, int oz, float pri)> ring = stackalloc (int, int, float)[8 * (SimulationDistance + LodDistance)];
+        Span<(int ox, int oz, float pri)> ring = stackalloc (int, int, float)[8 * maxR];
         for (int r = 1; r <= maxR; r++)
         {
             var ringCoords = _ringCache[r];
@@ -843,6 +1034,15 @@ public class VoxelWorld : IDisposable
             => b.pri.CompareTo(a.pri);
     }
 
+    // Клиент: пустышка из GetOrCreateChunk — не "загруженный чанк", а слот,
+    // ждущий серверные данные. Стриминг должен видеть её как "отсутствует".
+    private bool IsExpectedChunk(Vector3Int coord)
+        => IsClientAuthoritative
+           && _expectedServerChunks.ContainsKey(coord)
+           && _chunks.TryGetValue(coord, out var c)
+           && !c.IsModified
+           && c.IsEmpty;
+
     private bool ProcessChunkColumn(Vector3Int playerChunk, int ox, int oz)
     {
         int minY = System.Math.Max(MinChunkY, playerChunk.Y - 2);
@@ -854,7 +1054,8 @@ public class VoxelWorld : IDisposable
         for (int y = minY; y <= maxY; y++)
         {
             var coord = new Vector3Int(playerChunk.X + ox, y, playerChunk.Z + oz);
-            if (!_chunks.ContainsKey(coord))
+            bool missing = !_chunks.ContainsKey(coord) || IsExpectedChunk(coord);
+            if (missing)
             {
                 EnqueueGeneration(coord, lodLevel);
                 addedAny = true;
@@ -889,7 +1090,7 @@ public class VoxelWorld : IDisposable
     {
         int minY = System.Math.Max(MinChunkY, playerChunk.Y - 2);
         int maxY = System.Math.Min(MaxChunkY, playerChunk.Y + 2);
-        int lodRadius = SimulationDistance + LodDistance;
+        int lodRadius = EffectiveSimulationDistance + LodDistance;
 
         Span<(Vector3Int coord, int distSq)> transitions = stackalloc (Vector3Int, int)[2048];
         int transitionCount = 0;
@@ -916,6 +1117,10 @@ public class VoxelWorld : IDisposable
                 _chunkLod[coord] = desiredLod;
                 if (_chunks.TryGetValue(coord, out var existing))
                 {
+                    // LOD меняется без изменения вокселей — хост не слал бы
+                    // повтор из-за того же DataVersion, поэтому форсируем
+                    // инкремент, чтобы клиент получил актуальный LOD-меш.
+                    existing.BumpDataVersion();
                     existing.IsDirty = true;
                     EnqueueMesh(existing);
                 }
@@ -927,10 +1132,22 @@ public class VoxelWorld : IDisposable
                 if (transitionCount < 2048)
                     transitions[transitionCount++] = (coord, distSq);
             }
+            else if (currentLod == 0 && desiredLod == 0 && IsClientAuthoritative && !_chunks.ContainsKey(coord))
+            {
+                // Клиент и слот в радиусе сервера, но данных ещё нет — это не
+                // «пусто сгенерировано», а «нет в кэше + ещё не пришло». Ставим
+                // в очередь кэш-подъёма на будущее (если там что-то накопится).
+                _expectedServerChunks.TryAdd(coord, 0);
+            }
             else if (currentLod > 0 && desiredLod > 0 && currentLod != desiredLod)
             {
                 _chunkLod[coord] = desiredLod;
-                if (_chunks.TryGetValue(coord, out var existing))
+                // Клиент: синтезируем чанк из кэша заново с новым step —
+                // воксельные данные LOD-чанка устарели, просто перемешировать
+                // старые блоки с другим шагом мало (получатся дыры).
+                if (IsClientAuthoritative)
+                    Task.Run(() => BuildClientLodChunk(coord, desiredLod));
+                else if (_chunks.TryGetValue(coord, out var existing))
                 {
                     existing.IsDirty = true;
                     EnqueueMesh(existing);
@@ -950,6 +1167,15 @@ public class VoxelWorld : IDisposable
             var coord = transitions[i].coord;
             if (_pendingLodZero.ContainsKey(coord)) continue;
 
+            if (IsClientAuthoritative)
+            {
+                // На клиенте сервер сам присылает LOD0, когда игрок подойдёт.
+                // Кэш используется ТОЛЬКО для LOD>0 (BuildClientLodChunkCore),
+                // здесь просто помечаем «ожидаем сервер» — идти дальше некуда.
+                _expectedServerChunks.TryAdd(coord, 0);
+                continue;
+            }
+
             _pendingLodZero[coord] = 0;
             EnqueueGeneration(coord, 0);
             processed++;
@@ -966,11 +1192,74 @@ public class VoxelWorld : IDisposable
         {
             added = _genQueueSet.Add(coord);
         }
-        if (added)
+        if (!added) return;
+
+        _profiler?.AddGenEnqueue();
+        if (IsClientAuthoritative)
         {
-            _profiler?.AddGenEnqueue();
-            _genChannel.Writer.TryWrite((coord, lodLevel));
+            // Клиент не генерирует и ничего не запрашивает: сервер сам решает,
+            // что прислать. Чанк помечаем как «ожидающий», чтобы
+            // ProcessChunkColumn мог его переспросить при необходимости.
+            _expectedServerChunks.TryAdd(coord, 0);
+            if (lodLevel > 0)
+            {
+                lock (_genQueueSet) { _genQueueSet.Remove(coord); }
+                // Кэш-декод чанка — на пуле, чтобы не дёргать синхронный I/O
+                // с главного потока. Когда (и если) придёт настоящий чанк от
+                // сервера — ApplyServerChunk просто перезапишет слот.
+                Task.Run(() => BuildClientLodChunk(coord, lodLevel));
+            }
+            return;
         }
+
+        _genChannel.Writer.TryWrite((coord, lodLevel));
+    }
+
+    /// <summary>Клиент: LOD-чанк из дискового кэша (приоритет) или
+    /// экстраполяция из соседей (запасной путь). Запускается на пуле потоков —
+    /// файл-IO и декомпрессия не блокируют главный. Когда сервер пришлёт
+    /// настоящий чанк, ApplyServerChunk перезапишет слот позже.</summary>
+    private void BuildClientLodChunk(Vector3Int coord, int lodLevel)
+    {
+        try
+        {
+            var chunk = BuildClientLodChunkCore(coord, lodLevel);
+            if (chunk == null) return;
+
+            // Финальная гонка: пока читали/строили, чанк мог подъехать по сети.
+            if (!IsClientAuthoritative) return;
+            if (_chunks.TryGetValue(coord, out var current) && !IsExpectedChunk(coord))
+            {
+                // Что-то реальное уже сидит в слоте — не затираем.
+                if (current.IsModified) return;
+            }
+
+            _chunks[coord] = chunk;
+            _chunkLod[coord] = lodLevel;
+            _expectedServerChunks.TryRemove(coord, out _);
+            EnqueueMesh(chunk);
+            _meshesUpdated = true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[VoxelWorld] client LOD-from-cache failed {coord}: {ex}");
+        }
+    }
+
+    /// <summary>Клиент: LOD-чанк из дискового кэша или null, если для этого
+    /// чанка ничего не накоплено. Никакой экстраполяции из соседей — если
+    /// сервер ещё ни разу не посещал эту территорию, клиент просто не рисует
+    /// её (чёрная дыра снаружи честнее фейкового мира).</summary>
+    private Chunk? BuildClientLodChunkCore(Vector3Int coord, int lodLevel)
+    {
+        var cached = _clientChunkCache?.TryReadSync(coord);
+        if (cached == null) return null;
+        var chunk = new Chunk(coord);
+        chunk.SetVoxelBatch(cached);
+        chunk.IsModified = true;
+        if (lodLevel > 0)
+            chunk.DownsampleToLod(lodLevel);
+        return chunk;
     }
 
     private static readonly Vector3Int[] NeighborOffsets =
@@ -1025,7 +1314,7 @@ public class VoxelWorld : IDisposable
 
     private void UnloadDistantChunks(Vector3Int playerChunk)
     {
-        int unloadDistance = SimulationDistance + LodDistance + 2;
+        int unloadDistance = EffectiveSimulationDistance + LodDistance + 2;
         int unloadDistSq = unloadDistance * unloadDistance;
 
         _unloadBuffer.Clear();
@@ -1069,6 +1358,7 @@ public class VoxelWorld : IDisposable
                         }
                         _chunkLod.TryRemove(key, out _);
                         _pendingLodZero.TryRemove(key, out _);
+                        _expectedServerChunks.TryRemove(key, out _);
                         OnChunkUnloaded?.Invoke(key);
                     }
         }
@@ -1197,7 +1487,175 @@ public class VoxelWorld : IDisposable
         }
     }
 
-    public int GetSurfaceHeight(int x, int z) => _generator.GetSurfaceHeight(x, z);
+    // Только хост/одиночная. На клиенте генератор отсутствует — метод вернёт
+    // 0 (клиентская точка спавна приходит с сервера через Respawn).
+    public int GetSurfaceHeight(int x, int z) => _generator?.GetSurfaceHeight(x, z) ?? 0;
+
+    // ---------- Предгенерация мира (команда /genworld) ----------
+
+    private Task? _pregenTask;
+    private CancellationTokenSource? _pregenCts;
+    private int _pregenTotal;
+    private int _pregenDone;
+
+    public bool IsPregenerating => _pregenTask is { IsCompleted: false };
+    public (int Done, int Total) PregenProgress => (_pregenDone, _pregenTotal);
+
+    // Генерирует до count чанков (колонки X/Z по квадрату вокруг centerChunk,
+    // все Y в [MinChunkY..MaxChunkY]) в собственном пуле потоков — параллельно
+    // с обычной стриминг-генерацией, не забивая её канал. Чанки, которые мир
+    // уже держит загруженными (или ждёт апгрейда LOD), пропускаются.
+    // Безопасно вызывать с главного потока; повторный вызов во время работы
+    // игнорируется. Останавливается через StopPregeneration().
+    public void StartPregeneration(int count, Vector3Int centerChunk)
+    {
+        if (IsPregenerating) return;
+
+        var coords = new List<Vector3Int>(System.Math.Min(count * 6, 1 << 20));
+        for (int r = 0; coords.Count < count && r <= 2048; r++)
+        {
+            if (r == 0)
+            {
+                CollectPregenColumn(coords, centerChunk, 0, 0, count);
+                continue;
+            }
+            // Квадратное кольцо радиуса r: чанки генерируются от центра наружу.
+            for (int x = -r; x <= r && coords.Count < count; x++)
+                CollectPregenColumn(coords, centerChunk, x, -r, count);
+            for (int z = -r + 1; z <= r && coords.Count < count; z++)
+                CollectPregenColumn(coords, centerChunk, r, z, count);
+            for (int x = r - 1; x >= -r && coords.Count < count; x--)
+                CollectPregenColumn(coords, centerChunk, x, r, count);
+            for (int z = r - 1; z >= -r + 1 && coords.Count < count; z--)
+                CollectPregenColumn(coords, centerChunk, -r, z, count);
+        }
+
+        if (coords.Count == 0) return;
+
+        _pregenCts?.Dispose();
+        _pregenCts = new CancellationTokenSource();
+        var token = _pregenCts.Token;
+        _pregenTotal = coords.Count;
+        _pregenDone = 0;
+
+        _pregenTask = Task.Run(() =>
+        {
+            var po = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = _genThreads.Length,
+                CancellationToken = token
+            };
+            try
+            {
+                Parallel.ForEach(coords, po, coord =>
+                {
+                    PregenerateSingleChunk(coord);
+                    Interlocked.Increment(ref _pregenDone);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }, token);
+    }
+
+    public void StopPregeneration() => _pregenCts?.Cancel();
+
+    /// <summary>
+    /// Синхронно генерирует чанки вокруг указанной позиции (в блоках).
+    /// Только хост/одиночная — на клиенте генератора нет, вызов no-op.
+    /// Используется перед спавном игрока, чтобы GetBlock возвращал
+    /// реальные блоки, а не Air из-за незагруженных чанков.
+    /// Радиус задаётся в чанках (по умолчанию 2 — достаточно для спавна).
+    /// </summary>
+    public void PreloadChunksAround(int blockX, int blockZ, int chunkRadius = 2)
+    {
+        if (_generator == null) return;
+        int cx = (int)MathF.Floor((float)blockX / ChunkSize);
+        int cz = (int)MathF.Floor((float)blockZ / ChunkSize);
+
+        for (int ox = -chunkRadius; ox <= chunkRadius; ox++)
+        for (int oz = -chunkRadius; oz <= chunkRadius; oz++)
+        {
+            int coordX = cx + ox;
+            int coordZ = cz + oz;
+            for (int y = MinChunkY; y <= MaxChunkY; y++)
+            {
+                var coord = new Vector3Int(coordX, y, coordZ);
+                if (_chunks.ContainsKey(coord)) continue;
+                if (_pendingLodZero.ContainsKey(coord)) continue;
+
+                try
+                {
+                    Chunk chunk;
+                    List<(int x, int y, int z)>? saplings = null;
+                    if (_savedChunkData.TryRemove(coord, out var voxelData))
+                    {
+                        chunk = new Chunk(coord);
+                        chunk.SetVoxelBatch(voxelData);
+                    }
+                    else
+                    {
+                        chunk = _generator.GenerateChunk(coord, out saplings);
+                    }
+
+                    _chunks[coord] = chunk;
+                    _chunkLod.TryRemove(coord, out _);
+                    if (saplings != null && saplings.Count > 0)
+                        GrowWorldTrees(chunk, coord, saplings);
+                    EnqueueMesh(chunk);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[VoxelWorld] Preload failed {coord}: {ex}");
+                }
+            }
+        }
+    }
+
+    private void CollectPregenColumn(List<Vector3Int> coords, Vector3Int center, int ox, int oz, int limit)
+    {
+        for (int y = MinChunkY; y <= MaxChunkY && coords.Count < limit; y++)
+        {
+            var coord = new Vector3Int(center.X + ox, y, center.Z + oz);
+            if (_chunks.ContainsKey(coord)) continue;
+            if (_pendingLodZero.ContainsKey(coord)) continue;
+            coords.Add(coord);
+        }
+    }
+
+    // Зеркало логики gen-воркера (GenerateChunk + деревья + регистрация), но
+    // без канала: предгенерация имеет свой приоритетный поток-пул.
+    private void PregenerateSingleChunk(Vector3Int coord)
+    {
+        if (_pendingLodZero.ContainsKey(coord)) return;
+        if (_chunks.ContainsKey(coord)) return;
+
+        try
+        {
+            Chunk chunk;
+            List<(int x, int y, int z)>? saplings = null;
+            if (_savedChunkData.TryRemove(coord, out var voxelData))
+            {
+                chunk = new Chunk(coord);
+                chunk.SetVoxelBatch(voxelData);
+            }
+            else
+            {
+                chunk = _generator.GenerateChunk(coord, out saplings);
+            }
+
+            _chunks[coord] = chunk;
+            _chunkLod.TryRemove(coord, out _);
+            if (saplings != null && saplings.Count > 0)
+                GrowWorldTrees(chunk, coord, saplings);
+            EnqueueMesh(chunk);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[VoxelWorld] pregen failed {coord}: {ex}");
+        }
+    }
 
     public ICollection<Chunk> GetLoadedChunks() => _chunks.Values;
 
@@ -1245,7 +1703,50 @@ public class VoxelWorld : IDisposable
         }
     }
 
-    public WorldGeneratorSettings GeneratorSettings => _generator.Settings;
+    // Только хост/одиночная; на клиенте null (seed и гене-настройки не
+    // доступны — они не пересылаются по сети нарочно).
+    public WorldGeneratorSettings? GeneratorSettings => _generator?.Settings;
+
+    /// <summary>
+    /// Клиент: сохраняет присланный сервером чанк локально. Чанк меняет
+    /// существующий (LOD-заглушку) или добавляется свежим, после чего
+    /// отправляется на меш. Также помечает граничных соседей — мешер
+    /// смотрит через грани, и новые блоки требуют пересчёта соседних мешей.
+    /// </summary>
+    public void ApplyServerChunk(Vector3Int coord, uint[] voxelData)
+    {
+        var chunk = new Chunk(coord);
+        chunk.SetVoxelBatch(voxelData);
+        chunk.IsModified = true;
+        _chunks[coord] = chunk;
+        _chunkLod.TryRemove(coord, out _);
+        _pendingLodZero.TryRemove(coord, out _);
+        _expectedServerChunks.TryRemove(coord, out _);
+        lock (_genQueueSet)
+        {
+            _genQueueSet.Remove(coord);
+        }
+        EnqueueMesh(chunk);
+
+        // Каждый полученный от сервера чанк — на диск. Чтение его же при
+        // следующем LOD-стриминге не требует seed мира, которого у клиента нет.
+        ScheduleCacheWrite(coord, (uint[])voxelData.Clone());
+
+        bool isEmpty = chunk.IsEmpty;
+        for (int i = 0; i < NeighborOffsets.Length; i++)
+        {
+            var neighbor = coord + NeighborOffsets[i];
+            if (_pendingLodZero.ContainsKey(neighbor)) continue;
+            if (!isEmpty && !ChunkHasSolidFace(chunk, i)) continue;
+            if (_chunks.TryGetValue(neighbor, out var nChunk))
+            {
+                if (nChunk.IsDirty) continue;
+                nChunk.IsDirty = true;
+                EnqueueMesh(nChunk);
+            }
+        }
+        _meshesUpdated = true;
+    }
 
     public void StoreSavedChunks(IEnumerable<(Vector3Int Coord, uint[] VoxelData)> savedChunks)
     {

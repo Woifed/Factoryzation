@@ -1,5 +1,6 @@
 using System.Numerics;
 using Arch.Core;
+using Arch.Core.Extensions;
 using ArchWorld = Arch.Core.World;
 using Factoryzation.Core.World;
 using Factoryzation.Core.Math;
@@ -12,7 +13,7 @@ namespace Factoryzation.Core.Ecs;
 public static class ItemSystem
 {
     public const float PickupRange = 1.2f;
-    private const float PickupDelay = 1.5f;
+    public const float PickupDelay = 1.5f;
     private const float ItemHalfSize = 0.125f;
     private const float Gravity = -30f;
     private const float TerminalVelocity = -50f;
@@ -25,7 +26,14 @@ public static class ItemSystem
     private static readonly QueryDescription ItemQuery = new QueryDescription()
         .WithAll<CItemTag, CItem, CPosition, CVelocity, CPhysics>();
 
-    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector3 playerPos, Inventory inventory)
+    /// <param name="pickedNetIds">Куда складывать сетевые id подобранных
+    /// предметов. В мультиплеере подбор — это ЗАЯВКА серверу: клиент
+    /// предсказывает начисление, а хост подтверждает/отклоняет её.</param>
+    /// <param name="requireNetId">Клиент: предметы без сетевого id (ещё не
+    /// подтверждённые сервером собственные дропы) подбирать нельзя — иначе
+    /// эхо спавна «воскресит» уже поднятый предмет.</param>
+    public static void Update(ArchWorld world, float dt, VoxelWorld voxelWorld, Vector3 playerPos, Inventory inventory,
+        System.Collections.Generic.ICollection<int>? pickedNetIds = null, bool requireNetId = false)
     {
         var toRemove = new List<Entity>();
         float pr = PickupRange;
@@ -102,6 +110,13 @@ public static class ItemSystem
             float dz = pos.Value.Z - playerPos.Z;
             if (!inventory.IsCreative && item.Age >= PickupDelay && dx * dx + dy * dy + dz * dz < pr * pr)
             {
+                if (requireNetId)
+                {
+                    int netId = entity.Has<CNetItemId>() ? entity.Get<CNetItemId>().Value : -1;
+                    if (netId < 0)
+                        return; // ждём подтверждения спавна от сервера
+                    pickedNetIds?.Add(netId);
+                }
                 if (item.Item != ItemId.None)
                     inventory.AddItem(item.Item, item.Count);
                 else

@@ -156,6 +156,18 @@ public sealed class GLRenderer : IDisposable
         _chunkRenderer!.DestroyChunkBuffer(coord);
     }
 
+    /// <summary>Полный сброс всех GPU-мешей (например, после смены клиентского
+    /// пространства обфускации). И LOD-0, и LOD>0 буферы — все они висят в
+    /// старых координатах.</summary>
+    public void DestroyAllChunkBuffers()
+    {
+        if (_chunkRenderer == null) return;
+        foreach (var coord in _chunkRenderer.GetAllCoords())
+        {
+            _chunkRenderer.DestroyChunkBuffer(coord);
+        }
+    }
+
     public void UpdateGrassTrail(ReadOnlySpan<EntityTrailEntry> entities, Vector3 playerPos, float dt)
     {
         if (GrassDistance <= 0) return;

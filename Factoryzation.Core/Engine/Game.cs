@@ -43,7 +43,14 @@ public partial class Game : IDisposable
 
 	private VoxelWorld? _world;
 	private bool _applyingRemoteBlockChange;
-	private readonly HashSet<Vector3Int> _pendingBlockChanges = new();
+	// Позиция → игровое время, когда запись протухнет. Если сервер отклонил
+	// наш BlockChange (дистанция, права и т.п.), эхо не придёт и без TTL слот
+	// остался бы «заблокированным» навсегда — дыра, которую нельзя докопать.
+	private readonly Dictionary<Vector3Int, float> _pendingBlockChanges = new();
+	// Хост: координаты, где локальное изменение мира — следствие клиентского
+	// запроса и уже разослано явно (через SendBlockChange). Не ретранслируем
+	// повторно через OnWorldBlockChanged.
+	private readonly HashSet<Vector3Int> _suppressNextBlockBroadcast = new();
 
 	private WorldFacade? _ecs;
 
@@ -252,6 +259,12 @@ public partial class Game : IDisposable
 	private bool _isMultiplayer;
 	private bool _isHost;
 	private readonly Dictionary<int, bool> _knownPlayers = new();
+	// Сервер: реестр режимов игроков — АВТОРИТЕТ. Выдаётся сервером через
+	// ServerConfig (стартовый) и GameModeSet (после валидации просьб клиента).
+	// Полёт/ноклип/защита блоков на хосте проверяются по этому реестру.
+	private readonly Dictionary<int, GameMode> _playerGameModes = new();
+	// Авторитетный стартовый режим клиента, присланный хостом в ServerConfig.
+	private GameMode _serverDefaultGameMode = GameMode.Survival;
 	private readonly ConcurrentQueue<DamagePacket> _incomingDamageLocal = new();
 	private readonly HashSet<int> _pendingRemoteJumps = new();
 	private float _stateSyncTimer;
@@ -259,8 +272,28 @@ public partial class Game : IDisposable
 	private const float StateSyncLerp = 12f;
 	private readonly Dictionary<int, ServerPlayerState> _serverTargetStates = new();
 	private readonly Dictionary<int, ServerPlayerState> _lastSentServerState = new();
+	// Порог реконсиляции: пока клиент и сервер расходятся меньше чем на
+	// 2 метра — ничего не делаем, локальное предсказание побеждает. Меньшие
+	// значения (0.02 и ниже) почти постоянно превышаются обычным движением
+	// между сетевыми тиками (0.1 с), и клиент начинает дёргаться, перескакивая
+	// между своей траекторией и «зеркалом» с сервера.
 	private const float ReconcileThreshold = 2.0f;
+	// Трекер ротации обфусцированного offset'а: если сервер сменил сдвиг, мир
+	// клиента стал недействителен и нужен полный ресет пространства.
+	private int _lastCoordOffsetVersion = -1;
 	private bool _pendingLocalJump;
+
+	// Клиент мультиплеера: мир запускаем только после того, как хост дал
+	// игроку реальный ID и прислал первый пакет с позицией/чанком (см.
+	// MultiplayerPeer.JoinWorldReady). До этого Game сидит в «подключении»:
+	// мир не рисуем, физику не тикаем, игрок не в нуле и не падает.
+	private bool _clientWaitingForWorld;
+
+	// Клиент мультиплеера: сервер шлёт позиции/чанки в обфусцированных
+	// координатах. Этот сдвиг (в чанках) — единственная точка перехода между
+	// «серверным» и «клиентским» пространством при чанковом стриминге.
+	// Вычисляется после прихода Respawn от хоста; до тех пор нулевой.
+
 
 	// Server-side position history for shot lag compensation. Each snapshot
 	// records a player's feet position and bounding-box size at a given host
@@ -447,9 +480,42 @@ public partial class Game : IDisposable
 	{
 		_gameMode = mode;
 		_world?.Dispose();
-		_world = new VoxelWorld(new WorldGeneratorSettings { Seed = seed }, _profiler);
+		MenuUI? menu = _menu;
+		bool isClientMultiplayer = _isMultiplayer && !_isHost;
+		if (isClientMultiplayer)
+		{
+			// Клиент: seed ему неизвестен и не нужен — мир приходит с сервера.
+			// Локальный VoxelWorld без генератора: в нём нет даже теоретической
+			// возможности самому что-то сгенерировать.
+			_world = VoxelWorld.CreateClientWorld(_profiler);
+			// И накопитель полученных чанков на диск — LOD-экстраполяция берётся
+			// из него, без seed. Пересоздаётся при каждом подключении.
+			if (!string.IsNullOrEmpty(_worldCacheSessionId))
+			{
+				_world.AttachClientChunkCache(new ClientChunkDiskCache(_worldCacheSessionId));
+			}
+		}
+		else
+		{
+			WorldGeneratorSettings genSettings = new()
+			{
+				Seed = seed,
+				TerrainFrequency = saveHeader?.GenFrequency ?? menu?.GenFrequency ?? 0.005,
+				TerrainHeight = saveHeader?.GenHeight ?? menu?.GenHeight ?? 64,
+				SeaLevel = saveHeader?.GenSeaLevel ?? menu?.GenSeaLevel ?? 32,
+				Octaves = saveHeader?.GenOctaves ?? menu?.GenOctaves ?? 6,
+				Persistence = saveHeader?.GenPersistence ?? menu?.GenPersistence ?? 0.5,
+				Lacunarity = saveHeader?.GenLacunarity ?? menu?.GenLacunarity ?? 2.0,
+				CaveScale = saveHeader?.GenCaveScale ?? menu?.GenCaveScale ?? 1.0,
+			};
+			_world = new VoxelWorld(genSettings, _profiler);
+		}
 		_world.LodDistance = _gameSettings.LodDistance;
+		// На клиенте SimulationDistance — только видимость (своя настройка,
+		// клампится серверным значением из ServerConfig). На хосте/в одиночной
+		// — и генерация, и рендер одновременно.
 		_world.SimulationDistance = _gameSettings.SimulationDistance;
+		_world.RenderDistance = _gameSettings.SimulationDistance;
 		_world.OnChunkUnloaded += delegate(Vector3Int coord)
 		{
 			_renderer?.DestroyChunkBuffer(coord);
@@ -461,12 +527,20 @@ public partial class Game : IDisposable
 		List<(Vector3Int Coord, uint[] VoxelData)> savedChunks = null;
 		if (saveHeader != null)
 		{
+			// Загрузка существующего мира — имя приходит из списка сохранений
 			_currentWorldName = _menu?.WorldName ?? "world";
 			WorldSaveManager.LoadWorld(_currentWorldName, out _, out savedChunks);
 		}
 		else
 		{
-			_currentWorldName = _menu?.WorldName ?? "New World";
+			// Создание нового мира — гарантируем уникальное имя,
+			// чтобы CREATE никогда не перекрывал/не загружал существующий мир
+			string baseName = _menu?.WorldName ?? "New World";
+			if (string.IsNullOrWhiteSpace(baseName))
+				baseName = "New World";
+			_currentWorldName = MenuUI.GenerateUniqueWorldName(baseName.Trim());
+			if (_menu != null)
+				_menu.WorldName = _currentWorldName;
 		}
 
 		_fallingTree?.Clear();
@@ -475,10 +549,33 @@ public partial class Game : IDisposable
 		_ecs = new WorldFacade();
 		_simAccumulator = 0f;
 		_ecs.SetCurrentTick(0);
+		// Стартуем с текущей версии offset'а — если ротация случилась до
+		// подключения, мир создаём сразу в новом пространстве.
+		_lastCoordOffsetVersion = _multiplayer?.CoordOffsetVersion ?? -1;
+		// Новый мир → хэш-гейт чанков устарел (и на клиенте, и на хосте —
+		// либо перезашли, либо просто новая игра).
+		_clientChunkHashGate.Clear();
+		_chunksBroadcastState.Clear();
 		int localId = _isMultiplayer ? (_multiplayer?.LocalPlayerId ?? 0) : 0;
-		Vector3 spawnPosition = GetDeterministicSpawn(localId);
-		_ecs.CreatePlayer(spawnPosition, localId, mode);
-		_ecs.SetLocalPlayer(localId);
+		Vector3 spawnPosition;
+		if (_isMultiplayer && !_isHost && _multiplayer != null)
+		{
+			// Клиент: спавна ещё нет — он придёт от сервера через Respawn.
+			// Создаём игрока в нуле с poll-задержкой на рендер: камера будет
+			// висеть в пустоте до прихода настоящей точки, но мир за это время
+			// подтянется стримом чанков вокруг неё.
+			spawnPosition = Vector3.Zero;
+			_ecs.CreatePlayer(spawnPosition, localId, mode);
+			_ecs.SetLocalPlayer(localId);
+			_ecs.RespawnPlayer(localId, spawnPosition); // гасим velocity/физику
+			_multiplayer.SendSpawnRequest(localId);
+		}
+		else
+		{
+			spawnPosition = GetDeterministicSpawn(localId);
+			_ecs.CreatePlayer(spawnPosition, localId, mode);
+			_ecs.SetLocalPlayer(localId);
+		}
 		_knownPlayers.Clear();
 		_knownPlayers[localId] = true;
 		_pendingRemoteJumps.Clear();
@@ -502,8 +599,10 @@ public partial class Game : IDisposable
 			Rotation = Vector3.Zero,
 			Scale = Vector3.One
 		});
-		if (mode == GameMode.Creative)
+		if (mode == GameMode.Creative && !isClientMultiplayer)
 		{
+			// Стартовый набор креатива выдаёт СЕРВЕР (SetupPlayerInventory →
+			// снапшот). Клиент мультиплеера не создаёт предметы сам.
 			_inventory.SetHotbarBlocks(new BlockId[9]
 			{
 				BlockId.Dustone,
@@ -527,6 +626,16 @@ public partial class Game : IDisposable
 			_ecs.SetPlayerFlying(true);
 		}
 		_selectedSlot = 0;
+
+		if (_isMultiplayer && _isHost && _multiplayer != null)
+		{
+			// Хост является сервером: держит для себя те же конфиг-данные, что
+			// рассылает клиентам, чтобы SimulationDistance читался одинаково.
+			lock (_pendingConfigSends)
+			{
+				_pendingConfigSends.Clear();
+			}
+		}
 
 		if (saveHeader != null)
 		{
@@ -574,11 +683,16 @@ public partial class Game : IDisposable
 	private void SaveGame()
 	{
 		if (_world == null || _ecs == null || _inventory == null) return;
+		// Клиент мультиплеера не сохраняет мир: seed/ген-настройки ему неизвестны
+		// (GeneratorSettings == null), а чанки лежат в локальном обфусцированном
+		// пространстве — сохранять их бессмысленно и вредно.
+		if (_isMultiplayer && !_isHost) return;
 
 		int localId = _isMultiplayer ? (_multiplayer?.LocalPlayerId ?? 0) : 0;
 		Vector3 pos = _ecs.GetPlayerPosition();
 		float health = _ecs.GetPlayerHealth(localId);
 		var genSettings = _world.GeneratorSettings;
+		if (genSettings == null) return; // страховка: клиентский мир
 
 		WorldSaveManager.SaveWorld(
 			_currentWorldName,
@@ -612,12 +726,90 @@ public partial class Game : IDisposable
 
 	private Vector3 FindSpawnPosition()
 	{
-		int surfaceHeight = _world!.GetSurfaceHeight(0, 0);
-		return new Vector3(0.5f, (float)surfaceHeight + 2f, 0.5f);
+		// Игрок должен появляться над поверхностью так, чтобы его хитбок не
+		// пересекал твёрдые блоки (иначе он застревает / проваливается).
+		return FindSafeSpawnAt(0, 0);
 	}
+
+	/// <summary>
+	/// Проверяем, что позиция спавна полностью безопасна:
+	/// 1) Хитбокс игрока не пересекает блоки с коллизией
+	/// 2) Хитбокс не пересекает воду/лаву (захлебнётся)
+	/// 3) Под ногами есть твёрдый блок (не провалится)
+	/// </summary>
+	private bool IsSpawnPositionSafe(Vector3 feetPos)
+	{
+		const float w = CollisionSystem.DefaultWidth / 2f;
+		const float h = CollisionSystem.DefaultHeight;
+
+		int minX = (int)MathF.Floor(feetPos.X - w);
+		int maxX = (int)MathF.Floor(feetPos.X + w);
+		int minY = (int)MathF.Floor(feetPos.Y);
+		int maxY = (int)MathF.Floor(feetPos.Y + h);
+		int minZ = (int)MathF.Floor(feetPos.Z - w);
+		int maxZ = (int)MathF.Floor(feetPos.Z + w);
+
+		for (int bx = minX; bx <= maxX; bx++)
+		for (int bz = minZ; bz <= maxZ; bz++)
+		for (int by = minY; by <= maxY; by++)
+		{
+			BlockId block = _world!.GetBlock(bx, by, bz);
+			if (BlockRegistry.HasCollision(block))
+				return false;
+			if (BlockClassifier.IsFluid(block))
+				return false;
+		}
+
+		// Проверяем, что под ногами есть твёрдая опора
+		int groundY = (int)MathF.Floor(feetPos.Y - 0.05f);
+		int cx = (int)MathF.Floor(feetPos.X);
+		int cz = (int)MathF.Floor(feetPos.Z);
+		bool hasGround = false;
+		for (int bx = minX; bx <= maxX; bx++)
+		for (int bz = minZ; bz <= maxZ; bz++)
+		{
+			if (BlockRegistry.HasCollision(_world!.GetBlock(bx, groundY, bz)))
+			{
+				hasGround = true;
+				break;
+			}
+		}
+		if (!hasGround)
+			return false;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Ищет безопасную Y-позицию над поверхностью в колонке (x, z), где
+	/// хитбок игрока не пересекает твёрдые блоки. Если поверхность
+	/// генерируется «внутри» блока (деревья и т.п.) — поднимаемся выше.
+	/// </summary>
+	private Vector3 FindSafeSpawnAt(int x, int z)
+	{
+		_world!.PreloadChunksAround(x, z, 2);
+		int surface = _world.GetSurfaceHeight(x, z);
+		float y = surface + 1.05f;
+
+		Vector3 feetPos = new Vector3(x + 0.5f, y, z + 0.5f);
+		int attempts = 0;
+		while (!IsSpawnPositionSafe(feetPos) && attempts < 32)
+		{
+			feetPos += Vector3.UnitY;
+			attempts++;
+		}
+		return feetPos;
+	}
+
+	// Спавны вычисляются по генератору (seed) через GetSurfaceHeight — поэтому
+	// только хост знает "честный" спавн. Клиент без генератора получает ноль,
+	// настоящий спавн приходит от сервера через Respawn.
+	private bool HasLocalGenerator => _world != null && !_world.IsClientAuthoritative;
 
 	private Vector3 GetDeterministicSpawn(int playerId)
 	{
+		if (!HasLocalGenerator)
+			return Vector3.Zero;
 		Vector3 baseSpawn = FindSpawnPosition();
 		if (playerId <= 0) return baseSpawn;
 		const float ringStep = 2f;
@@ -625,7 +817,12 @@ public partial class Game : IDisposable
 		float indexInRing = playerId - ring * (ring + 1f) * 0.5f;
 		float angle = indexInRing / (ring + 1f) * 2f * (float)System.Math.PI;
 		float radius = (ring + 1f) * ringStep;
-		return baseSpawn + new Vector3(MathF.Cos(angle) * radius, 0f, MathF.Sin(angle) * radius);
+
+		// Для каждого игрока в мультиплеере пересчитываем безопасный спавн
+		// в его точке кольца, а не сдвигаем Y от спавна хоста
+		int sx = (int)MathF.Floor(MathF.Cos(angle) * radius);
+		int sz = (int)MathF.Floor(MathF.Sin(angle) * radius);
+		return FindSafeSpawnAt(sx, sz);
 	}
 
 
@@ -640,13 +837,48 @@ public partial class Game : IDisposable
 		_profiler.BeginFrame();
 		try
 		{
-			_multiplayer?.Update();
+		_multiplayer?.Update();
+			float frameDt = MathF.Min((float)dt, 0.1f);
 			if (_isMultiplayer && _multiplayer != null && _menu != null)
 			{
 				_menu.MultiplayerStatus = _multiplayer.Status;
 			}
+
+			// Клиент: ждём, пока хост пришлёт первый пакет мира (ServerState/
+			// ChunkData/Respawn) и реальный ID. До этого мира не существует —
+			// показываем меню-статус «Подключение», не создаём игрока и не даём
+			// ему упасть в пустоту с фантомным ID 0.
+			if (_isMultiplayer && !_isHost && _clientWaitingForWorld)
+			{
+				// Хост мог отвалиться раньше, чем дал первый пакет — высыпаемся
+				// обратно в меню, а не висим в подключении вечно.
+				if (_multiplayer == null || _multiplayer.HostLost)
+				{
+					_clientWaitingForWorld = false;
+					ReturnToMenuFromDisconnect();
+					_profiler.EndFrame();
+					return;
+				}
+				if (!_multiplayer.JoinWorldReady)
+				{
+					// Дренируем задачи в спокойном состоянии (нет мира/Ecs),
+					// чтобы UI/сеть продолжали дышать, пока игрок «парит» в
+					// ожидании серверного пространства.
+					while (_multiplayer.TryDequeueChat(out var chat))
+					{
+						string name = chat.PlayerId == (_multiplayer.LocalPlayerId) ? "You" : "Player" + chat.PlayerId;
+						_chat.AddMessage("<" + name + "> " + chat.Text, new Vector3(0.6f, 0.8f, 1f), _totalTime);
+					}
+					_profiler.EndFrame();
+					return;
+				}
+			// Мир «приехал» — можно спавнить локального игрока в реальном
+			// пространстве с настоящим ID (от хоста). Стартовый режим —
+			// серверное решение из ServerConfig (по умолчанию survival).
+			_clientWaitingForWorld = false;
+			StartGame(42, _serverDefaultGameMode);
+			}
 			_profiler.Mark("Update.PollEvents");
-			float frameDt = MathF.Min((float)dt, 0.1f);
 			_totalTime += frameDt;
 			_dayTime += frameDt * (1f / 60f) * _dayTimeMultiplier;
 			if (_dayTime >= 24f)
@@ -771,6 +1003,9 @@ public partial class Game : IDisposable
 			if (!isPaused && !localDead)
 				_ecs.SetPlayerInput(playerInput);
 			int localId = _isMultiplayer && _multiplayer != null ? _multiplayer.LocalPlayerId : 0;
+			// Локальный noclip-флаг (наблюдатель): коллизии отключаются только
+			// у себя, не трогая других игроков (SetPlayerNoClip идемпотентен).
+			_ecs.SetPlayerNoClip(localId, isSpectator);
 			if (_isMultiplayer && _multiplayer != null)
 			{
 				if (!isPaused && !localDead)
@@ -781,80 +1016,244 @@ public partial class Game : IDisposable
 					}
 					_multiplayer.SendCommand(new PlayerCommand(localId, playerInput));
 				}
-				while (_multiplayer.TryDequeueCommand(out var remoteCmd))
-				{
-				if (!_knownPlayers.ContainsKey(remoteCmd.PlayerId))
-				{
-					Vector3 remoteSpawn = GetDeterministicSpawn(remoteCmd.PlayerId);
-					_ecs.CreatePlayer(remoteSpawn, remoteCmd.PlayerId);
-					if (!_isHost)
-						_ecs.TagRemotePlayer(remoteCmd.PlayerId);
-					_knownPlayers[remoteCmd.PlayerId] = true;
-				}
+		// Ротация offset'а: сервер сменил наше обфусцированное пространство.
+		// Мир и GPU-меши в старых координатах — надо всё сбросить, иначе
+		// рендер показывает наложение двух миров (моргание, двойной ландшафт).
+		if (!_isHost && _lastCoordOffsetVersion != _multiplayer.CoordOffsetVersion)
+		{
+			_lastCoordOffsetVersion = _multiplayer.CoordOffsetVersion;
+			_world.ClearClientSpace();
+			_renderer?.DestroyAllChunkBuffers();
+			_world.InvalidateClientChunkCache();
+			// Хэш-гейт живёт в старом пространстве — сбрасываем вместе с миром.
+			_clientChunkHashGate.Clear();
+			// После ротации все старые чанки выкинуты, и под текущей (ещё
+			// старой, затем серверной новой) позицией может ничего не быть —
+			// просим у сервера новый спавн в новом пространстве, и заодно
+			// сбрасываем у хоста фингерпринт «уже всё отослано» для нас —
+			// иначе поток чанков рестартанёт не сразу и игрок провалится
+			// в вечное падение (та же болезнь, что и у респавна, был фикс в
+			// TickRespawn через _chunksBroadcastState.Remove + ResetStreamingCursors).
+			_multiplayer.SendSpawnRequest(localId);
+		}
+		while (_multiplayer.TryDequeueCommand(out var remoteCmd))
+			{
+			if (!_knownPlayers.ContainsKey(remoteCmd.PlayerId))
+			{
+				Vector3 remoteSpawn = GetDeterministicSpawn(remoteCmd.PlayerId);
+				_ecs.CreatePlayer(remoteSpawn, remoteCmd.PlayerId);
+				if (!_isHost)
+					_ecs.TagRemotePlayer(remoteCmd.PlayerId);
+				_knownPlayers[remoteCmd.PlayerId] = true;
+			}
 				var remoteInput = remoteCmd.Input;
 				remoteInput.JumpPressed = false;
+				if (_isHost)
+				{
+					// СЕРВЕР — АВТОРИТЕТ. Режим игрока берётся из СЕРВЕРНОГО
+					// реестра (_playerGameModes, выдаётся через ProcessGameMode
+					// Requests/ServerConfig), а не из слов клиента: взломанный
+					// клиент не может «объявить себя креативом» в пакете.
+					// Флаги FlyHeld/FlyUp/FlyDown — обычный ввод (как кнопка
+					// прыжка), но сервер применяет их только при праве на полёт.
+					// Без этой синхронизации сервер считал летящего клиента
+					// стоящим на земле: гравитация тянула вниз, FlyUp/FlyDown
+					// игнорировались, ServerState возвращал наземную позицию.
+					GameMode serverMode = GetPlayerGameMode(remoteCmd.PlayerId);
+					bool canFly = AllowsFlight(serverMode);
+					if (!canFly)
+					{
+						remoteInput.FlyHeld = false;
+						remoteInput.FlyUpHeld = false;
+						remoteInput.FlyDownHeld = false;
+					}
+					if (!_ecs.IsPlayerDead(remoteCmd.PlayerId))
+					{
+						_ecs.SetPlayerFlying(remoteCmd.PlayerId, canFly && remoteInput.FlyHeld);
+						_ecs.SetPlayerNoClip(remoteCmd.PlayerId, serverMode == GameMode.Spectator);
+					}
+				}
 				if (!_ecs.IsPlayerDead(remoteCmd.PlayerId))
 					_ecs.SetPlayerInput(remoteCmd.PlayerId, remoteInput);
 				}
 				while (_multiplayer.TryDequeueJump(out int jumpPlayerId))
 				{
-					if (jumpPlayerId != localId)
+				if (jumpPlayerId != localId)
+				{
+				if (!_knownPlayers.ContainsKey(jumpPlayerId))
+				{
+					Vector3 remoteSpawn = GetDeterministicSpawn(jumpPlayerId);
+					_ecs.CreatePlayer(remoteSpawn, jumpPlayerId);
+					if (!_isHost)
+						_ecs.TagRemotePlayer(jumpPlayerId);
+					_knownPlayers[jumpPlayerId] = true;
+				}
+				_pendingRemoteJumps.Add(jumpPlayerId);
+				}
+				}
+		while (_multiplayer.TryDequeueDisconnectedPlayer(out int leftId))
+		{
+			if (leftId != localId)
+			{
+				_ecs.RemovePlayer(leftId);
+				_knownPlayers.Remove(leftId);
+				_pendingRemoteJumps.Remove(leftId);
+				_lastSentServerState.Remove(leftId);
+				_serverTargetStates.Remove(leftId);
+				_playerGameModes.Remove(leftId);
+				// Хост: состояние рассылки чанков для ушедшего игрока чистим —
+				// при реконнекте он получит полный поток заново с нуля.
+				_chunksBroadcastState.Remove(leftId);
+			}
+		}
+			while (_multiplayer.TryDequeueChat(out var chat))
+			{
+				string name = chat.PlayerId == localId ? "You" : "Player" + chat.PlayerId;
+				_chat.AddMessage("<" + name + "> " + chat.Text, new Vector3(0.6f, 0.8f, 1f), _totalTime);
+			}
+			// Дистанция симуляции приходит с сервера какинформационная
+			// справка: клиентское значение остаётся выбором пользователя,
+			// но мир клампит его сверху через ServerSimulationDistance (см.
+			// VoxelWorld.EffectiveSimulationDistance). Трава — по реальному
+			// серверному радиусу: дальше него мир всё равно не подъедет.
+			while (_multiplayer.TryDequeueServerConfig(out var serverConfig))
+			{
+				int serverSim = serverConfig.SimulationDistance;
+				if (!_isHost && serverSim > 0)
+				{
+					_world.ServerSimulationDistance = serverSim;
+					int effRender = System.Math.Min(_gameSettings.SimulationDistance, serverSim);
+					_world.RenderDistance = effRender;
+					if (_world.SimulationDistance > serverSim)
+						_world.SimulationDistance = serverSim;
+					if (_renderer != null && _renderer.GrassDistance > effRender)
+						_renderer.GrassDistance = effRender;
+				}
+				if (!_isHost)
+				{
+					// Стартовый режим — решение сервера. Если он пришёл до
+					// старта мира (обычный случай), StartGame возьмёт его;
+					// если после — применяем сразу как авторитетный.
+					_serverDefaultGameMode = serverConfig.DefaultGameMode;
+					if (_gameState == GameState.Playing && _gameMode != _serverDefaultGameMode
+						&& !_playerGameModes.ContainsKey(localId))
 					{
-					if (!_knownPlayers.ContainsKey(jumpPlayerId))
-					{
-						Vector3 remoteSpawn = GetDeterministicSpawn(jumpPlayerId);
-						_ecs.CreatePlayer(remoteSpawn, jumpPlayerId);
-						if (!_isHost)
-							_ecs.TagRemotePlayer(jumpPlayerId);
-						_knownPlayers[jumpPlayerId] = true;
-					}
-					_pendingRemoteJumps.Add(jumpPlayerId);
+						SetGameMode(_serverDefaultGameMode);
 					}
 				}
-				while (_multiplayer.TryDequeueDisconnectedPlayer(out int leftId))
+			}
+			// Клиент: сохраняем присланные сервером чанки (источник истины).
+			DrainChunkDataPackets();
+			ProcessPlayerActions();
+			ProcessGameModeRequests();
+			// Сервер-авторитет инвентаря/предметов: операции клиентов,
+			// заявки на дроп и подбор валидируются и исполняются ТОЛЬКО здесь.
+			ProcessInventoryAuthority();
+			while (_multiplayer.TryDequeueInventorySnapshot(out int snapPlayerId, out var snapshot))
+			{
+				// Клиент: снапшот — единственный источник истины о содержимом
+				// инвентаря. Перезаписывает любые локальные предсказания.
+				if (!_isHost && snapPlayerId == localId && _inventory != null)
+					_inventory.ApplySnapshot(snapshot.Blocks, snapshot.Items, snapshot.Counts,
+						snapshot.HeldBlock, snapshot.HeldItem, snapshot.HeldCount);
+			}
+			while (_multiplayer.TryDequeueItemRemove(out int removedNetId))
+			{
+				if (!_isHost) DestroyNetworkedItemEntity(removedNetId);
+			}
+			while (_multiplayer.TryDequeueGameModeSet(out var modeSet))
+			{
+				// Справочная копия режима (на хосте уже применена им самим).
+				_playerGameModes[modeSet.PlayerId] = modeSet.Mode;
+				if (!_isHost && modeSet.PlayerId == localId)
 				{
-					if (leftId != localId)
-					{
-						_ecs.RemovePlayer(leftId);
-						_knownPlayers.Remove(leftId);
-						_pendingRemoteJumps.Remove(leftId);
-						_lastSentServerState.Remove(leftId);
-						_serverTargetStates.Remove(leftId);
-					}
+					// СВОЙ режим клиент применяет ТОЛЬКО из авторитетного
+					// пакета сервера. /gm у клиента лишь отправляет просьбу.
+					SetGameMode(modeSet.Mode);
 				}
-				while (_multiplayer.TryDequeueChat(out var chat))
+			}
+			while (_multiplayer.TryDequeueBlockChange(out var blockChange))
+			{
+				if (_isHost)
 				{
-					string name = chat.PlayerId == localId ? "You" : "Player" + chat.PlayerId;
-					_chat.AddMessage("<" + name + "> " + chat.Text, new Vector3(0.6f, 0.8f, 1f), _totalTime);
-				}
-				ProcessPlayerActions();
-				while (_multiplayer.TryDequeueBlockChange(out var blockChange))
-				{
-					if (_isHost)
+					// Клиент присылает BlockChange в своём обфусцированном
+					// пространстве — переводим в серверное до любых проверок
+					// (валидация дистанции сравнивает с серверной позицией —
+					// без обратного сдвига она бы фейлилась |offset| ~10000).
+					blockChange = _multiplayer.UnobfuscateBlockChange(blockChange, blockChange.PlayerId);
+					// ХОСТ: применить клиентское предложение (server-authoritative).
+					const float MaxBlockChangeDistance = 8f;
+					int minY = VoxelWorld.MinChunkY * VoxelWorld.ChunkSize;
+					int maxY = (VoxelWorld.MaxChunkY + 1) * VoxelWorld.ChunkSize;
+					if (blockChange.Y < minY || blockChange.Y >= maxY)
+						continue;
+					// Белый список типов: Lantern — старший валидный id.
+					if ((ushort)blockChange.Block > (ushort)BlockId.Lantern)
+						continue;
+					// Рейт-лимит уже проверен на сетевом слое (MultiplayerPeer).
+					if (_ecs.PlayerExists(blockChange.PlayerId))
 					{
-						const float MaxBlockChangeDistance = 8f;
-						int minY = VoxelWorld.MinChunkY * VoxelWorld.ChunkSize;
-						int maxY = (VoxelWorld.MaxChunkY + 1) * VoxelWorld.ChunkSize;
-						if (blockChange.Y < minY || blockChange.Y >= maxY)
+						Vector3 playerPos = _ecs.GetPlayerPosition(blockChange.PlayerId);
+						Vector3 blockCenter = new Vector3(
+							blockChange.X + 0.5f,
+							blockChange.Y + 0.5f,
+							blockChange.Z + 0.5f);
+						if (Vector3.Distance(playerPos, blockCenter) > MaxBlockChangeDistance)
 							continue;
-						if ((ushort)blockChange.Block > (ushort)BlockId.SmallRock6)
+					}
+					// Серверная валидация СОСТОЯНИЯ цели: клиент не может
+					// затирать твёрдые блоки «воздухом», ставить блоки внутрь
+					// занятых клеток или накладывать материал куда попало.
+					BlockId existing = _world.GetBlock(blockChange.X, blockChange.Y, blockChange.Z);
+					if (blockChange.IsMaterial)
+					{
+						if (!BlockClassifier.IsCoverTarget(existing)
+							|| _world.GetMaterial(blockChange.X, blockChange.Y, blockChange.Z) != BlockId.Air
+							|| !BlockClassifier.IsCoverMaterial(blockChange.Block))
 							continue;
-						if (_ecs.PlayerExists(blockChange.PlayerId))
+					}
+					else if (blockChange.Block == BlockId.Air)
+					{
+						if (!BlockRegistry.IsBreakable(existing))
+							continue;
+						// Корни/дерево защищены так же, как в Action(Break),
+						// иначе обходной канал ломал бы защиту.
+						if (IsBlockProtectedForPlayer(existing, blockChange.X, blockChange.Y, blockChange.Z, GetPlayerGameMode(blockChange.PlayerId)))
+							continue;
+					}
+					else
+					{
+						// Либо установка в заменяемую клетку, либо вариантный
+						// апдейт того же блока (дверь: открытa/закрыта).
+						if (existing != blockChange.Block && !BlockClassifier.IsReplaceable(existing))
+							continue;
+					}
+					ApplyClientBlockChange(blockChange);
+					// Списание установленного блока — ТОЛЬКО здесь, по
+					// авторитетной копии инвентаря актёра. Клиентское
+					// потребление было предсказанием; если сервер отказал
+					// (блок выше), снапшот вернёт предмет на место.
+					if (blockChange.ConsumeSlot >= 0 && _ecs.PlayerExists(blockChange.PlayerId))
+					{
+						Inventory? actorInv = _ecs.GetPlayerInventory(blockChange.PlayerId);
+						if (actorInv != null && !actorInv.IsCreative)
 						{
-							Vector3 playerPos = _ecs.GetPlayerPosition(blockChange.PlayerId);
-							Vector3 blockCenter = new Vector3(
-								blockChange.X + 0.5f,
-								blockChange.Y + 0.5f,
-								blockChange.Z + 0.5f);
-							if (Vector3.Distance(playerPos, blockCenter) > MaxBlockChangeDistance)
-								continue;
+							if (actorInv.ConsumeBlock(blockChange.ConsumeSlot))
+								SendPlayerInventorySnapshot(blockChange.PlayerId);
 						}
 					}
-					ApplyRemoteBlockChange(blockChange);
+					continue;
 				}
+				// КЛИЕНТ: применить авторитетное изменение от хоста.
+				ApplyRemoteBlockChange(blockChange);
+			}
 				while (_multiplayer.TryDequeueItemDrop(out var itemDrop))
 				{
-					SpawnDroppedItem(itemDrop.Position, itemDrop.Block, itemDrop.Item, itemDrop.Count, itemDrop.Velocity);
+					// Клиент: авторитетный спавн предмета от хоста (со
+					// сетевым id). Свои предсказанные дропы «усыновляются»
+					// по id, чужие — спавнятся заново.
+					if (_isHost) continue;
+					AdoptOrSpawnAuthoritativeItem(itemDrop);
 				}
 				ResolveShots();
 				while (_multiplayer.TryDequeueDamage(out var dmg) || _incomingDamageLocal.TryDequeue(out dmg))
@@ -875,43 +1274,60 @@ public partial class Game : IDisposable
 					string killer = death.AttackerId == localId ? "you" : (death.AttackerId == death.PlayerId ? "themselves" : "Player" + death.AttackerId);
 					_chat.AddMessage(victim + " was killed by " + killer, new Vector3(1f, 0.4f, 0.4f), _totalTime);
 				}
-				while (_multiplayer.TryDequeueRespawn(out var respawn))
-				{
-					_ecs.RespawnPlayer(respawn.PlayerId, respawn.Spawn);
-				}
-			while (_multiplayer.TryDequeueServerState(out var serverState))
+		while (_multiplayer.TryDequeueRespawn(out var respawn))
+		{
+			// Обфусцированное пространство клиента: spawn/respawn приходит УЖЕ
+			// в новых координатах (хост прибавил наш offset). Просто применяем.
+			// Ротация самого offset'а обрабатывается выше (через CoordOffsetVersion).
+			_ecs.RespawnPlayer(respawn.PlayerId, respawn.Spawn);
+		}
+		while (_multiplayer.TryDequeueServerState(out var serverState))
+		{
+			foreach (var p in serverState.Players)
 			{
-				foreach (var p in serverState.Players)
+				if (p.PlayerId == localId)
 				{
-					if (p.PlayerId == localId)
+					if (_ecs.IsPlayerDead()) continue;
+					// Мягкая реконсиляция: телепортируем, только если расхождение
+					// превысило порог. Обычное движение за сетевой тик (0.1 с)
+					// само по себе даёт ~40 см — безусловное зеркалирование на
+					// каждый ServerState давало постоянные рывки камеры.
+					var localPos = _ecs.GetPlayerPosition();
+					float dist = Vector3.Distance(localPos, p.Position);
+					if (dist > ReconcileThreshold)
 					{
-						if (_ecs.IsPlayerDead()) continue;
-						var localPos = _ecs.GetPlayerPosition();
-						float dist = Vector3.Distance(localPos, p.Position);
-						if (dist > ReconcileThreshold)
-						{
-							_ecs.SetPlayerPosition(localId, p.Position);
-							_ecs.SetPlayerVelocity(localId, p.Velocity);
-						}
-						continue;
+						_ecs.SetPlayerPosition(localId, p.Position);
+						_ecs.SetPlayerVelocity(localId, p.Velocity);
 					}
-				if (!_knownPlayers.ContainsKey(p.PlayerId))
-				{
-					_ecs.CreatePlayer(p.Position, p.PlayerId);
-					if (!_isHost)
-						_ecs.TagRemotePlayer(p.PlayerId);
-					_knownPlayers[p.PlayerId] = true;
+					continue;
 				}
-					_serverTargetStates[p.PlayerId] = p;
+			if (!_knownPlayers.ContainsKey(p.PlayerId))
+			{
+				_ecs.CreatePlayer(p.Position, p.PlayerId);
+				if (!_isHost)
+					_ecs.TagRemotePlayer(p.PlayerId);
+				_knownPlayers[p.PlayerId] = true;
+			}
+				_serverTargetStates[p.PlayerId] = p;
 				}
 			}
-			_stateSyncTimer += frameDt;
-			if (_stateSyncTimer >= StateSyncInterval)
+		_stateSyncTimer += frameDt;
+		if (_isHost)
+		{
+			// Сервер единолично отвечает за чанки: сам решает, что у каждого
+			// клиента должно быть видно, и рассылает нужные чанки без заявок.
+			HostBroadcastChunks(frameDt);
+			// И раздаёт клиентам актуальную дистанцию симуляции.
+			TickServerConfigBroadcast();
+		}
+		// Клиент ничего не запрашивает: drain/ответы обрабатываются в
+		// DrainChunkDataPackets выше (он общий для всех).
+		if (_stateSyncTimer >= StateSyncInterval)
+		{
+			_stateSyncTimer = 0f;
+			if (_isHost)
 			{
-				_stateSyncTimer = 0f;
-				if (_isHost)
-				{
-					var playerList = new List<ServerPlayerState>();
+				var playerList = new List<ServerPlayerState>();
 					foreach (var kv in _ecs.Players)
 					{
 						var ent = kv.Value;
@@ -951,21 +1367,27 @@ public partial class Game : IDisposable
 				ReturnToMenuFromDisconnect();
 			}
 
+	{
+		// Плавная интерполяция удалённых игроков: каждый кадр подтягиваем к
+		// последней серверной позиции. t = 1 - e^(-rate*dt) даёт
+		// фреймрейт-независимое схождение без рывков при падении FPS.
+		float t = 1f - MathF.Exp(-StateSyncLerp * frameDt);
+		foreach (var kv in _serverTargetStates)
 		{
-			float t = 1f - MathF.Exp(-StateSyncLerp * frameDt);
-			foreach (var kv in _serverTargetStates)
-			{
-				int id = kv.Key;
-				if (id == localId) continue;
-				if (!_knownPlayers.ContainsKey(id)) continue;
-				var entity = _ecs.GetPlayerEntity(id);
-				if (entity == null || !entity.Value.IsAlive()) continue;
-				var current = entity.Value.Get<CPosition>().Value;
-				var target = kv.Value.Position;
-				entity.Value.Set<CPosition>(new CPosition(Vector3.Lerp(current, target, t)));
-			}
+			int id = kv.Key;
+			if (id == localId) continue;
+			if (!_knownPlayers.ContainsKey(id)) continue;
+			var entity = _ecs.GetPlayerEntity(id);
+			if (entity == null || !entity.Value.IsAlive()) continue;
+			var current = entity.Value.Get<CPosition>().Value;
+			var target = kv.Value.Position;
+			// Для "мертвых" пакетов (нет нового ServerState от хоста) цель не
+			// меняется — позиция замирает в последней известной. Это правильно:
+			// мы не должны симулировать чужих игроков локально.
+			entity.Value.Set<CPosition>(new CPosition(Vector3.Lerp(current, target, t)));
 		}
-		}
+	}
+	}
 
 			_simAccumulator += frameDt;
 			int maxSteps = 240;
@@ -1004,7 +1426,7 @@ public partial class Game : IDisposable
 					_pendingRemoteJumps.Clear();
 				}
 
-			_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale, _gameMode == GameMode.Spectator, _playerSpeedMultiplier);
+			_ecs.UpdateSystems(FixedStep, _world, _aspectRatio, windVector, moveSpeedScale, _playerSpeedMultiplier);
 			if (_isHost)
 				RecordPlayerHistory(_totalTime);
 			steps++;
@@ -1030,11 +1452,13 @@ public partial class Game : IDisposable
 			}
 			_playerSpeed = speedSum / count;
 			_lastSpeedPos = playerPosition;
-			_ecs.UpdateItems(frameDt, _world, _ecs.GetPlayerPosition(), _inventory);
+			_ecs.UpdateItems(frameDt, _world, _ecs.GetPlayerPosition(), _inventory, CollectPickedNetIds(), RequireNetIdForPickup());
+			ProcessPickedItems(_pickedNetIds);
+			PurgeExpiredPendingDrops();
 		_profiler.Mark("Update.Items");
 			float yawRad = _yaw * ((float)System.Math.PI / 180f);
 			float pitchRad = _pitch * ((float)System.Math.PI / 180f);
-			Vector3 lookDir = Vector3.Normalize(new Vector3(MathF.Cos(pitchRad) * MathF.Cos(yawRad), MathF.Sin(pitchRad), MathF.Cos(pitchRad) * MathF.Sin(yawRad)));
+			Vector3 lookDir = CameraSyncSystem.OrientationForwardFromYawPitch(yawRad, pitchRad, Vector3.UnitY);
 			float sunDot = Vector3.Dot(lookDir, _sunDir);
 			CEyePosition cameraEyePosition = _ecs.GetPlayerEyePosition();
 			bool eyeInFluid = BlockClassifier.IsFluid(_world.GetBlock((int)MathF.Floor(cameraEyePosition.Value.X), (int)MathF.Floor(cameraEyePosition.Value.Y), (int)MathF.Floor(cameraEyePosition.Value.Z)));
@@ -1063,10 +1487,11 @@ public partial class Game : IDisposable
 			{
 				_sunExposure *= MathF.Exp(-0.04f * frameDt);
 			}
-		_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition(), lookDir);
-		_world.UpdateTreeGrowth(frameDt, _ecs.GetPlayerPosition());
-		_world.UpdateBlockUpdates(frameDt, _ecs.GetPlayerPosition());
-		_profiler.Mark($"Update.WorldChunks(pending gen {_world.PendingGenCount}, mesh {_world.PendingMeshCount})");
+	_world.UpdateChunksAroundPlayer(_ecs.GetPlayerPosition(), lookDir);
+	_world.UpdateTreeGrowth(frameDt, _ecs.GetPlayerPosition());
+	_world.UpdateBlockUpdates(frameDt, _ecs.GetPlayerPosition());
+	UpdatePregenProgress();
+	_profiler.Mark($"Update.WorldChunks(pending gen {_world.PendingGenCount}, mesh {_world.PendingMeshCount})");
 			int prevFallingCount = _fallingTree?.ActiveCount ?? 0;
 			_fallingTree?.Update(frameDt, _world);
 			if (prevFallingCount > 0 && (_fallingTree == null || _fallingTree.ActiveCount == 0) && _gameMode == GameMode.Survival)

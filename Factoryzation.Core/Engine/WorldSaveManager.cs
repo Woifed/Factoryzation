@@ -66,6 +66,13 @@ public static class WorldSaveManager
         var header = new SaveHeader
         {
             Seed = genSettings.Seed,
+            GenFrequency = genSettings.TerrainFrequency,
+            GenHeight = genSettings.TerrainHeight,
+            GenSeaLevel = genSettings.SeaLevel,
+            GenOctaves = genSettings.Octaves,
+            GenPersistence = genSettings.Persistence,
+            GenLacunarity = genSettings.Lacunarity,
+            GenCaveScale = genSettings.CaveScale,
             DayTime = dayTime,
             PlayerX = playerPosition.X,
             PlayerY = playerPosition.Y,
@@ -86,11 +93,16 @@ public static class WorldSaveManager
         };
         File.WriteAllText(headerPath, JsonSerializer.Serialize(header, JsonOptions));
 
-        var snapshot = new List<(Vector3Int Coord, uint[] Data)>();
+        var snapshot = new List<(Vector3Int Coord, uint[]? Data, uint SingleValue)>();
         foreach (var chunk in world.GetLodZeroChunks())
-            snapshot.Add((chunk.ChunkCoord, (uint[])chunk.GetVoxelData().Clone()));
+        {
+            if (chunk.TryGetSingleValue(out uint single))
+                snapshot.Add((chunk.ChunkCoord, null, single));
+            else
+                snapshot.Add((chunk.ChunkCoord, (uint[])chunk.GetVoxelData().Clone(), 0u));
+        }
 
-        var regions = new Dictionary<(int, int, int), List<(Vector3Int, uint[])>>();
+        var regions = new Dictionary<(int, int, int), List<(Vector3Int Coord, uint[]? Data, uint SingleValue)>>();
         foreach (var entry in snapshot)
         {
             int rx = entry.Coord.X / RegionSize;
@@ -99,7 +111,7 @@ public static class WorldSaveManager
             var key = (rx, ry, rz);
             if (!regions.TryGetValue(key, out var list))
             {
-                list = new List<(Vector3Int, uint[])>();
+                list = new List<(Vector3Int Coord, uint[]? Data, uint SingleValue)>();
                 regions[key] = list;
             }
             list.Add(entry);
@@ -118,13 +130,22 @@ public static class WorldSaveManager
             using (var bw = new BinaryWriter(gz, Encoding.UTF8, leaveOpen: true))
             {
                 bw.Write(regionChunks.Count);
-                foreach (var (coord, data) in regionChunks)
+                foreach (var (coord, data, single) in regionChunks)
                 {
                     bw.Write(coord.X);
                     bw.Write(coord.Y);
                     bw.Write(coord.Z);
-                    bw.Write(data.Length);
-                    bw.Write(MemoryMarshal.AsBytes(data.AsSpan()));
+                    if (data == null)
+                    {
+                        // Однородный чанк: компактная форма — length == 1 + одно значение.
+                        bw.Write(1);
+                        bw.Write(single);
+                    }
+                    else
+                    {
+                        bw.Write(data.Length);
+                        bw.Write(MemoryMarshal.AsBytes(data.AsSpan()));
+                    }
                 }
             }
 
@@ -192,9 +213,23 @@ public static class WorldSaveManager
                     int cy = br.ReadInt32();
                     int cz = br.ReadInt32();
                     int length = br.ReadInt32();
+
+                    if (length == 1)
+                    {
+                        // Компактный формат однородного чанка — одно значение на весь чанк.
+                        uint single = br.ReadUInt32();
+                        var data = new uint[Chunk.Volume];
+                        Array.Fill(data, single);
+                        results.Add((new Vector3Int(cx, cy, cz), data));
+                        continue;
+                    }
+
+                    if (length != Chunk.Volume)
+                        throw new InvalidDataException($"Unexpected voxel data length {length} (expected 1 or {Chunk.Volume})");
+
                     byte[] raw = br.ReadBytes(length * sizeof(uint));
-                    var data = MemoryMarshal.Cast<byte, uint>(raw).ToArray();
-                    results.Add((new Vector3Int(cx, cy, cz), data));
+                    var full = MemoryMarshal.Cast<byte, uint>(raw).ToArray();
+                    results.Add((new Vector3Int(cx, cy, cz), full));
                 }
             }
             catch (Exception ex)
@@ -226,6 +261,13 @@ public static class WorldSaveManager
 public class SaveHeader
 {
     public int Seed { get; set; }
+    public double GenFrequency { get; set; } = 0.005;
+    public double GenHeight { get; set; } = 64;
+    public int GenSeaLevel { get; set; } = 32;
+    public int GenOctaves { get; set; } = 6;
+    public double GenPersistence { get; set; } = 0.5;
+    public double GenLacunarity { get; set; } = 2.0;
+    public double GenCaveScale { get; set; } = 1.0;
     public float DayTime { get; set; }
     public float PlayerX { get; set; }
     public float PlayerY { get; set; }

@@ -339,10 +339,10 @@ public partial class Game
 					}
 					_renderer.RenderInventory(_inventory.Grid, _openStorage, _totalTime, _openScrollOffset, _inventory.HeldBlock, _inventory.HeldItem, _inventory.HeldCount, _lastMousePos.X, _lastMousePos.Y, _window.Size.X, _window.Size.Y, _dragStorage, dictionary);
 				}
-				if (_showFps)
-				{
-					_renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount, _dayTime, _playerSpeed);
-				}
+			if (_showFps)
+			{
+				_renderer.RenderFps(_currentFps, _ecs.GetPlayerPosition(), _world.LoadedChunkCount, _dayTime, _playerSpeed);
+			}
 		string[] suggestions = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
 		int selectedIndex = ((suggestions.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1) : 0);
 		_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selectedIndex);

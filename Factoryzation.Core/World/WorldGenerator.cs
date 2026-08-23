@@ -9,10 +9,11 @@ public class WorldGeneratorSettings
     public int Seed { get; set; } = 42;
     public double TerrainFrequency { get; set; } = 0.005;
     public double TerrainHeight { get; set; } = 64;
-    public int _seaLevel { get; set; } = 32;
+    public int SeaLevel { get; set; } = 32;
     public int Octaves { get; set; } = 6;
     public double Persistence { get; set; } = 0.5;
     public double Lacunarity { get; set; } = 2.0;
+    public double CaveScale { get; set; } = 1.0;
 }
 
 public class WorldGenerator
@@ -43,12 +44,12 @@ public class WorldGenerator
         _rng = new Random(settings.Seed);
         _terrainFrequency = settings.TerrainFrequency;
         _terrainHeight = settings.TerrainHeight;
-        _seaLevel = settings._seaLevel;
+        _seaLevel = settings.SeaLevel;
         _octaves = settings.Octaves;
         _persistence = settings.Persistence;
         _lacunarity = settings.Lacunarity;
 
-        _caveGenerator = new CaveGenerator(settings.Seed, settings._seaLevel);
+        _caveGenerator = new CaveGenerator(settings.Seed, settings.SeaLevel, (float)settings.CaveScale);
         _oreGenerator = new OreGenerator(settings.Seed);
     }
 

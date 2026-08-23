@@ -40,6 +40,9 @@ public record struct CPhysics
     public bool IsGrounded;
     public bool WasCrouchHeld;
     public bool IsForceCrouching;
+    // Per-entity noclip (spectator). Раньше noclip был глобальным флагом
+    // машины-хоста и распространялся на ВСЕХ игроков на сервере.
+    public bool NoClip;
     public float Gravity;
     public float TerminalVelocity;
 
@@ -48,6 +51,7 @@ public record struct CPhysics
         IsGrounded = false,
         WasCrouchHeld = false,
         IsForceCrouching = false,
+        NoClip = false,
         Gravity = -30f,
         TerminalVelocity = -50f
     };
@@ -185,4 +189,12 @@ public struct CDroppedItemRender
 public record struct CInventory
 {
     public Inventory Value;
+}
+
+/// <summary>Сетевой id заспавненного предмета (выдаёт хост). -1 = ещё не
+/// выдан (клиентский предсказанный дроп в ожидании эха). По этому id сервер
+/// подтверждает подбор и рассылает удаление предмета всем клиентам.</summary>
+public record struct CNetItemId
+{
+    public int Value;
 }

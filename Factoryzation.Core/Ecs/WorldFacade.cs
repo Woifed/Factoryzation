@@ -98,6 +98,13 @@ public sealed class WorldFacade : IDisposable
         return _playerEntity.Get<CInventory>().Value;
     }
 
+    /// <summary>Авторитетная копия инвентаря игрока (на хосте — истина).</summary>
+    public Inventory? GetPlayerInventory(int playerId)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return null;
+        return e.Get<CInventory>().Value;
+    }
+
     public bool RemovePlayer(int playerId)
     {
         if (!_players.TryGetValue(playerId, out var e)) return false;
@@ -131,9 +138,10 @@ public sealed class WorldFacade : IDisposable
         );
     }
 
-    public void UpdateItems(float dt, World.VoxelWorld voxelWorld, Vector3 playerPos, Inventory inventory)
+    public void UpdateItems(float dt, World.VoxelWorld voxelWorld, Vector3 playerPos, Inventory inventory,
+        System.Collections.Generic.ICollection<int>? pickedNetIds = null, bool requireNetId = false)
     {
-        ItemSystem.Update(ArchWorld, dt, voxelWorld, playerPos, inventory);
+        ItemSystem.Update(ArchWorld, dt, voxelWorld, playerPos, inventory, pickedNetIds, requireNetId);
     }
 
     public List<CDroppedItemRender> GetDroppedItems(float time)
@@ -255,6 +263,45 @@ public sealed class WorldFacade : IDisposable
         else
             MovementState.Exit(ref parkour);
         _playerEntity.Set(parkour);
+    }
+
+    /// <summary>
+    /// Сетевая (идемпотентная) синхронизация полёта по id. Вызывается сервером
+    /// на каждый Command игрока: вход в Flying только из Normal, выход —
+    /// только из Flying, чтобы не ломать WallRunning и не дёргать состояние.
+    /// </summary>
+    public void SetPlayerFlying(int playerId, bool flying)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return;
+        var parkour = e.Get<CParkour>();
+        if (flying)
+        {
+            if (parkour.State != PlayerMovementState.Normal) return;
+            MovementState.TryEnter(ref parkour, PlayerMovementState.Flying);
+        }
+        else
+        {
+            if (parkour.State != PlayerMovementState.Flying) return;
+            MovementState.Exit(ref parkour);
+        }
+        e.Set(parkour);
+    }
+
+    public bool IsPlayerFlying(int playerId)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return false;
+        return e.Get<CParkour>().State == PlayerMovementState.Flying;
+    }
+
+    /// <summary>Per-entity noclip (наблюдатель): коллизии отключаются только
+    /// для указанного игрока, остальные симулируются нормально.</summary>
+    public void SetPlayerNoClip(int playerId, bool noClip)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return;
+        var phys = e.Get<CPhysics>();
+        if (phys.NoClip == noClip) return;
+        phys.NoClip = noClip;
+        e.Set(phys);
     }
 
     public float GetPlayerHealth() => _playerEntity.IsAlive() ? _playerEntity.Get<CHealth>().Current : 0f;
@@ -386,7 +433,7 @@ public sealed class WorldFacade : IDisposable
         return CollisionSystem.GetBoundingBox(pos.Value, width, height, gravity.Dir);
     }
 
-    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio, Vector2 wind, float moveSpeedScale, bool noClip = false, float speedScale = 1f)
+    public void UpdateSystems(float dt, World.VoxelWorld voxelWorld, float aspectRatio, Vector2 wind, float moveSpeedScale, float speedScale = 1f)
     {
         // Apply jump events that were buffered for THIS exact simulation tick,
         // then run the deterministic system pipeline, and finally clear the
@@ -397,10 +444,9 @@ public sealed class WorldFacade : IDisposable
         JumpSystem.Update(ArchWorld, dt);
         GravitySystem.Update(ArchWorld, dt, speedScale);
         MovementSystem.Update(ArchWorld, dt, voxelWorld, wind, moveSpeedScale, speedScale);
-        if (!noClip)
-            CollisionSystem.Update(ArchWorld, dt, voxelWorld);
-        else
-            CollisionSystem.UpdateNoClip(ArchWorld, dt);
+        // Noclip теперь per-entity (CPhysics.NoClip): CollisionSystem сам
+        // пропускает коллизии для игроков-наблюдателей.
+        CollisionSystem.Update(ArchWorld, dt, voxelWorld);
         CameraSyncSystem.Update(ArchWorld, dt, aspectRatio);
 
         ClearAllJumpPressed();

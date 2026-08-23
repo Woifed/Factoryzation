@@ -1,7 +1,9 @@
 using System.Numerics;
+using Arch.Core;
 using Factoryzation.Core.Ecs;
 using Factoryzation.Core.Items;
 using Factoryzation.Core.Math;
+using Factoryzation.Core.Networking;
 using Factoryzation.Core.World;
 using Silk.NET.Input;
 
@@ -23,6 +25,8 @@ public partial class Game
 			{
 				_inventory.GatherFromOther(_openStorage);
 			}
+			// Предсказание + операция серверу: снапшот подтвердит/откатит.
+			SendInventoryOp(new InventoryActionPacket(InventoryOpType.Gather));
 			return;
 		}
 		float ndcX = mouseX / (float)screenW * 2f - 1f;
@@ -52,10 +56,14 @@ public partial class Game
 						if (_inventory.HasHeldItem)
 						{
 							_inventory.ClearHeld();
+							SendInventoryOp(new InventoryActionPacket(InventoryOpType.ClearHeld));
 						}
 						else
 						{
 							_inventory.TakeFromStorage(_openStorage, i, rightClick);
+							// Сервер исполняет ту же операцию по индексу
+							// детерминированного каталога креатива.
+							SendInventoryOp(new InventoryActionPacket(InventoryOpType.TakeCreative, (byte)i, rightClick));
 						}
 						return;
 					}
@@ -73,14 +81,8 @@ public partial class Game
 						float slotY = containerTop - (float)j * (slotHeight + slotGap);
 						if (ndcX >= slotX && ndcX <= slotX + slotSize && ndcY >= slotY && ndcY <= slotY + slotHeight)
 						{
-							if (rightClick)
-							{
-								_inventory.TakeFromStorage(_openStorage, slot, rightClick: true);
-							}
-							else
-							{
-								_inventory.TakeFromStorage(_openStorage, slot, rightClick: false);
-							}
+							_inventory.TakeFromStorage(_openStorage, slot, rightClick);
+							SendInventoryOp(new InventoryActionPacket(InventoryOpType.ClickSlot, (byte)slot, rightClick));
 							return;
 						}
 					}
@@ -105,6 +107,10 @@ public partial class Game
 					{
 						_inventory.PickUpSlot(slot2);
 					}
+					// Клик по своей сетке: сервер исполняет ту же
+					// TakeFromSlot на авторитетной копии (взять/положить/
+					// обменять — метод сам разбирается по состоянию руки).
+					SendInventoryOp(new InventoryActionPacket(InventoryOpType.ClickSlot, (byte)slot2, rightClick));
 					return;
 				}
 			}
@@ -170,6 +176,9 @@ public partial class Game
 		if (count == 1)
 		{
 			_inventory.PlaceHeld(_dragSlots[0]);
+			// Одиночный слот: та же семантика PutToSlot достигается
+			// ClickSlot'ом (метод сам кладёт/меняет по состоянию руки).
+			SendInventoryOp(new InventoryActionPacket(InventoryOpType.ClickSlot, (byte)_dragSlots[0], false));
 		}
 		else if (count > 1)
 		{
@@ -182,6 +191,7 @@ public partial class Game
 				if (slotCount > 0)
 				{
 					_inventory.PlaceDrag(_dragStorage, _dragSlots[i], slotCount);
+					SendInventoryOp(new InventoryActionPacket(InventoryOpType.DragPlace, (byte)_dragSlots[i], false, (short)slotCount));
 				}
 			}
 		}
