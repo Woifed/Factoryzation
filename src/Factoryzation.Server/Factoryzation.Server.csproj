@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Factoryzation.Server</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Factoryzation.Common\Factoryzation.Common.csproj" />
+    <ProjectReference Include="..\Factoryzation.Engine\Factoryzation.Engine.csproj" />
+    <ProjectReference Include="..\Factoryzation.Game\Factoryzation.Game.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LiteNetLib" Version="1.0.1" />
+  </ItemGroup>
+
+</Project>

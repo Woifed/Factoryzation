@@ -9,5 +9,5 @@ ANIMATION_DEBUG_LOG.md
 *.ogg
 *.mp3
 *.wav
-Factoryzation.Core/Sounds/
+src/Factoryzation.Client/Sounds/
 *.log

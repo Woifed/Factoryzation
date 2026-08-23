@@ -9,41 +9,58 @@ C# game project (Minecraft + Factorio hybrid) built with .NET 10, Silk.NET (Open
 - **Arch 2.1.0** — ECS framework
 - **StbImageSharp** — texture loading
 
-## Project Structure
+## Project Structure (многослойная архитектура)
 ```
-Factoryzation.Core/
-  Program.cs          — entry point, native DLL resolver
-  Engine/
-    Game.cs           — main game loop, window creation
-    GLRenderer.cs     — OpenGL rendering, shader compilation
-    TextureAtlas.cs   — texture loading from disk
-    MenuUI.cs         — main menu
-  Ecs/
-    Components/Components.cs
-    Systems/           — MovementSystem, CollisionSystem, JumpSystem, CameraSyncSystem, etc.
-  Shaders/             — GLSL shaders (.vert, .frag) — loaded at runtime via File.ReadAllText
-  Textures/            — PNG textures — loaded at runtime via File.ReadAllBytes
-  Models/              — .bbmodel 3D models — loaded at runtime via File.ReadAllBytes
+Factoryzation.slnx
+src/
+  Factoryzation.Common/        ← ОБЩЕЕ: домен, общий для клиента и сервера
+    Math/                        Fix64/FixMath/Vector3Int (фиксированная математика)
+    Ecs/Components/              ECS-компоненты Arch (CPosition, CHealth, ...)
+    Networking/                  PlayerCommand.cs — протокол пакетов; PendingBlockChangeTracker
+    World/                       BlockId/BlockData/BlockRegistry, Chunk, hitboxes,
+                                 MeshBuilder/ChunkMesher (CPU-геометрия), AtlasConfig
+    World/Blocks/                определения блоков (38 шт.)
+    World/Strategies/            mesh-стратегии блоков
+    Items/                       ItemRegistry, Inventory, Storage
+  Factoryzation.Engine/        ← ДВИЖОК: переиспользуемая GL/аудио инфраструктура (без игровой логики)
+    Rendering/                   ShaderProgram, TextureAtlas, Font, Frustum, SceneFbo ...
+    Audio/                       AudioManager (NAudio)
+    Diagnostics/                 Profiler, GpuProfiler
+  Factoryzation.Game/          ← ИГРА: симуляция и правила
+    World/                       VoxelWorld, генераторы (terrain/caves/ores), TreeGrowthManager ...
+    Ecs/                         WorldFacade + Systems (Movement, Collision, Gravity, CameraSync...)
+    Content/                     Chat, WorldSaveManager, SprayPattern, GameSettings ...
+  Factoryzation.Server/        ← СЕРВЕР: сетевой транспорт + авторитетные сервисы хоста
+    Networking/MultiplayerPeer.cs  LiteNetLib peer (обе роли), координатная обфускация
+    Hosting/                       ChunkBroadcastTracker, BlockBroadcastSuppressor,
+                                   NewPlayerQueue, ServerStateDeltaHistory — серверная
+                                   политика, готовая к headless-exe
+  Factoryzation.Client/        ← КЛИЕНТ (exe): представление и ввод
+    Program.cs                   entry point, native DLL resolver (glfw3.dll embedded)
+    Engine/                      Game.cs (+partial-файлы), GLRenderer, HUD, MenuUI, рендереры
+    Models/                      bbmodel загрузка/рендер (WeaponRenderer, TracerRenderer ...)
+    Shaders/, Textures/, Models/, Fonts/, Sounds/, spray_patterns/   ← ассеты (runtime load)
 ```
+Зависимости строго вниз: Client → {Server, Game, Engine, Common}; Server → {Game, Engine, Common}; Game → {Engine, Common}; Engine → Common. Common ни на кого не ссылается.
 
 ## Build & Publish
 
 ### Single-file exe (recommended for distribution)
 ```bash
-dotnet publish Factoryzation.Core/Factoryzation.Core.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+dotnet publish src/Factoryzation.Client/Factoryzation.Client.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
 ```
-Output: `publish/Factoryzation.Core.exe` (~39 MB, single-file self-contained)
-`Shaders/`, `Textures/`, `Models/` folders must be alongside the exe (loaded at runtime from disk).
+Output: `publish/Factoryzation.Client.exe` (~38 MB, single-file self-contained)
+`Shaders/`, `Textures/`, `Models/`, `Fonts/`, `Sounds/`, `spray_patterns/` must be alongside the exe (loaded at runtime from disk).
 
 ### Framework-dependent (small exe, requires .NET 10 runtime)
 ```bash
-dotnet publish Factoryzation.Core/Factoryzation.Core.csproj -c Release -o publish
+dotnet publish src/Factoryzation.Client/Factoryzation.Client.csproj -c Release -o publish
 ```
 Output: `publish/Factoryzation.Core.exe` (~160 KB) + DLLs + Shaders/ + Textures/ + Models/
 
 ### Debug build (from IDE / `dotnet run`)
 ```bash
-dotnet run --project Factoryzation.Core/Factoryzation.Core.csproj
+dotnet run --project src/Factoryzation.Client/Factoryzation.Client.csproj
 ```
 
 ## Key Notes
@@ -56,16 +73,16 @@ GLFW (`glfw3.dll`) is embedded as a resource (`EmbeddedResource` in csproj) and 
 
 ### Silk.NET + Single-file
 - `Silk.NET.Windowing.Glfw` package is REQUIRED in csproj — without it, `Window.Create` throws `PlatformNotSupportedException` (GlfwPlatform not applicable)
-- `glfw3.dll` must be placed in the project root (`Factoryzation.Core/glfw3.dll`, already in `.gitignore`) and declared as `<EmbeddedResource LogicalName="Factoryzation.Core.glfw3.dll">` in csproj
+- `glfw3.dll` must be placed in the project root (`src/Factoryzation.Client/glfw3.dll`, already in `.gitignore`) and declared as `<EmbeddedResource LogicalName="Factoryzation.Client.glfw3.dll">` in csproj
 - `IncludeNativeLibrariesForSelfExtract=true` is REQUIRED — without it, Silk.NET cannot find `glfw3.dll` at runtime
 - At startup, `Program.cs` extracts the embedded `glfw3.dll` to `AppContext.BaseDirectory` BEFORE `Window.Create` is called
 - `Shaders/`, `Textures/`, `Models/` must be on disk — they are loaded via `File.ReadAllText` / `File.ReadAllBytes`
 
 ### Resource Loading Pattern
-Files are loaded from `AppContext.BaseDirectory` first, then fallback to project directory (`../../..`) for dev builds. See `GLRenderer.LoadShaderSource()`, `TextureAtlas.FindTexturePath()`.
+Files are loaded from `AppContext.BaseDirectory` first, then fallback to project directory (`../../..`) for dev builds. See `ShaderHelper.LoadSource()` (Engine), `TextureAtlas.FindTexturePath()` (Engine), `ResourceLocator.Resolve()` (Engine), used by Client loaders.
 
 ## Warnings
-- `Game.cs:497` and `Game.cs:872` have nullable dereference warnings (CS8602) — known, not blocking
+- Nullable dereference warnings (CS8602) in Game partials — known, not blocking (~79 total, pre-existing)
 
 ## Multiplayer World Streaming (Server-Authoritative)
 В мультиплеере мир генерирует ТОЛЬКО хост (сервер). Клиент **вообще не имеет генератора** — `VoxelWorld.CreateClientWorld()` (вызывается из `Game.StartGame` при `_isMultiplayer && !_isHost`) создаёт мир с `_generator == null`, поэтому `GetSurfaceHeight`/`GenerateChunk`/`GenerateLodChunk` на клиенте физически недоступны. Seed мира клиенту неизвестен.
@@ -79,9 +96,9 @@ Files are loaded from `AppContext.BaseDirectory` first, then fallback to project
 `PlayerCommand.cs` / `MultiplayerPeer.cs`: `ServerConfig` (id=16, серверный SimulationDistance), `ChunkData` (id=18, RLE-сжатые `uint[]` вокселей), `BlockChange` (id=5, **двусторонний** — клиент → хост = предложение, хост → клиент = авторитетное подтверждение), `ServerState` (id=12, позиции/velocity/grounded/dead всех игроков с offset'ами), `Respawn` (id=11), `Shot`, `ItemDrop`, `Damage`, `Death`, `Action`, `SpawnRequest`, `JumpEvent`, `Chat`, `AssignId`, `PlayerLeft`. Пакета `ChunkRequest` (клиент → хост) нет: клиент ничего не запрашивает, сервер сам решает, что рассылать.
 
 ### Жизненный цикл изменения блока (anti-flicker)
-1. Клиент киркой ломает блок → `Game.Mining` шлёт `BlockChange` на хост + локально заносит позицию в `_pendingBlockChanges` (блокирует повторную отправку).
-2. Хост принимает пакет → `Game.cs OnUpdate` → `ApplyClientBlockChange` (валидация дистанции ≤ 8, типа блока, Y-границ) → применяет к миру хоста, **добавляет координату в `_suppressNextBlockBroadcast`** → `OnWorldBlockChanged` видит suppress-флаг и **не** ретранслирует → `SendBlockChange` шлёт изменение всем ОСТАЛЬНЫМ клиентам (их offset'ы прибавлены per-recipient).
-3. Клиент-билдер получает BlockChange → `ApplyRemoteBlockChange` применяет у себя + снимает с `_pendingBlockChanges` → блок окончательно ломается в обфусцированном пространстве билдера.
+1. Клиент киркой ломает блок → `Game.Mining` шлёт `BlockChange` на хост + локально заносит позицию в `_pendingBlocks` (`PendingBlockChangeTracker`, блокирует повторную отправку).
+2. Хост принимает пакет → `Game.cs OnUpdate` → `ApplyClientBlockChange` (валидация дистанции ≤ 8, типа блока, Y-границ) → применяет к миру хоста, **подавляет ретрансляцию через `_broadcastSuppressor` (`BlockBroadcastSuppressor`)** → `OnWorldBlockChanged` видит suppress-флаг и **не** ретранслирует → `SendBlockChange` шлёт изменение всем ОСТАЛЬНЫМ клиентам (их offset'ы прибавлены per-recipient).
+3. Клиент-билдер получает BlockChange → `ApplyRemoteBlockChange` применяет у себя + снимает с `_pendingBlocks` → блок окончательно ломается в обфусцированном пространстве билдера.
 4. Клиент-наблюдатель получает тот же BlockChange → `ApplyRemoteBlockChange` с уже прибавленным его offset'ом → применяет в его пространство.
 Без suppress-флага возникал feedback-loop: `OnWorldBlockChanged` → `SendBlockChange` → клиент применяет по СВОИМ координатам → опять `BlockChange` → мир «моргает».
 
@@ -93,12 +110,12 @@ Files are loaded from `AppContext.BaseDirectory` first, then fallback to project
 ### Подключение клиента (anti-«падает в пустоту»)
 - **`MultiplayerPeer.JoinWorldReady`** — булев латч, выставляется при первом полученном `Respawn`/`ServerState`/`ChunkData` (т.е. когда у клиента есть реальный ID и хоть какое-то авторитетное состояние). До этого `Game` **не вызывает `StartGame`** — в `StartMultiplayer(false,...)` клиент переходит в состояние `_clientWaitingForWorld`, `OnUpdate` рано выходит (сеть/UI продолжают дышать), мир и физика не создаются.
 - Раньше клиент делал `StartGame` сразу после `Connect` (до `AssignId`) → создавал мир с `LocalPlayerId = -1`→0 (фантом), стартовал в `Vector3.Zero` без offset'а, хост стримил чанки вокруг другой точки → локальный игрок падал в пустоту, пока не приходил `Respawn` (а до него ещё успевал умереть). Теперь спавн происходит в уже-обфусцированном пространстве после первого мирового пакета.
-- **Ротация offset'а** (сверху) дополнительно шлёт `_multiplayer.SendSpawnRequest(localId)` — хост отвечает новым `Respawn` и сносит `_chunksBroadcastState[playerId]`, что перезапускает рассылку чанков вокруг новой позиции (иначе дедуп `_chunksBroadcastState` молчал бы, считая «всё уже отправлено» в старых координатах).
-- Гонка `OnPlayerJoinedCallback` (сетевой поток, `MultiplayerPeer`) → `_pendingConfigSends` (`Game`, главный поток): доступ под `lock`, реальная отправка в `TickServerConfigBroadcast` снимает снимок и очищает список.
-- **Форс полного ServerState при входе**: дельта-сжатие `ServerState` держит одну общую историю `_lastSentServerState`, поэтому для только что подключившегося клиента она врёт — если хост стоит на месте (пороги 0.01 м / 0.05 м/с не превышены), список пуст и пакет вообще не уходит; чанки тоже не шлются (сущности клиента на хосте ещё нет), а `Respawn` уходит лишь в ответ на `SpawnRequest`. Клиент тогда навечно висит на «Assigned id» (`JoinWorldReady` не выставляется). Поэтому `TickServerConfigBroadcast`, обработав нового подписчика, сбрасывает `_lastSentServerState.Clear()` — следующий тик синка уходит ПОЛНЫЙ снимок всем, и клиент гарантированно получает первый мировой пакет ≤0.2 с после подключения.
+- **Ротация offset'а** (сверху) дополнительно шлёт `_multiplayer.SendSpawnRequest(localId)` — хост отвечает новым `Respawn` и делает `_chunkBroadcast.ResetPlayer(playerId)`, что перезапускает рассылку чанков вокруг новой позиции (иначе дедуп `_chunkBroadcast` молчал бы, считая «всё уже отправлено» в старых координатах).
+- Гонка `OnPlayerJoinedCallback` (сетевой поток, `MultiplayerPeer`) → `_newPlayers` (`NewPlayerQueue`, потокобезопасна): реальная отправка в `TickServerConfigBroadcast` делает `TryDrain` на главном потоке.
+- **Форс полного ServerState при входе**: дельта-сжатие `ServerState` держит одну общую историю `_lastSentServerState` (`ServerStateDeltaHistory`), поэтому для только что подключившегося клиента она врёт — если хост стоит на месте (пороги 0.01 м / 0.05 м/с не превышены), список пуст и пакет вообще не уходит; чанки тоже не шлются (сущности клиента на хосте ещё нет), а `Respawn` уходит лишь в ответ на `SpawnRequest`. Клиент тогда навечно висит на «Assigned id» (`JoinWorldReady` не выставляется). Поэтому `TickServerConfigBroadcast`, обработав нового подписчика, сбрасывает `_lastSentServerState.Clear()` — следующий тик синка уходит ПОЛНЫЙ снимок всем, и клиент гарантированно получает первый мировой пакет ≤0.2 с после подключения.
 - **Клиентский дисковый кэш чанков** (`ClientChunkDiskCache`, `World/ClientChunkDiskCache.cs`): каждый пришедший от сервера чанк (`ApplyServerChunk`) сбрасывается на диск в фоне (`SemaphoreSlim(2)`, raw 128 КБ на чанк, файлы `x_y_z.bin`). Корень — `world-cache/<Host>_<Port>/`. Кэш **не очищается** между сессиями — один и тот же хост отдаёт одни и те же чанки на тех же позициях (записи до перехода на Y=0-обфускацию лежат под старыми координатами и просто никогда не совпадут — мёртвый груз, можно снести папку). **При ротации offset'а кэш инвалидируется** (`InvalidateClientChunkCache`) — иначе LOD-подъём выдаст мусор из чужого мира.
 - **Клиентские пустышки**: `GetOrCreateChunk` на клиенте возвращает `Chunk` с `IsModified=false`, добавляет её в `_chunks` и помечает `_expectedServerChunks`. `IsExpectedChunk` в `ProcessChunkColumn` отличает такую пустышку от реального чанка, чтобы не считать слот «уже загруженным» — иначе стриминг навсегда застрял бы в дырах (Air), которые игрок создал, идя по миру без серверных данных.
 - **LOD-подъём из кэша** (`BuildClientLodChunkCore`, вызывается из `EnqueueGeneration` для LOD>0 и из `UpdateChunkLod` при LOD>0→LOD>0): только из дискового кэша. Если чанк в кэш не попадал (сервер ни разу не прислал его за эту сессию/прошлые) — клиент его просто не рисует (честная «чёрная дыра» вместо фейкового мира). Кэш **не используется** в зоне LOD-0: там должен быть только настоящий серверный чанк.
-- **SimulationDistance**: хост — владелец значения. Он шлёт `ServerConfig` в `_pendingConfigSends` через `OnPlayerJoinedCallback` и рассылает через `TickServerConfigBroadcast`. На клиенте `ApplySettings` **не трогает** `SimulationDistance`/`RenderDistance`; приём пакета в `Game.cs` записывает `_world.ServerSimulationDistance = serverSim` и локальное `_world.SimulationDistance` клампит сверху через `EffectiveSimulationDistance` (min от клиентской настройки и серверного лимита). Так клиент может поставить меньше серверного для FPS, но не больше — сервер всё равно обслуживает полный круг своего `SimulationDistance`.
+- **SimulationDistance**: хост — владелец значения. Он ставит игрока в очередь `NewPlayerQueue` через `OnPlayerJoinedCallback` и рассылает через `TickServerConfigBroadcast`. На клиенте `ApplySettings` **не трогает** `SimulationDistance`/`RenderDistance`; приём пакета в `Game.cs` записывает `_world.ServerSimulationDistance = serverSim` и локальное `_world.SimulationDistance` клампит сверху через `EffectiveSimulationDistance` (min от клиентской настройки и серверного лимита). Так клиент может поставить меньше серверного для FPS, но не больше — сервер всё равно обслуживает полный круг своего `SimulationDistance`.
 - **Мультиплеерный клиент не сохраняет мир**: `SaveGame` рано выходит, если `_isMultiplayer && !_isHost` (GeneratorSettings == null, чанки в обфусцированном пространстве).
 

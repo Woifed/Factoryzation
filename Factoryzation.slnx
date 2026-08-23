@@ -1,3 +1,7 @@
 <Solution>
-  <Project Path="Factoryzation.Core/Factoryzation.Core.csproj" />
+  <Project Path="src/Factoryzation.Common/Factoryzation.Common.csproj" />
+  <Project Path="src/Factoryzation.Engine/Factoryzation.Engine.csproj" />
+  <Project Path="src/Factoryzation.Game/Factoryzation.Game.csproj" />
+  <Project Path="src/Factoryzation.Server/Factoryzation.Server.csproj" />
+  <Project Path="src/Factoryzation.Client/Factoryzation.Client.csproj" />
 </Solution>
