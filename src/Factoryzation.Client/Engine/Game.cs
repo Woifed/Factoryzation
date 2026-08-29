@@ -212,7 +212,6 @@ public partial class Game : IDisposable
 
 	private bool _chatPlayerTyping;
 
-	private float _doubleSpaceTimer;
 
 	private const float DoubleSpaceWindow = 0.3f;
 
@@ -275,6 +274,35 @@ public partial class Game : IDisposable
 	private readonly Dictionary<int, GameMode> _playerGameModes = new();
 	// Авторитетный стартовый режим клиента, присланный хостом в ServerConfig.
 	private GameMode _serverDefaultGameMode = GameMode.Survival;
+	// Хостовые авторитеты (живут в Factoryzation.Server.Hosting), создаются
+	// на каждую сессию в InitHostServices; в одиночной игре/на клиенте — null.
+	private HostShotResolver? _shotResolver;
+	private HostGameModeAuthority? _gameModeAuthority;
+	private HostBlockChangeService? _hostBlockChanges;
+	private HostBreakValidator? _hostBreaks;
+
+	private static bool AllowsFlight(GameMode mode)
+		=> mode == GameMode.Creative || mode == GameMode.Spectator;
+
+	private void InitHostServices()
+	{
+		if (_ecs == null) return;
+		if (_isMultiplayer && _isHost && _multiplayer != null && _world != null)
+		{
+			_shotResolver = new HostShotResolver(_ecs, () => _world, _multiplayer);
+			_shotResolver.LocalDamageApplied = p => _incomingDamageLocal.Enqueue(p);
+			_gameModeAuthority = new HostGameModeAuthority(_ecs, _multiplayer, SetupPlayerInventory);
+			_hostBlockChanges = new HostBlockChangeService(_world, _multiplayer, _broadcastSuppressor, ServerSpawnItemDrop);
+			_hostBreaks = new HostBreakValidator(_ecs, () => _world, GetPlayerGameMode, IsBlockProtectedForPlayer, BreakBlockWithTreeFall);
+		}
+		else
+		{
+			_shotResolver = null;
+			_gameModeAuthority = null;
+			_hostBlockChanges = null;
+			_hostBreaks = null;
+		}
+	}
 	private readonly ConcurrentQueue<DamagePacket> _incomingDamageLocal = new();
 	private readonly HashSet<int> _pendingRemoteJumps = new();
 	private float _stateSyncTimer;
@@ -308,8 +336,6 @@ public partial class Game : IDisposable
 	// Server-side position history for shot lag compensation. Each snapshot
 	// records a player's feet position and bounding-box size at a given host
 	// time so the host can rewind victims to where the shooter saw them.
-	private readonly Dictionary<int, List<(float Time, Vector3 Pos, float Height, float Width)>> _playerHistory = new();
-	private const float MaxHistorySeconds = 1.0f;
 	private const float StateSyncPositionThreshold = 0.01f;
 	private const float StateSyncVelocityThreshold = 0.05f;
 
@@ -434,13 +460,15 @@ public partial class Game : IDisposable
 			_renderer.WorldSaturation = _gameSettings.WorldSaturation;
 			_rainRenderer = new RainRenderer();
 			_rainRenderer.Initialize(_gl);
-			_weaponRenderer = new WeaponRenderer(new ResourceLocator());
+
+			var textureRegistry = _renderer.TextureRegistry!;
+			_weaponRenderer = new WeaponRenderer(textureRegistry);
 			_weaponRenderer.Initialize(_gl);
 			_tracerRenderer = new TracerRenderer();
 			_tracerRenderer.Initialize(_gl);
-			_droppedItemRenderer = new DroppedItemRenderer(new ResourceLocator());
+			_droppedItemRenderer = new DroppedItemRenderer(textureRegistry);
 			_droppedItemRenderer.Initialize(_gl);
-			_blockModelRenderer = new BlockModelRenderer(new ResourceLocator());
+			_blockModelRenderer = new BlockModelRenderer(textureRegistry);
 			_blockModelRenderer.Initialize(_gl);
 			_blockModelRenderer.RegisterBlockModel(BlockId.Lantern, "Models/CrystalLanternUp.bbmodel");
 			ItemData[] allItems = ItemRegistry.GetAllItems();
@@ -557,6 +585,7 @@ public partial class Game : IDisposable
 		_fallingTree = new FallingTreeManager();
 		_ecs?.Dispose();
 		_ecs = new WorldFacade();
+		InitHostServices();
 		_simAccumulator = 0f;
 		_ecs.SetCurrentTick(0);
 		// Стартуем с текущей версии offset'а — если ротация случилась до
@@ -684,7 +713,7 @@ public partial class Game : IDisposable
 			_lastMousePos = _mouse.Position;
 			_mouse.Cursor.CursorMode = CursorMode.Disabled;
 		}
-		_audio?.StartPlaylist(new ResourceLocator());
+		_audio?.StartPlaylist();
 	}
 
 	private void SaveGame()
@@ -952,63 +981,27 @@ public partial class Game : IDisposable
 			bool spaceHeld = !isPaused && !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.Space) ?? false);
 			bool spacePressed = spaceHeld && !_lastSpaceState;
 			_lastSpaceState = spaceHeld;
-			bool flyHeld = false;
 			bool isSpectator = _gameMode == GameMode.Spectator;
-			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null)
-			{
-				if (isSpectator)
-				{
-					if (!_ecs.IsPlayerFlying())
-						_ecs.SetPlayerFlying(true);
-					flyHeld = true;
-				}
-				else if (spacePressed)
-				{
-					if (_doubleSpaceTimer > 0f)
-					{
-						bool wasFlying = _ecs.IsPlayerFlying();
-						_ecs.SetPlayerFlying(!wasFlying);
-						_doubleSpaceTimer = 0f;
-					}
-					else
-					{
-						_doubleSpaceTimer = 0.3f;
-					}
-				}
-				if (!isSpectator)
-					_doubleSpaceTimer = MathF.Max(0f, _doubleSpaceTimer - frameDt);
-				if (_ecs.IsPlayerFlying())
-				{
-					flyHeld = true;
-				}
-			}
+			bool isCreative = _gameMode == GameMode.Creative;
 			bool sprintHeld = !isPaused && !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ControlLeft) ?? false);
 			bool crouchHeld = !isPaused && !_chat.IsOpen && (_keyboard?.IsKeyPressed(Key.ShiftLeft) ?? false);
-			bool flyUpHeld = false;
-			bool flyDownHeld = false;
-			if ((_gameMode == GameMode.Creative || isSpectator) && _ecs != null && _ecs.IsPlayerFlying())
-			{
-				flyUpHeld = spaceHeld;
-				flyDownHeld = crouchHeld;
-			}
-			if (!isPaused && spacePressed && !flyHeld && !localDead)
+			// Сырой ввод → ECS: полёт (двойной пробел/наблюдатель), перки брони
+			// и итоговый CMoveInput считает PlayerInputSystem.
+			var snapshot = new InputSnapshot(
+				moveDir,
+				spaceHeld,
+				spacePressed,
+				sprintHeld,
+				crouchHeld,
+				isCreative,
+				isSpectator,
+				_yaw + _recoilYaw,
+				_pitch + _recoilPitch);
+			CMoveInput playerInput = PlayerInputSystem.ApplyLocalInput(_ecs.ArchWorld, snapshot, frameDt, allowWrite: !isPaused && !localDead);
+			if (!isPaused && spacePressed && !playerInput.FlyHeld && !localDead)
 			{
 				_pendingLocalJump = true;
 			}
-			CMoveInput playerInput = new CMoveInput
-			{
-				MoveDirection = moveDir,
-				JumpPressed = false,
-				SprintHeld = sprintHeld,
-				CrouchHeld = crouchHeld,
-				FlyHeld = flyHeld,
-				FlyUpHeld = flyUpHeld,
-				FlyDownHeld = flyDownHeld,
-				Yaw = _yaw + _recoilYaw,
-				Pitch = _pitch + _recoilPitch
-			};
-			if (!isPaused && !localDead)
-				_ecs.SetPlayerInput(playerInput);
 			int localId = _isMultiplayer && _multiplayer != null ? _multiplayer.LocalPlayerId : 0;
 			// Локальный noclip-флаг (наблюдатель): коллизии отключаются только
 			// у себя, не трогая других игроков (SetPlayerNoClip идемпотентен).
@@ -1017,7 +1010,7 @@ public partial class Game : IDisposable
 			{
 				if (!isPaused && !localDead)
 				{
-					if (spacePressed && !flyHeld)
+					if (spacePressed && !playerInput.FlyHeld)
 					{
 						_multiplayer.SendJump();
 					}
@@ -1108,6 +1101,8 @@ public partial class Game : IDisposable
 				_lastSentServerState.Remove(leftId);
 				_serverTargetStates.Remove(leftId);
 				_playerGameModes.Remove(leftId);
+				_gameModeAuthority?.Remove(leftId);
+				_shotResolver?.RemovePlayer(leftId);
 				// Хост: сбрасываем дедуп чанков отключившегося игрока, чтобы
 				// при ревходе стриминг не считал «всё уже отправлено».
 				_chunkBroadcast.ResetPlayer(leftId);
@@ -1156,13 +1151,13 @@ public partial class Game : IDisposable
 			// Сервер-авторитет инвентаря/предметов: операции клиентов,
 			// заявки на дроп и подбор валидируются и исполняются ТОЛЬКО здесь.
 			ProcessInventoryAuthority();
-			while (_multiplayer.TryDequeueInventorySnapshot(out int snapPlayerId, out var snapshot))
+			while (_multiplayer.TryDequeueInventorySnapshot(out int snapPlayerId, out var invSnapshot))
 			{
 				// Клиент: снапшот — единственный источник истины о содержимом
 				// инвентаря. Перезаписывает любые локальные предсказания.
 				if (!_isHost && snapPlayerId == localId && _inventory != null)
-					_inventory.ApplySnapshot(snapshot.Blocks, snapshot.Items, snapshot.Counts,
-						snapshot.HeldBlock, snapshot.HeldItem, snapshot.HeldCount);
+					_inventory.ApplySnapshot(invSnapshot.Blocks, invSnapshot.Items, invSnapshot.Counts,
+						invSnapshot.HeldBlock, invSnapshot.HeldItem, invSnapshot.HeldCount);
 			}
 			while (_multiplayer.TryDequeueItemRemove(out int removedNetId))
 			{

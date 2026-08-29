@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
 using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
 using Silk.NET.Input;
+using StbImageSharp;
 using Factoryzation.Common.World;
 using Factoryzation.Common.World.Strategies;
 using Factoryzation.Game.World;
@@ -11,6 +13,8 @@ using Factoryzation.Common.Items;
 using Factoryzation.Common.Math;
 using Factoryzation.Common.Ecs;
 using Factoryzation.Game.Ecs;
+using Factoryzation.Engine.Rendering;
+
 namespace Factoryzation.Client;
 
 using Factoryzation.Common;
@@ -38,6 +42,14 @@ public sealed class GLRenderer : IDisposable
     private SceneFbo? _sceneFbo;
     private TextureAtlas? _atlas;
     private Frustum _frustum;
+    private ModelTextureRegistry? _textureRegistry;
+
+    // Отдельная GL-текстура кристалла (Textures/crystal.png, 32×32). Не лежит
+    // в атласе: TextureAtlas берёт tileSize = max по всем текстурам, и файл
+    // 32×32 раздувал бы тайлы всех блоков 16×16 до 32×32 («дыра» в текстурах).
+    // Создаётся через ModelTextureRegistry.
+    private uint _crystalTexture;
+    public uint CrystalTexture => _crystalTexture;
 
     private bool _wireframeMode;
     private double _lastGrassRebuildTime;
@@ -80,6 +92,7 @@ public sealed class GLRenderer : IDisposable
     }
 
     public TextureAtlas? Atlas => _atlas;
+    public ModelTextureRegistry? TextureRegistry => _textureRegistry;
 
     private float[] _holePosData = new float[BulletHoles.Max * 3];
     private float[] _holeNormalData = new float[BulletHoles.Max * 3];
@@ -102,6 +115,9 @@ public sealed class GLRenderer : IDisposable
 
         _fallingBlockRenderer = new FallingBlockRenderer(_gl);
         _fallingBlockRenderer.Initialize();
+
+        _textureRegistry = new ModelTextureRegistry();
+        _textureRegistry.Initialize(_gl);
 
         _droppedItemRenderer = new DroppedItemBatchRenderer(_gl);
         _droppedItemRenderer.Initialize();
@@ -133,14 +149,22 @@ public sealed class GLRenderer : IDisposable
         byte[] waterData = WaterTexture.Generate(16);
         byte[] lavaData = LavaTexture.Generate(16);
 
+        // Геометрия кристалла (bbmodel → чанковый меш). Текстура модели —
+        // регистрируется через ModelTextureRegistry.
+        CrystalBlockBaker.BakeGeometry(_textureRegistry);
+
         _atlas.Load(_gl, AtlasConfig.TexturePaths, 3, [
             (waterData, 16),
             (lavaData, 16)
         ]);
         AtlasConfig.Configure(_atlas!.Columns, _atlas.Rows);
 
+        // Register crystal texture via registry (will be loaded from file if external, or from embedded data)
+        _crystalTexture = _textureRegistry.GetOrLoadTexture("crystal");
+        _droppedItemRenderer!.CrystalTexture = _crystalTexture;
+
         _hudRenderer = new HudRenderer(_gl);
-        _hudRenderer.Initialize(_atlas);
+        _hudRenderer.Initialize(_atlas, _crystalTexture);
     }
 
     public void SetClearColor(float r, float g, float b)
@@ -251,6 +275,11 @@ public sealed class GLRenderer : IDisposable
         ApplyPointLights(_worldShader);
 
         _atlas?.Bind(TextureUnit.Texture0);
+        // Текстура кристалла на unit 1: фрагменты с маркером (-1,-1) в UV2
+        // сэмплируют uModelTex вместо атласа.
+        _gl.ActiveTexture(TextureUnit.Texture1);
+        _gl.BindTexture(TextureTarget.Texture2D, _crystalTexture);
+        _worldShader.SetModelTexture(1);
 
         var viewProj = view * projection;
         _frustum.Update(viewProj);
@@ -362,7 +391,39 @@ public sealed class GLRenderer : IDisposable
         _hudRenderer!.RenderFps(fps, playerPos, chunkCount, dayTime, speed);
     }
 
-    public void Dispose()
+    /// <summary>
+    /// Создаёт автономную GL-текстуру из PNG-файла — тот же рецепт, что у
+    /// текстуры модели фонаря (BlockModelRenderer.LoadTextureFromData):
+    /// RGBA, Repeat, Nearest + мипмапы. Используется для кристалла, чья
+    /// текстура 32×32 не должна попадать в общий атлас.
+    /// </summary>
+    private unsafe uint CreateStandaloneTexture(string texturePath)
+    {
+        byte[] png = File.ReadAllBytes(ResourceLocator.Resolve(texturePath));
+        var image = ImageResult.FromMemory(png, ColorComponents.RedGreenBlueAlpha);
+
+        uint tex = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, tex);
+
+        int wrapRepeat = (int)TextureWrapMode.Repeat;
+        int filterNearest = (int)TextureMagFilter.Nearest;
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterNearest);
+        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterNearest);
+
+        fixed (byte* ptr = image.Data)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
+                (uint)image.Width, (uint)image.Height, 0,
+                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+        }
+
+        _gl.GenerateTextureMipmap(tex);
+        return tex;
+    }
+
+public void Dispose()
     {
         _worldShader?.Dispose();
         _chunkRenderer?.Dispose();
@@ -377,6 +438,7 @@ public sealed class GLRenderer : IDisposable
         _sceneFbo?.Dispose();
         _grassRenderer?.Dispose();
         _hudRenderer?.Dispose();
+        _textureRegistry?.Dispose();
         _atlas?.Dispose();
     }
 }

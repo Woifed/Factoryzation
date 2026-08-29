@@ -74,7 +74,7 @@ public partial class Game
 
 	private void RecordPlayerHistory(float time)
 	{
-		if (_ecs == null) return;
+		if (_ecs == null || _shotResolver == null) return;
 		foreach (var kv in _ecs.Players)
 		{
 			if (_ecs.IsPlayerDead(kv.Key)) continue;
@@ -84,36 +84,8 @@ public partial class Game
 			float scaleFactor = scale.Value;
 			float height = (input.CrouchHeld ? CollisionSystem.CrouchHeight : CollisionSystem.DefaultHeight) * scaleFactor;
 			float width = CollisionSystem.DefaultWidth * scaleFactor;
-			if (!_playerHistory.TryGetValue(kv.Key, out var history))
-			{
-				history = new List<(float, Vector3, float, float)>();
-				_playerHistory[kv.Key] = history;
-			}
-			history.Add(((float Time, Vector3 Pos, float Height, float Width))(time, playerPos, height, width));
-			// Drop snapshots older than the rewind window.
-			while (history.Count > 0 && time - history[0].Time > MaxHistorySeconds)
-				history.RemoveAt(0);
+			_shotResolver.Record(kv.Key, time, playerPos, height, width);
 		}
-	}
-
-	// Reconstruct a victim's AABB as it was at `time` using the recorded
-	// server-side history, so hits are tested against the position the shooter
-	// actually saw (lag compensation) rather than the live, desynced box.
-	private AABB GetHistoricalHitbox(int playerId, float time)
-	{
-		if (_playerHistory.TryGetValue(playerId, out var history) && history.Count > 0)
-		{
-			(float t, Vector3 pos, float height, float width) best = history[0];
-			foreach (var snap in history)
-			{
-				if (snap.Time <= time)
-					best = snap;
-				else
-					break;
-			}
-			return CollisionSystem.GetBoundingBox(best.pos, best.width, best.height);
-		}
-		return _ecs!.GetPlayerHitbox(playerId);
 	}
 
 	private void ResolveShots()
@@ -121,77 +93,28 @@ public partial class Game
 		if (_ecs == null || _multiplayer == null) return;
 		while (_multiplayer.TryDequeueShot(out var shot))
 		{
-			// Authoritative player hit detection (host only).
 			if (_isHost)
 			{
-				if (_ecs.IsPlayerDead(shot.ShooterId))
-					continue;
+				if (_shotResolver == null) continue;
+				// Авторитетное разрешение: сервер строит луч из своего состояния
+				// стрелка, отматывает жертв на момент выстрела и применяет урон.
+				var resolution = _shotResolver.Resolve(shot, _totalTime);
+				if (!resolution.Alive) continue;
+				Vector3 start = resolution.Origin + resolution.Direction * 0.6f;
 
-				// Server-authoritative ray: ignore the client-supplied origin and
-				// direction entirely and rebuild the shot from the server's own
-				// state of the shooter (eye position + aim). This guarantees hits
-				// are resolved against server hitboxes, never the client's local
-				// (interpolated / desynced) view of other players.
-				CEyePosition shooterEye = _ecs.GetPlayerEyePosition(shot.ShooterId);
-				CMoveInput shooterInput = _ecs.GetPlayerInput(shot.ShooterId);
-				Vector3 serverOrigin = shooterEye.Value;
-				Vector3 serverDir = WorldFacade.GetAimDirection(shooterInput.Yaw, shooterInput.Pitch, -_ecs.GetPlayerGravity(shot.ShooterId).Dir);
-				shot = new ShotPacket(shot.ShooterId, serverOrigin, serverDir, shot.WeaponId, shot.Rtt);
+				// Don't redraw the local shooter's own tracer (already drawn in SpawnShotTracer).
+				int localId = _multiplayer.LocalPlayerId;
+				if (_tracerRenderer != null && shot.ShooterId != localId)
+					_tracerRenderer.Spawn(start, resolution.TraceEnd, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
+				continue;
 			}
 
-			// Render a tracer for every shot so all observers see incoming fire.
-			Vector3 start = shot.Origin + shot.Direction * 0.6f;
-			Vector3 end = shot.Origin + shot.Direction * 1000f;
-
-			if (_isHost)
-			{
-				// Rewind victims to the moment the shooter fired. The shooter's
-				// render time is the current host time minus half their RTT
-				// (time for the shot to travel to the server).
-				float shotTime = _totalTime - (shot.Rtt * 0.0005f);
-				if (shotTime < 0f) shotTime = 0f;
-
-				float bestT = float.PositiveInfinity;
-				int hitId = -1;
-				foreach (var kv in _ecs.Players)
-				{
-					if (kv.Key == shot.ShooterId) continue;
-					if (_ecs.IsPlayerDead(kv.Key)) continue;
-					AABB box = GetHistoricalHitbox(kv.Key, shotTime);
-					if (box.Min == box.Max) continue;
-					if (box.Raycast(shot.Origin, shot.Direction, 1000f, out float t, out _))
-					{
-						// Walls block shots: ignore players behind solid blocks.
-						if (_world.Raycast(shot.Origin, shot.Direction, t - 0.01f, out _, out _, out _))
-							continue;
-						if (t < bestT)
-						{
-							bestT = t;
-							hitId = kv.Key;
-						}
-					}
-				}
-				if (hitId >= 0)
-				{
-					end = shot.Origin + shot.Direction * bestT;
-					float dmg = ItemRegistry.Get(shot.WeaponId).Damage;
-					bool wasAlive = !_ecs.IsPlayerDead(hitId);
-					_ecs.ApplyPlayerDamage(hitId, dmg);
-					_multiplayer.SendDamage(hitId, dmg, shot.ShooterId);
-					// The host applies damage locally but SendDamage only reaches
-					// remote peers, so enqueue it locally too so the host shows
-					// its own "You were killed by ..." message.
-					if (hitId == _multiplayer.LocalPlayerId)
-						_incomingDamageLocal.Enqueue(new DamagePacket(hitId, dmg, shot.ShooterId));
-					if (wasAlive && _ecs.IsPlayerDead(hitId))
-						_multiplayer.SendDeath(hitId, shot.ShooterId);
-				}
-			}
-
-			// Don't redraw the local shooter's own tracer (already drawn in SpawnShotTracer).
-			int localId = _multiplayer.LocalPlayerId;
-			if (_tracerRenderer != null && shot.ShooterId != localId)
-				_tracerRenderer.Spawn(start, end, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
+			// Клиент: рисуем трассер по присланному выстрелу для всех наблюдателей.
+			Vector3 clientStart = shot.Origin + shot.Direction * 0.6f;
+			Vector3 clientEnd = shot.Origin + shot.Direction * 1000f;
+			int local = _multiplayer.LocalPlayerId;
+			if (_tracerRenderer != null && shot.ShooterId != local)
+				_tracerRenderer.Spawn(clientStart, clientEnd, new Vector4(1f, 0.85f, 0.35f, 0.9f), 0.09f);
 		}
 	}
 
@@ -217,45 +140,14 @@ public partial class Game
 		}
 	}
 
-	// ХОСТ: применить BlockChange от клиента (server-authoritative).
-	// Применяет в серверных координатах (клиент в этом протоколе шлёт свои
-	// обфусцированные — но сервер сам решает, где реально менять мир).
-	// Затем рассылает всем остальным через SendBlockChange (который
-	// индивидуально для каждого клиента прибавит его offset при отправке).
+	// ХОСТ: применить BlockChange от клиента — вся авторитетная логика
+	// (валидация координат, подавление эха, ретрансляция, дропы) живёт в
+	// Factoryzation.Server.Hosting.HostBlockChangeService.
 	private void ApplyClientBlockChange(BlockChangePacket block)
 	{
-		if (_world == null || _multiplayer == null) return;
-		BlockId oldBlock = _world.GetBlock(block.X, block.Y, block.Z);
-		BlockId oldMaterial = _world.GetMaterial(block.X, block.Y, block.Z);
-		_applyingRemoteBlockChange = true;
-		_broadcastSuppressor.Suppress(block.X, block.Y, block.Z);
-		try
-		{
-			if (block.IsMaterial)
-				_world.SetBlockMaterial(block.X, block.Y, block.Z, block.Block);
-			else if (block.Variant != 0 || block.Block == BlockId.Air)
-				_world.SetBlockWithVariant(block.X, block.Y, block.Z, block.Block, block.Variant);
-			else
-				_world.SetBlock(block.X, block.Y, block.Z, block.Block);
-		}
-		finally
-		{
-			_applyingRemoteBlockChange = false;
-			_broadcastSuppressor.TryConsume(block.X, block.Y, block.Z);
-		}
+		if (_hostBlockChanges == null) return;
 		_pendingBlocks.Clear(new Vector3Int(block.X, block.Y, block.Z));
-		// Retransmit: все остальные клиенты должны увидеть изменение у себя
-		// (SendBlockChange per-recipient прибавит их offset).
-		_multiplayer.SendBlockChange(new BlockChangePacket(block.PlayerId, block.X, block.Y, block.Z, block.Block, block.Variant, block.IsMaterial));
-
-		// Дроп сломанного блока: только для реального «слома» (Air, не материал).
-		if (block.Block == BlockId.Air && !block.IsMaterial)
-		{
-			Vector3 center = new Vector3((float)block.X + 0.5f, (float)block.Y + 0.5f, (float)block.Z + 0.5f);
-			ServerSpawnItemDrop(oldBlock, center, 1);
-			if (BlockClassifier.IsCoverTarget(oldBlock) && oldMaterial != BlockId.Air)
-				ServerSpawnItemDrop(oldMaterial, center, 1);
-		}
+		_hostBlockChanges.Apply(block);
 	}
 
 	private void ApplyRemoteBlockChange(BlockChangePacket block)
@@ -307,6 +199,32 @@ public partial class Game
 			_world.SetBlockWithVariant(x, y, z, block, variant);
 		else
 			_world.SetBlock(x, y, z, block);
+
+		// Обвал кристаллов, крепившихся к удалённому блоку (локальные пути:
+		// сингл, сам хост, предсказание клиента). В мультиплеере хост дополнительно
+		// каскадирует у себя авторитетно через HostBlockChangeService.
+		if (!isMaterial && block == BlockId.Air)
+		{
+			bool spawnDrops = (!_isMultiplayer || _isHost) && _gameMode != GameMode.Creative;
+			var pending = new Queue<Vector3Int>();
+			pending.Enqueue(new Vector3Int(x, y, z));
+			while (pending.Count > 0)
+			{
+				var removedCell = pending.Dequeue();
+				foreach (var c in CrystalAttachment.FindSupportedCrystals(
+					removedCell.X, removedCell.Y, removedCell.Z, _world.GetBlock, _world.GetVariant))
+				{
+					BlockId oldCrystal = _world.GetBlock(c.X, c.Y, c.Z);
+					_world.SetBlock(c.X, c.Y, c.Z, BlockId.Air);
+					if (spawnDrops)
+					{
+						Vector3 center = new Vector3((float)c.X + 0.5f, (float)c.Y + 0.5f, (float)c.Z + 0.5f);
+						ServerSpawnItemDrop(oldCrystal, center, 1);
+					}
+					pending.Enqueue(c);
+				}
+			}
+		}
 	}
 
 	private void StartMultiplayer(bool host, string ip, int port)
@@ -411,48 +329,25 @@ public partial class Game
 	}
 
 	/// <summary>
-	/// СЕРВЕР — АВТОРИТЕТ режимов. Единственная точка изменения режима
-	/// игрока на хосте: обновляет серверный реестр, применяет физические
-	/// следствия (полёт/ноклип) к симулируемой копии и рассылает
-	/// авторитетный GameModeSet всем клиентам.
+	/// СЕРВЕР — АВТОРИТЕТ режимов: делегирует в
+	/// Factoryzation.Server.Hosting.HostGameModeAuthority.
 	/// </summary>
 	private void SetPlayerGameMode(int playerId, GameMode mode)
 	{
-		if (_multiplayer == null || _ecs == null) return;
-		if (!_ecs.PlayerExists(playerId)) return;
-		if (GetPlayerGameMode(playerId) == mode) return;
-		_playerGameModes[playerId] = mode;
-
-		bool canFly = AllowsFlight(mode);
-		if (!canFly)
-		{
-			// Лишаем полёта немедленно (иначе «зависший» в воздухе игрок на
-			// сервере продолжал бы летать против нового режима).
-			_ecs.SetPlayerFlying(playerId, false);
-		}
-		else if (mode == GameMode.Spectator)
-		{
-			// Наблюдатель обязан летать: без этого упал бы сквозь мир.
-			_ecs.SetPlayerFlying(playerId, true);
-		}
-		_ecs.SetPlayerNoClip(playerId, mode == GameMode.Spectator);
-		// Инвентарь подчиняется режиму: SetMode + (при первом креативе)
-		// стандартный набор, затем снапшот клиенту.
-		SetupPlayerInventory(playerId, mode);
-
-		_multiplayer.SendGameModeSet(playerId, mode);
+		if (_multiplayer == null || _gameModeAuthority == null) return;
+		int localId = _multiplayer.LocalPlayerId;
+		_gameModeAuthority.Change(playerId, mode, _gameMode, localId);
 	}
 
 	// Режим игрока с точки зрения ЭТОЙ машины. На хосте это авторитетное
 	// значение; на клиенте — справочная копия для тех же проверок.
 	private GameMode GetPlayerGameMode(int playerId)
 	{
-		if (_multiplayer == null || playerId == _multiplayer.LocalPlayerId) return _gameMode;
-		return _playerGameModes.TryGetValue(playerId, out var m) ? m : GameMode.Survival;
+		if (_multiplayer == null) return _gameMode;
+		return _gameModeAuthority != null
+			? _gameModeAuthority.Resolve(playerId, _gameMode, _multiplayer.LocalPlayerId)
+			: GameMode.Survival;
 	}
-
-	private static bool AllowsFlight(GameMode mode)
-		=> mode == GameMode.Creative || mode == GameMode.Spectator;
 
 	// Защита «мировых» блоков (корни/дерево с корнями) — общая для пути
 	// Action(Break) и прямых BlockChange-пакетов, чтобы клиент не мог
@@ -466,39 +361,19 @@ public partial class Game
 
 	private void ServerProcessBreak(int playerId)
 	{
-		if (_ecs == null || _world == null) return;
+		if (_hostBreaks == null) return;
 		// Сервер валидирует ломание по СВОЕЙ позиции/прицелу игрока и по
-		// СЕРВЕРНОМУ режиму актёра (не по режиму хоста и не по словам клиента).
-		CEyePosition eye = _ecs.GetPlayerEyePosition(playerId);
-		CMoveInput input = _ecs.GetPlayerInput(playerId);
-		CGravity gravity = _ecs.GetPlayerGravity(playerId);
-		Vector3 aimDir = CameraSyncSystem.GetOrientation(input, -gravity.Dir).Forward;
-		Ray ray = new Ray(eye.Value, aimDir, 6f);
-		if (!_world.Raycast(ray.Origin, ray.Direction, ray.MaxDistance, out var hitBlock, out var _, out var _))
-			return;
-		Vector3 playerPos = _ecs.GetPlayerPosition(playerId);
-		Vector3 blockCenter = new Vector3(hitBlock.X + 0.5f, hitBlock.Y + 0.5f, hitBlock.Z + 0.5f);
-		if (Vector3.Distance(playerPos, blockCenter) > 8f)
-			return;
-		BlockId block = _world.GetBlock(hitBlock.X, hitBlock.Y, hitBlock.Z);
-		if (!BlockRegistry.IsBreakable(block))
-			return;
-		GameMode actorMode = GetPlayerGameMode(playerId);
-		if (IsBlockProtectedForPlayer(block, hitBlock.X, hitBlock.Y, hitBlock.Z, actorMode))
-			return;
-		BlockId brokenBlock = block;
-		BlockId material = _world.GetMaterial(hitBlock.X, hitBlock.Y, hitBlock.Z);
-		BreakBlockWithTreeFall(hitBlock.X, hitBlock.Y, hitBlock.Z);
+		// СЕРВЕРНОМУ режиму актёра (HostBreakValidator в Factoryzation.Server).
+		var result = _hostBreaks.ValidateAndBreak(playerId);
+		if (!result.Allowed) return;
 		// Креатив не создаёт дропы — как и в одиночной игре.
-		if (actorMode == GameMode.Creative)
-			return;
 		if (_fallingTree == null || _fallingTree.ActiveCount == 0)
 		{
-			Vector3 center = new Vector3((float)hitBlock.X + 0.5f, (float)hitBlock.Y + 0.5f, (float)hitBlock.Z + 0.5f);
-			ServerSpawnItemDrop(brokenBlock, center, 1);
-			if (BlockClassifier.IsCoverTarget(brokenBlock) && material != BlockId.Air)
+			Vector3 center = new Vector3((float)result.X + 0.5f, (float)result.Y + 0.5f, (float)result.Z + 0.5f);
+			ServerSpawnItemDrop(result.Block, center, 1);
+			if (BlockClassifier.IsCoverTarget(result.Block) && result.Material != BlockId.Air)
 			{
-				ServerSpawnItemDrop(material, center, 1);
+				ServerSpawnItemDrop(result.Material, center, 1);
 			}
 		}
 	}

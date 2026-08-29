@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Reflection;
 
 namespace Factoryzation.Common.World;
 
@@ -47,7 +46,8 @@ public enum BlockId : ushort
     Frame = 37,
     Lava = 41,
     SmallRock6 = 42,
-    Lantern = 43
+    Lantern = 43,
+    Crystal = 44
 }
 
 public struct BlockData
@@ -112,13 +112,7 @@ public static class BlockRegistry
 
     static BlockRegistry()
     {
-        var definitions = Assembly.GetExecutingAssembly()
-            .GetTypes()
-            .Where(t => typeof(BlockDefinition).IsAssignableFrom(t) && !t.IsAbstract)
-            .Select(t => (BlockDefinition)Activator.CreateInstance(t)!)
-            .OrderBy(d => (ushort)d.Data.Id);
-
-        foreach (var def in definitions)
+        foreach (var def in AllBlocks.Definitions)
         {
             BlockData block = def.Data;
             block.Hitbox = def.Hitbox;

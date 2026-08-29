@@ -128,7 +128,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 
     private static void CleanupBudget(Dictionary<int, (long WindowStart, int Count)> budget, long now)
     {
-        List<int> stale = null;
+        List<int>? stale = null;
         foreach (var kv in budget)
         {
             if ((now - kv.Value.WindowStart) / (double)System.Diagnostics.Stopwatch.Frequency >= 2.0)
@@ -140,96 +140,24 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
     }
 	// Клиент: полученные от сервера чанки (с локальными координатами).
 	private readonly ConcurrentQueue<ChunkDataPacket> _incomingChunks = new();
+	// Хост: пер-игроковая координатная обфускация (ротация 5 мин).
+	private readonly CoordObfuscator _obfuscator = new();
 	// Клиент: состояние обфускации кадра. Хост каждый раз при смене offset'а
 	// инкрементирует версию и вкладывает её в ChunkData/ServerState, так что
 	// клиент ВСЕГДА узнаёт о ротации (даже если в текущем кадре ему не пришло
 	// ни одного чанка — ServerState гарантированно тащит версию).
 	private int _remoteCoordOffsetVersion = -1;
 
-    // Обфускация координат, полностью управляемая сервером. Каждому игроку
-    // присваивается персональный случайный сдвиг, который ротируется каждые
-    // 5 минут. Все позиции, отправляемые клиенту, складываются с его сдвигом,
-    // а позиции, приходящие от клиента, симметрично очищаются вычитанием.
-    private static readonly TimeSpan CoordObfuscationInterval = TimeSpan.FromMinutes(5);
-    private const float CoordOffsetRangeXZ = 10000f;
-    private readonly System.Security.Cryptography.RandomNumberGenerator _coordRng = System.Security.Cryptography.RandomNumberGenerator.Create();
-    private readonly Dictionary<int, (Vector3 Offset, DateTime NextRotation)> _coordOffsets = new();
-    // Увеличивается каждый раз, когда offset игрока ротируется. Game на клиенте
-    // следит за ним: при смене offset клиентский мир надо сбросить (иначе
-    // чанки из старого пространства останутся в _chunks под чужими
-    // координатами и обвалят мир).
-    private int _coordOffsetVersion;
+	/// <summary>Счётчик ротаций offset'а. На хосте — авторитетное значение; на клиенте —
+	/// последняя версия, присланная хостом внутри ChunkData/ServerState.</summary>
+	public int CoordOffsetVersion => _isHost ? _obfuscator.Version : _remoteCoordOffsetVersion;
 
-    private Vector3 RandomCoordOffset()
-    {
-        Span<byte> buf = stackalloc byte[4];
-        _coordRng.GetBytes(buf);
-        float x = ((buf[0] | (buf[1] << 8)) / 65535f) * 2f * CoordOffsetRangeXZ - CoordOffsetRangeXZ;
-        float z = ((buf[2] | (buf[3] << 8)) / 65535f) * 2f * CoordOffsetRangeXZ - CoordOffsetRangeXZ;
-        // КРИТИЧНО #1: offset должен быть кратен Chunk.Size. Иначе send-сдвиг
-        // (Round для чанков в SendChunkData) и recv-сдвиг (сырой offset для
-        // блоков/позиций/выстрелов) разойдутся на десятки блоков — клиент
-        // будет получать чанки и блоки в разных пространствах.
-        float ix = MathF.Round(x / Chunk.Size) * Chunk.Size;
-        float iz = MathF.Round(z / Chunk.Size) * Chunk.Size;
-        // КРИТИЧНО #2: вертикаль НЕ сдвигаем никогда. Мир жёстко ограничен по
-        // Y (MinChunkY..MaxChunkY = 6 слоёв чанков): любой ненулевой сдвиг
-        // выносит серверные слои за границу клиентского мира — GetBlock вне
-        // диапазона возвращает Air, коллизии исчезают, и клиент проваливается
-        // сквозь «незагруженные» чанки (сами чанки при этом приходят и даже
-        // мешатся, но рендер/физика их не видят). Вертикальная обфускация
-        // бессмысленна: диапазон всего 192 блока.
-        return new Vector3(ix, 0f, iz);
-    }
+	/// <summary>Текущий offset указанного игрока, если уже выдан (только хост).</summary>
+	public bool TryGetCoordOffset(int playerId, out System.Numerics.Vector3 offset) => _obfuscator.TryGet(playerId, out offset);
 
-    /// <summary>
-    /// Возвращает текущий сдвиг координат для игрока (создаёт/ротирует по мере
-    /// необходимости). Вызывать только на хосте.
-    /// </summary>
-    private Vector3 GetCoordOffset(int playerId)
-    {
-        var now = DateTime.UtcNow;
-        if (_coordOffsets.TryGetValue(playerId, out var entry))
-        {
-            if (now >= entry.NextRotation)
-            {
-                entry = (Offset: RandomCoordOffset(), NextRotation: now + CoordObfuscationInterval);
-                _coordOffsets[playerId] = entry;
-                _coordOffsetVersion++;
-            }
-            return entry.Offset;
-        }
-        var fresh = (Offset: RandomCoordOffset(), NextRotation: now + CoordObfuscationInterval);
-        _coordOffsets[playerId] = fresh;
-        return fresh.Offset;
-    }
+	/// <summary>Текущий координатный сдвиг игрока для отправки (только хост).</summary>
+	public System.Numerics.Vector3 GetChunkSendOffset(int playerId) => _obfuscator.Get(playerId);
 
-    private void RemoveCoordOffset(int playerId) => _coordOffsets.Remove(playerId);
-
-    /// <summary>Текущий координат-сдвиг игрока (для обфусцированной
-    /// доставки позиций/чанков). Только для чтения с главного потока.</summary>
-    public Vector3 GetChunkSendOffset(int playerId) => GetCoordOffset(playerId);
-
-	/// <summary>Счётчик ротаций offset'а. На хосте — авторитетное значение,
-	/// инкрементируется при каждой ротации. На клиенте — последняя версия,
-	/// присланная хостом внутри ChunkData/ServerState пакетов. Если изменился —
-	/// мир клиента стал недействителен (координаты съехали) и нужен полный
-	/// ресет клиентского пространства (новый spawn от сервера).</summary>
-	public int CoordOffsetVersion => _isHost ? _coordOffsetVersion : _remoteCoordOffsetVersion;
-
-    /// <summary>Текущий offset указанного игрока, если он уже выдан.</summary>
-    public bool TryGetCoordOffset(int playerId, out Vector3 offset)
-    {
-        if (_coordOffsets.TryGetValue(playerId, out var entry))
-        {
-            offset = entry.Offset;
-            return true;
-        }
-        offset = default;
-        return false;
-    }
-
-    private void DisposeCoordRng() => _coordRng.Dispose();
 
     public MultiplayerPeer(bool isHost)
     {
@@ -377,7 +305,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 		// чанках (мир «моргает» перестройками под ногами).
 		foreach (var kv in _peerIds)
 		{
-			Vector3 offset = GetCoordOffset(kv.Value);
+			Vector3 offset = _obfuscator.Get(kv.Value);
 			var writer = new NetDataWriter();
 			writer.Put((byte)PacketType.BlockChange);
 			writer.Put(block.PlayerId);
@@ -414,7 +342,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 	/// в серверные координаты (вычитает его персональный offset).</summary>
 	public BlockChangePacket UnobfuscateBlockChange(BlockChangePacket packet, int playerId)
 	{
-		Vector3 offset = GetCoordOffset(playerId);
+		Vector3 offset = _obfuscator.Get(playerId);
 		return new BlockChangePacket(
 			packet.PlayerId,
 			packet.X - (int)MathF.Round(offset.X),
@@ -515,7 +443,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
             // по нему он «усыновляет» своё предсказанное существо.
             foreach (var kv in _peerIds)
             {
-                Vector3 offset = GetCoordOffset(kv.Value);
+                Vector3 offset = _obfuscator.Get(kv.Value);
                 var shifted = new ItemDropPacket(drop.Position + offset, drop.Block, drop.Item, drop.Count, drop.Velocity, drop.NetId);
                 var writer = new NetDataWriter();
                 writer.Put((byte)PacketType.ItemDrop);
@@ -743,7 +671,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
         foreach (var kv in _peerIds)
         {
             if (kv.Value == excludeId) continue;
-            Vector3 offset = GetCoordOffset(kv.Value);
+            Vector3 offset = _obfuscator.Get(kv.Value);
             var shifted = new ShotPacket(shot.ShooterId, shot.Origin + offset, shot.Direction, shot.WeaponId, shot.Rtt);
             var writer = new NetDataWriter();
             writer.Put((byte)PacketType.Shot);
@@ -790,7 +718,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
             // Per-recipient: точка спавна сдвигается на offset получателя.
             foreach (var kv in _peerIds)
             {
-                Vector3 offset = GetCoordOffset(kv.Value);
+                Vector3 offset = _obfuscator.Get(kv.Value);
                 var writer = new NetDataWriter();
                 writer.Put((byte)PacketType.Respawn);
                 using var ms = new MemoryStream();
@@ -819,7 +747,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
         // обфусцированные координаты, а реальные остаются на сервере.
 		foreach (var kv in _peerIds)
 		{
-			Vector3 offset = GetCoordOffset(kv.Value);
+			Vector3 offset = _obfuscator.Get(kv.Value);
 			var shifted = new ServerPlayerState[packet.Players.Length];
 			for (int i = 0; i < packet.Players.Length; i++)
 			{
@@ -832,7 +760,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 			using var bw = new BinaryWriter(ms);
 			// Версия сдвига: клиент ей отличает пришедший пакет от возможной
 			// ротации offset'а, случившейся в полёте (полный ресет пространства).
-			new ServerStatePacket(shifted, _coordOffsetVersion).Serialize(bw);
+			new ServerStatePacket(shifted, _obfuscator.Version).Serialize(bw);
 			writer.Put(ms.ToArray());
 			kv.Key.Send(writer, DeliveryMethod.Unreliable);
 		}
@@ -866,14 +794,14 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
         foreach (var kv in _peerIds)
         {
             if (kv.Value != playerId) continue;
-			Vector3 offset = GetCoordOffset(playerId);
+			Vector3 offset = _obfuscator.Get(playerId);
 			int ox = (int)MathF.Round(offset.X / Chunk.Size);
 			int oy = (int)MathF.Round(offset.Y / Chunk.Size);
 			int oz = (int)MathF.Round(offset.Z / Chunk.Size);
 			// Храним версию ротации offset'а рядом с чанком: клиент, увидев
 			// несовпадение с прошлым значением, бросает старое пространство до
 			// того, как успеет отрендерить кусок «чужого» мира поверх своего.
-			var packet = new ChunkDataPacket(serverCoord.X + ox, serverCoord.Y + oy, serverCoord.Z + oz, voxelData, _coordOffsetVersion);
+			var packet = new ChunkDataPacket(serverCoord.X + ox, serverCoord.Y + oy, serverCoord.Z + oz, voxelData, _obfuscator.Version);
 			var writer = new NetDataWriter();
             writer.Put((byte)PacketType.ChunkData);
             using var ms = new MemoryStream();
@@ -891,7 +819,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 
     public void Dispose()
     {
-        DisposeCoordRng();
+        _obfuscator.Dispose();
         _netManager.Stop();
     }
 
@@ -933,7 +861,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
         {
             int assignedId = _nextId++;
             _peerIds[peer] = assignedId;
-            GetCoordOffset(assignedId); // сразу выдаём персональный сдвиг
+            _obfuscator.Get(assignedId); // сразу выдаём персональный сдвиг
             SendIdAssignment(peer, assignedId);
             OnPlayerJoinedCallback?.Invoke(assignedId);
             Status = "Player " + assignedId + " connected";
@@ -953,7 +881,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
             {
                 _peerIds.Remove(peer);
                 _playerRtt.Remove(leftId);
-                RemoveCoordOffset(leftId);
+                _obfuscator.Remove(leftId);
                 _blockChangeBudget.Remove(leftId);
                 _itemDropBudget.Remove(leftId);
                 _spawnRequestBudget.Remove(leftId);
@@ -1127,7 +1055,7 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
                         shot = new ShotPacket(shot.ShooterId, shot.Origin, shot.Direction, shot.WeaponId, rtt);
                     // Клиент присылает origin в своём обфусцированном пространстве —
                     // снимаем его персональный сдвиг, чтобы попасть в реальные координаты.
-                    shot = new ShotPacket(shot.ShooterId, shot.Origin - GetCoordOffset(assignedId), shot.Direction, shot.WeaponId, shot.Rtt);
+                    shot = new ShotPacket(shot.ShooterId, shot.Origin - _obfuscator.Get(assignedId), shot.Direction, shot.WeaponId, shot.Rtt);
                     // Server resolves the hit authoritatively and rebroadcasts
                     // the resulting damage to every client (including the shooter).
                     _incomingShots.Enqueue(shot);

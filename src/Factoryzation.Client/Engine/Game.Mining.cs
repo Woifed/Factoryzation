@@ -419,6 +419,31 @@ public partial class Game
 			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, plateVariant, false, (sbyte)_selectedSlot);
 			break;
 		}
+		case BlockId.Crystal:
+		{
+			// Кристалл крепится к той грани, на которую кликнули: вариант =
+			// направление нормали (0:+Y пол, 1:-Y потолок, 2/3:±X, 4/5:±Z).
+			ushort crystalVariant;
+			if (placeNormal.Y > 0.5f) crystalVariant = 0;
+			else if (placeNormal.Y < -0.5f) crystalVariant = 1;
+			else if (placeNormal.X > 0.5f) crystalVariant = 2;
+			else if (placeNormal.X < -0.5f) crystalVariant = 3;
+			else if (placeNormal.Z > 0.5f) crystalVariant = 4;
+			else if (placeNormal.Z < -0.5f) crystalVariant = 5;
+			else
+			{
+				// Диагональное попадание — грань по ближайшей оси точки клика.
+				float offX = placePoint.X - ((float)placeHit.X + 0.5f);
+				float offY = placePoint.Y - (float)placeHit.Y;
+				float offZ = placePoint.Z - ((float)placeHit.Z + 0.5f);
+				float ax = MathF.Abs(offX), ay = MathF.Abs(offY), az = MathF.Abs(offZ);
+				crystalVariant = (ay >= ax && ay >= az) ? (ushort)((offY < 0f) ? 1 : 0)
+					: (ax >= az) ? (ushort)((offX < 0f) ? 3 : 2)
+					: (ushort)((offZ < 0f) ? 5 : 4);
+			}
+			RequestBlockChange(placeX, placeY, placeZ, selectedBlock, crystalVariant, false, (sbyte)_selectedSlot);
+			break;
+		}
 		case BlockId.Stair:
 		{
 			bool stairUpsideDown = StairHelper.DetermineStairUpsideDown(placeNormal, placePoint, placeHit);

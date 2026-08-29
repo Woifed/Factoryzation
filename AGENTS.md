@@ -81,7 +81,16 @@ GLFW (`glfw3.dll`) is embedded as a resource (`EmbeddedResource` in csproj) and 
 ### Resource Loading Pattern
 Files are loaded from `AppContext.BaseDirectory` first, then fallback to project directory (`../../..`) for dev builds. See `ShaderHelper.LoadSource()` (Engine), `TextureAtlas.FindTexturePath()` (Engine), `ResourceLocator.Resolve()` (Engine), used by Client loaders.
 
-## Warnings
+"## Code Style / Enforcement
+- TreatWarningsAsErrors=true для Common/Engine/Game/Server (src/Directory.Build.props). Клиент пока переопределяет alse из-за nullable-долга (~63 CS8602) — исправляются постепенно.
+- Блоки регистрируются ЯВНО в Factoryzation.Common.World.AllBlocks (не рефлексией): новый блок обязан попасть в список.
+- Загрузка ассетов — только через Engine.ResourceLocator.TryResolve/Resolve.
+- Ввод: клиентский слой опрашивает устройства в InputSnapshot, перевод в CMoveInput — только PlayerInputSystem.ApplyLocalInput (полёт/двойной пробел живут там).
+- Game/VoxelWorld/HudRenderer/MenuUI разложены на partial-файлы по ответственности (Streaming/Meshing/Generation/Blocks/Client; Icons/Hotbar/Inventory/Chat; Widgets/Pause/CreateWorld/Multiplayer/WorldSelect).
+- Полный сплит MultiplayerPeer на HostPeer/ClientPeer классы отложен до появления runtime-тестов неткода: почти каждый метод ветвится по _isHost; сейчас общая координатная обфускация уже вынесена в CoordObfuscator.
+- **bbmodel-блоки** (Crystal): геометрия печётся клиентом при старте (`CrystalBlockBaker` → `Common.World.BlockModelGeometry`). Текстура модели — **отдельная GL-текстура** `Textures/crystal.png`, создаваемая в `GLRenderer.CreateStandaloneTexture` по рецепту текстуры фонаря (`BlockModelRenderer.LoadTextureFromData`); в атласе её НЕТ. Причина: `TextureAtlas.Load` берёт `tileSize = max(всех размеров)` — файл 32×32 раздувает тайлы всех блоков 16×16 до 32×32 («дыра» в каждой ячейке). Механизм: вершины кристалла несут сырые UV модели + маркер `(-1,-1)` в UV2 (`CrystalMeshStrategy`), фрагментный шейдер по маркеру сэмплирует `uModelTex` (unit 1) вместо атласа; иконки HUD и дроп кристалла рисуются отдельной привязкой той же текстуры. Ориентация крепления к грани — вариант 0..5, выбирается при установке в `Game.Mining` по нормали грани; меш строит `CrystalMeshStrategy`. Новый блок такой схемы обязан: BlockId + определение в `AllBlocks` + запись в пекаре клиента; его PNG-текстура НЕ должна попадать в `AtlasConfig.TexturePaths`, если размер ≠ 16×16.
+
+## Warnings"
 - Nullable dereference warnings (CS8602) in Game partials — known, not blocking (~79 total, pre-existing)
 
 ## Multiplayer World Streaming (Server-Authoritative)

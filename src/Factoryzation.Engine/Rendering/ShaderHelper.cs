@@ -8,14 +8,7 @@ public static class ShaderHelper
 {
     public static string LoadSource(string path)
     {
-        string fullPath = Path.Combine(AppContext.BaseDirectory, path);
-        if (!File.Exists(fullPath))
-        {
-            string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
-            fullPath = Path.Combine(projectDir, path);
-        }
-
-        if (!File.Exists(fullPath))
+        if (!ResourceLocator.TryResolve(path, out string fullPath))
             throw new FileNotFoundException($"Shader not found: {path}");
 
         return File.ReadAllText(fullPath);

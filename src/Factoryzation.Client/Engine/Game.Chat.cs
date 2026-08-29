@@ -257,7 +257,7 @@ public partial class Game
 				// теперь рассылает авторитетное значение клиентам.
 				if (_isMultiplayer && _isHost && _multiplayer != null)
 				{
-					_playerGameModes[localId] = mode;
+					_gameModeAuthority?.AssignInitial(localId, mode);
 					_multiplayer.SendGameModeSet(localId, mode);
 				}
 			}

@@ -211,7 +211,7 @@ using Factoryzation.Engine;
 			// Стартовый режим клиента — решение сервера (режим мира хоста).
 			// Клиент применит его из ServerConfig, полёт/ноклип валидируются
 			// на хосте по этому же значению.
-			_playerGameModes[id] = _gameMode;
+			_gameModeAuthority?.AssignInitial(id, _gameMode);
 			_multiplayer.SendServerConfig(id, new ServerConfigPacket(_gameSettings.SimulationDistance, _gameMode));
 		}
 

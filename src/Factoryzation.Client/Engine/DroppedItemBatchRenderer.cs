@@ -23,6 +23,9 @@ internal sealed class DroppedItemBatchRenderer : IDisposable
     private uint _vbo;
     private readonly List<float> _verts = new(256);
 
+    /// <summary>Автономная GL-текстура кристалла (не тайл атласа).</summary>
+    public uint CrystalTexture { get; set; }
+
     public DroppedItemBatchRenderer(GL gl)
     {
         _gl = gl;
@@ -84,66 +87,90 @@ internal sealed class DroppedItemBatchRenderer : IDisposable
 
         float h = 0.125f;
 
-        _verts.Clear();
-
-        for (int i = 0; i < items.Count; i++)
+        // Дроп кристалла текстурируется автономной GL-текстурой (не тайлом
+        // атласа), поэтому рисуется отдельным проходом с полным UV-прямоугольником.
+        for (int pass = 0; pass < 2; pass++)
         {
-            var it = items[i];
-            if (!it.Visible) continue;
-            var data = BlockRegistry.Get(it.Block);
-
-            int topTex = data.TopTex;
-            int sideTex = data.SideTex;
-            int bottomTex = data.BottomTex;
-
-            float topUMin = (float)(topTex % atlasCols) / atlasCols;
-            float topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
-            float topVMin = (float)(topTex / atlasCols) / atlasRows;
-            float topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
-
-            float sideUMin = (float)(sideTex % atlasCols) / atlasCols;
-            float sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
-            float sideVMin = (float)(sideTex / atlasCols) / atlasRows;
-            float sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
-
-            float bottomUMin = (float)(bottomTex % atlasCols) / atlasCols;
-            float bottomUMax = (float)(bottomTex % atlasCols + 1) / atlasCols;
-            float bottomVMin = (float)(bottomTex / atlasCols) / atlasRows;
-            float bottomVMax = (float)(bottomTex / atlasCols + 1) / atlasRows;
-
-            float bob = MathF.Sin(it.Age * 3f) * 0.06f;
-            Matrix4x4 rot = Matrix4x4.CreateRotationY(it.Age * 2f);
-            Matrix4x4 translation = Matrix4x4.CreateTranslation(it.Position + new Vector3(0, bob, 0));
-            Matrix4x4 baseModel = rot * translation;
-
-            int c = it.Count < 1 ? 1 : (it.Count > 64 ? 64 : it.Count);
-            int renderCount = 1 + (c - 1) / 10;
-
-            for (int s = 0; s < renderCount; s++)
+            bool crystalPass = pass == 1;
+            if (crystalPass)
             {
-                Matrix4x4 model = baseModel;
-                if (s > 0)
+                if (CrystalTexture == 0) break;
+                _gl.ActiveTexture(TextureUnit.Texture0);
+                _gl.BindTexture(TextureTarget.Texture2D, CrystalTexture);
+            }
+
+            _verts.Clear();
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (!it.Visible) continue;
+                if ((it.Block == BlockId.Crystal) != crystalPass) continue;
+
+                var data = BlockRegistry.Get(it.Block);
+
+                int topTex = data.TopTex;
+                int sideTex = data.SideTex;
+                int bottomTex = data.BottomTex;
+
+                float topUMin = 0f, topUMax = 1f, topVMin = 0f, topVMax = 1f;
+                float sideUMin = 0f, sideUMax = 1f, sideVMin = 0f, sideVMax = 1f;
+                float bottomUMin = 0f, bottomUMax = 1f, bottomVMin = 0f, bottomVMax = 1f;
+                if (!crystalPass)
                 {
-                    float a = s * 2.39996323f;
-                    float r = 0.05f * MathF.Sqrt(s);
-                    Vector3 offset = new Vector3(MathF.Cos(a) * r, s * 0.02f, MathF.Sin(a) * r);
-                    model = Matrix4x4.CreateTranslation(offset) * baseModel;
+                    topUMin = (float)(topTex % atlasCols) / atlasCols;
+                    topUMax = (float)(topTex % atlasCols + 1) / atlasCols;
+                    topVMin = (float)(topTex / atlasCols) / atlasRows;
+                    topVMax = (float)(topTex / atlasCols + 1) / atlasRows;
+
+                    sideUMin = (float)(sideTex % atlasCols) / atlasCols;
+                    sideUMax = (float)(sideTex % atlasCols + 1) / atlasCols;
+                    sideVMin = (float)(sideTex / atlasCols) / atlasRows;
+                    sideVMax = (float)(sideTex / atlasCols + 1) / atlasRows;
+
+                    bottomUMin = (float)(bottomTex % atlasCols) / atlasCols;
+                    bottomUMax = (float)(bottomTex % atlasCols + 1) / atlasCols;
+                    bottomVMin = (float)(bottomTex / atlasCols) / atlasRows;
+                    bottomVMax = (float)(bottomTex / atlasCols + 1) / atlasRows;
                 }
 
-                int startCount = _verts.Count;
-                MeshBuilder.AppendBoxVerts(_verts, -h, -h, -h, h * 2, h * 2, h * 2,
-                    topUMin, topVMin, topUMax, topVMax,
-                    sideUMin, sideVMin, sideUMax, sideVMax,
-                    bottomUMin, bottomVMin, bottomUMax, bottomVMax);
-                MeshBuilder.BakeModelMatrix(_verts, startCount, model);
+                float bob = MathF.Sin(it.Age * 3f) * 0.06f;
+                Matrix4x4 rot = Matrix4x4.CreateRotationY(it.Age * 2f);
+                Matrix4x4 translation = Matrix4x4.CreateTranslation(it.Position + new Vector3(0, bob, 0));
+                Matrix4x4 baseModel = rot * translation;
+
+                int c = it.Count < 1 ? 1 : (it.Count > 64 ? 64 : it.Count);
+                int renderCount = 1 + (c - 1) / 10;
+
+                for (int s = 0; s < renderCount; s++)
+                {
+                    Matrix4x4 model = baseModel;
+                    if (s > 0)
+                    {
+                        float a = s * 2.39996323f;
+                        float r = 0.05f * MathF.Sqrt(s);
+                        Vector3 offset = new Vector3(MathF.Cos(a) * r, s * 0.02f, MathF.Sin(a) * r);
+                        model = Matrix4x4.CreateTranslation(offset) * baseModel;
+                    }
+
+                    int startCount = _verts.Count;
+                    MeshBuilder.AppendBoxVerts(_verts, -h, -h, -h, h * 2, h * 2, h * 2,
+                        topUMin, topVMin, topUMax, topVMax,
+                        sideUMin, sideVMin, sideUMax, sideVMax,
+                        bottomUMin, bottomVMin, bottomUMax, bottomVMax);
+                    MeshBuilder.BakeModelMatrix(_verts, startCount, model);
+                }
+            }
+
+            if (_verts.Count > 0)
+            {
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(_verts.Count * sizeof(float)), CollectionsMarshal.AsSpan(_verts).ToArray(), BufferUsageARB.StreamDraw);
+                _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_verts.Count / 12));
             }
         }
 
-        if (_verts.Count > 0)
-        {
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(_verts.Count * sizeof(float)), CollectionsMarshal.AsSpan(_verts).ToArray(), BufferUsageARB.StreamDraw);
-            _gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_verts.Count / 12));
-        }
+        // Возвращаем атлас на unit 0 для последующей отрисовки.
+        atlas?.Bind(TextureUnit.Texture0);
 
         _gl.Enable(EnableCap.CullFace);
         _gl.DepthFunc(DepthFunction.Less);

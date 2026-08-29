@@ -11,7 +11,7 @@ using Factoryzation.Game.Content;
 using Factoryzation.Common.Math;
 using Factoryzation.Common.World.Strategies;
 using Factoryzation.Game.World;
-using StbImageSharp;
+using Factoryzation.Engine.Rendering;
 
 namespace Factoryzation.Client.Models;
 
@@ -20,22 +20,22 @@ namespace Factoryzation.Client.Models;
 /// Positions are tracked via <see cref="OnBlockChanged"/> and only iterated
 /// during render, avoiding a full-chunk scan every frame.
 /// </summary>
-    public sealed class BlockModelRenderer : IDisposable
-    {
-        public const int MaxLights = 16;
+public sealed class BlockModelRenderer : IDisposable
+{
+    public const int MaxLights = 16;
 
-        private GL _gl = null!;
-        private uint _shaderProgram;
-        private int _viewLoc;
-        private int _projLoc;
-        private int _modelLoc;
-        private int _textureLoc;
-        private int _glowLoc;
+    private GL _gl = null!;
+    private uint _shaderProgram;
+    private int _viewLoc;
+    private int _projLoc;
+    private int _modelLoc;
+    private int _textureLoc;
+    private int _glowLoc;
 
-    private readonly ResourceLocator _locator;
     private readonly ModelCache _modelCache;
+    private readonly ModelTextureRegistry _textureRegistry;
 
-    private readonly Dictionary<BlockId, uint> _textures = new();
+    private readonly Dictionary<BlockId, string> _blockTextureNames = new();
     private readonly Dictionary<BlockId, (uint Vao, uint Vbo, uint Ibo, int IndexCount)> _gpuBuffers = new();
     private readonly Dictionary<BlockId, (Vector3 Center, float Scale)> _modelInfo = new();
 
@@ -53,10 +53,10 @@ namespace Factoryzation.Client.Models;
     private const float LanternLightRadius = 14f;
     private static readonly Vector3 LanternLightColor = new(1.0f, 0.85f, 0.55f);
 
-    public BlockModelRenderer(ResourceLocator locator)
+    public BlockModelRenderer(ModelTextureRegistry textureRegistry)
     {
-        _locator = locator;
-        _modelCache = new ModelCache(new BbModelLoader(locator));
+        _modelCache = new ModelCache(new BbModelLoader());
+        _textureRegistry = textureRegistry;
     }
 
     public void Initialize(GL gl)
@@ -97,8 +97,18 @@ namespace Factoryzation.Client.Models;
         }
         Vector3 center = (min + max) * 0.5f;
 
-        uint tex = LoadTextureFromData(model.TextureData);
-        _textures[blockId] = tex;
+        string textureName = model.Name;
+        if (model.HasExternalTexture && !string.IsNullOrEmpty(model.TextureFilePath))
+        {
+            textureName = model.TextureFilePath;
+            _textureRegistry.RegisterTexture(textureName, model.TextureFilePath, model.TextureWidth, model.TextureHeight);
+        }
+        else if (model.TextureData != null && model.TextureData.Length > 0)
+        {
+            _textureRegistry.RegisterTexture(textureName, model.TextureData, model.TextureWidth, model.TextureHeight);
+        }
+
+        _blockTextureNames[blockId] = textureName;
         _modelInfo[blockId] = (center, 1f);
         _registeredBlocks.Add(blockId);
 
@@ -182,8 +192,10 @@ namespace Factoryzation.Client.Models;
 
             BlockId blockId = _world?.GetBlock(pos.X, pos.Y, pos.Z) ?? BlockId.Air;
             if (!_gpuBuffers.TryGetValue(blockId, out var buffers)) continue;
-            if (!_textures.TryGetValue(blockId, out var tex)) continue;
+            if (!_blockTextureNames.TryGetValue(blockId, out var textureName)) continue;
             if (!_modelInfo.TryGetValue(blockId, out var info)) continue;
+
+            uint tex = _textureRegistry.GetOrLoadTexture(textureName);
 
             Matrix4x4 center = Matrix4x4.CreateTranslation(-info.Center);
             Matrix4x4 scale = Matrix4x4.CreateScale(info.Scale);
@@ -317,49 +329,6 @@ namespace Factoryzation.Client.Models;
         _gpuBuffers[blockId] = (vao, vbo, ibo, mesh.IndexCount);
     }
 
-    private unsafe uint LoadTextureFromData(byte[]? pngData)
-    {
-        if (pngData == null || pngData.Length == 0)
-            return CreateFallbackTexture();
-
-        var image = ImageResult.FromMemory(pngData, ColorComponents.RedGreenBlueAlpha);
-
-        uint tex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture2D, tex);
-
-        int wrapRepeat = (int)TextureWrapMode.Repeat;
-        int filterNearest = (int)TextureMagFilter.Nearest;
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterNearest);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterNearest);
-
-        fixed (byte* ptr = image.Data)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
-                (uint)image.Width, (uint)image.Height, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        _gl.GenerateTextureMipmap(tex);
-        return tex;
-    }
-
-    private unsafe uint CreateFallbackTexture()
-    {
-        uint tex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture2D, tex);
-
-        byte[] data = [255, 0, 255, 255];
-        fixed (byte* ptr = data)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, 1, 1, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        return tex;
-    }
-
     public void Dispose()
     {
         foreach (var buf in _gpuBuffers.Values)
@@ -369,10 +338,6 @@ namespace Factoryzation.Client.Models;
             _gl.DeleteBuffer(buf.Ibo);
         }
         _gpuBuffers.Clear();
-
-        foreach (var tex in _textures.Values)
-            _gl.DeleteTexture(tex);
-        _textures.Clear();
 
         _gl.DeleteProgram(_shaderProgram);
     }

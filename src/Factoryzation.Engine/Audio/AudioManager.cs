@@ -68,17 +68,12 @@ public sealed class AudioManager : IDisposable
         }
     }
 
-    public void StartPlaylist(ResourceLocator locator)
+    public void StartPlaylist()
     {
         _musicFiles.Clear();
         foreach (string ext in new[] { "*.ogg" })
         {
-            string dir = Path.Combine(AppContext.BaseDirectory, "Sounds");
-            if (!Directory.Exists(dir))
-            {
-                string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
-                dir = Path.Combine(projectDir, "Sounds");
-            }
+            if (!ResourceLocator.TryResolve("Sounds", out string dir)) continue;
             if (Directory.Exists(dir))
             {
                 _musicFiles.AddRange(Directory.GetFiles(dir, ext).OrderBy(_ => SharedRng.Next()));

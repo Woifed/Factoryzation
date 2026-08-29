@@ -105,14 +105,14 @@ public sealed class GpuProfiler : IDisposable
         while (ring.Count > 0)
         {
             var p = ring.Dequeue();
-            _gl.GetQueryObject(p.Query, QueryObjectParameterName.QueryResultAvailable, out int avail);
+            _gl.GetQueryObject(p.Query, QueryObjectParameterName.ResultAvailable, out int avail);
             if (avail == 0)
             {
                 // GPU is more than RingSize frames behind (very unlikely); skip this sample.
                 _freeQueries.Enqueue(p.Query);
                 continue;
             }
-            _gl.GetQueryObject(p.Query, QueryObjectParameterName.QueryResult, out long ns);
+            _gl.GetQueryObject(p.Query, QueryObjectParameterName.Result, out long ns);
             double ms = ns / 1_000_000.0;
             _accum.TryGetValue(p.Name, out double cur);
             _accum[p.Name] = cur + ms;
@@ -130,10 +130,10 @@ public sealed class GpuProfiler : IDisposable
             while (ring.Count > 0)
             {
                 var p = ring.Dequeue();
-                _gl.GetQueryObject(p.Query, QueryObjectParameterName.QueryResultAvailable, out int avail);
+                _gl.GetQueryObject(p.Query, QueryObjectParameterName.ResultAvailable, out int avail);
                 if (avail != 0)
                 {
-                    _gl.GetQueryObject(p.Query, QueryObjectParameterName.QueryResult, out long ns);
+                    _gl.GetQueryObject(p.Query, QueryObjectParameterName.Result, out long ns);
                     double ms = ns / 1_000_000.0;
                     _accum.TryGetValue(p.Name, out double cur);
                     _accum[p.Name] = cur + ms;

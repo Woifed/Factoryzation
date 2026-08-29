@@ -11,7 +11,7 @@ using Factoryzation.Common;
 using Factoryzation.Common.World;
 using Factoryzation.Engine;
 using Factoryzation.Game.Content;
-using StbImageSharp;
+using Factoryzation.Engine.Rendering;
 
 namespace Factoryzation.Client.Models;
 
@@ -29,17 +29,17 @@ public sealed class DroppedItemRenderer : IDisposable
     private int _modelLoc;
     private int _textureLoc;
 
-    private readonly ResourceLocator _locator;
     private readonly ModelCache _modelCache;
+    private readonly ModelTextureRegistry _textureRegistry;
 
-    private readonly Dictionary<ItemId, uint> _textures = new();
+    private readonly Dictionary<ItemId, string> _itemTextureNames = new();
     private readonly Dictionary<ItemId, (uint Vao, uint Vbo, uint Ibo, int IndexCount)> _gpuBuffers = new();
     private readonly Dictionary<ItemId, (Vector3 Center, float Scale)> _modelInfo = new();
 
-    public DroppedItemRenderer(ResourceLocator locator)
+    public DroppedItemRenderer(ModelTextureRegistry textureRegistry)
     {
-        _locator = locator;
-        _modelCache = new ModelCache(new BbModelLoader(locator));
+        _modelCache = new ModelCache(new BbModelLoader());
+        _textureRegistry = textureRegistry;
     }
 
     public void Initialize(GL gl)
@@ -54,7 +54,7 @@ public sealed class DroppedItemRenderer : IDisposable
 
     public void LoadItem(ItemId itemId, string modelPath)
     {
-        if (_textures.ContainsKey(itemId)) return;
+        if (_gpuBuffers.ContainsKey(itemId)) return;
 
         BbModelData model;
         try
@@ -81,8 +81,18 @@ public sealed class DroppedItemRenderer : IDisposable
         float span = MathF.Max(max.X - min.X, MathF.Max(max.Y - min.Y, max.Z - min.Z));
         float scale = span > 1e-4f ? 0.0875f / span : 1f;
 
-        uint tex = LoadTextureFromData(model.TextureData);
-        _textures[itemId] = tex;
+        string textureName = model.Name;
+        if (model.HasExternalTexture && !string.IsNullOrEmpty(model.TextureFilePath))
+        {
+            textureName = model.TextureFilePath;
+            _textureRegistry.RegisterTexture(textureName, model.TextureFilePath, model.TextureWidth, model.TextureHeight);
+        }
+        else if (model.TextureData != null && model.TextureData.Length > 0)
+        {
+            _textureRegistry.RegisterTexture(textureName, model.TextureData, model.TextureWidth, model.TextureHeight);
+        }
+
+        _itemTextureNames[itemId] = textureName;
         _modelInfo[itemId] = (center, scale);
 
         UploadMesh(itemId, mesh);
@@ -115,8 +125,10 @@ public sealed class DroppedItemRenderer : IDisposable
             if (!it.Visible) continue;
             if (it.Item == ItemId.None) continue;
             if (!_gpuBuffers.TryGetValue(it.Item, out var buffers)) continue;
-            if (!_textures.TryGetValue(it.Item, out var tex)) continue;
+            if (!_itemTextureNames.TryGetValue(it.Item, out var textureName)) continue;
             if (!_modelInfo.TryGetValue(it.Item, out var info)) continue;
+
+            uint tex = _textureRegistry.GetOrLoadTexture(textureName);
 
             float bob = MathF.Sin(it.Age * 3f) * 0.06f;
             Matrix4x4 rot = Matrix4x4.CreateRotationY(it.Age * 2f);
@@ -189,49 +201,6 @@ public sealed class DroppedItemRenderer : IDisposable
         _gpuBuffers[itemId] = (vao, vbo, ibo, mesh.IndexCount);
     }
 
-    private unsafe uint LoadTextureFromData(byte[]? pngData)
-    {
-        if (pngData == null || pngData.Length == 0)
-            return CreateFallbackTexture();
-
-        var image = ImageResult.FromMemory(pngData, ColorComponents.RedGreenBlueAlpha);
-
-        uint tex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture2D, tex);
-
-        int wrapRepeat = (int)TextureWrapMode.Repeat;
-        int filterNearest = (int)TextureMagFilter.Nearest;
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterNearest);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterNearest);
-
-        fixed (byte* ptr = image.Data)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
-                (uint)image.Width, (uint)image.Height, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        _gl.GenerateTextureMipmap(tex);
-        return tex;
-    }
-
-    private unsafe uint CreateFallbackTexture()
-    {
-        uint tex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture2D, tex);
-
-        byte[] data = [255, 0, 255, 255];
-        fixed (byte* ptr = data)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, 1, 1, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        return tex;
-    }
-
     public void Dispose()
     {
         foreach (var buf in _gpuBuffers.Values)
@@ -241,10 +210,6 @@ public sealed class DroppedItemRenderer : IDisposable
             _gl.DeleteBuffer(buf.Ibo);
         }
         _gpuBuffers.Clear();
-
-        foreach (var tex in _textures.Values)
-            _gl.DeleteTexture(tex);
-        _textures.Clear();
 
         _gl.DeleteProgram(_shaderProgram);
     }

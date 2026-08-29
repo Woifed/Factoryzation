@@ -11,7 +11,7 @@ using Factoryzation.Engine;
 using Factoryzation.Game.Content;
 using Factoryzation.Common.Ecs;
 using Factoryzation.Game.Ecs;
-using StbImageSharp;
+using Factoryzation.Engine.Rendering;
 
 namespace Factoryzation.Client.Models;
 
@@ -24,14 +24,14 @@ public sealed class WeaponRenderer : IDisposable
     private int _modelLoc;
     private int _textureLoc;
 
-    private readonly ResourceLocator _locator;
     private readonly ModelCache _modelCache;
+    private readonly ModelTextureRegistry _textureRegistry;
 
     private readonly Dictionary<ItemId, BbModelData> _models = new();
     private readonly Dictionary<ItemId, BbMeshBuilder> _meshes = new();
     private readonly Dictionary<ItemId, BbSkeletalAnimator> _animators = new();
     private readonly Dictionary<ItemId, BbAnimationPlayer> _animPlayers = new();
-    private readonly Dictionary<ItemId, uint> _textures = new();
+    private readonly Dictionary<ItemId, string> _weaponTextureNames = new();
     private readonly Dictionary<ItemId, (uint Vao, uint Vbo, uint Ibo, int IndexCount)> _gpuBuffers = new();
     private readonly Dictionary<ItemId, ModelOffset> _offsets = new();
 
@@ -71,10 +71,10 @@ public sealed class WeaponRenderer : IDisposable
     private const float ShootAnimDuration = 0.1f;
     private const float ReloadAnimDuration = 2.5f;
 
-    public WeaponRenderer(ResourceLocator locator)
+    public WeaponRenderer(ModelTextureRegistry textureRegistry)
     {
-        _locator = locator;
-        _modelCache = new ModelCache(new BbModelLoader(locator));
+        _modelCache = new ModelCache(new BbModelLoader());
+        _textureRegistry = textureRegistry;
     }
 
     public void Initialize(GL gl)
@@ -105,8 +105,18 @@ public sealed class WeaponRenderer : IDisposable
         var animPlayer = new BbAnimationPlayer(model);
         _animPlayers[itemId] = animPlayer;
 
-        uint tex = LoadTextureFromData(model.TextureData);
-        _textures[itemId] = tex;
+        string textureName = model.Name;
+        if (model.HasExternalTexture && !string.IsNullOrEmpty(model.TextureFilePath))
+        {
+            textureName = model.TextureFilePath;
+            _textureRegistry.RegisterTexture(textureName, model.TextureFilePath, model.TextureWidth, model.TextureHeight);
+        }
+        else if (model.TextureData != null && model.TextureData.Length > 0)
+        {
+            _textureRegistry.RegisterTexture(textureName, model.TextureData, model.TextureWidth, model.TextureHeight);
+        }
+
+        _weaponTextureNames[itemId] = textureName;
 
         UploadMesh(itemId, mesh);
     }
@@ -464,7 +474,9 @@ public sealed class WeaponRenderer : IDisposable
     {
         if (_currentItemId == ItemId.None) return;
         if (!_gpuBuffers.TryGetValue(_currentItemId, out var buffers)) return;
-        if (!_textures.TryGetValue(_currentItemId, out var tex)) return;
+        if (!_weaponTextureNames.TryGetValue(_currentItemId, out var textureName)) return;
+
+        uint tex = _textureRegistry.GetOrLoadTexture(textureName);
 
         ModelOffset holdOffset = GetWeaponOffset(_currentItemId);
         ModelOffset weaponOffset = holdOffset;
@@ -534,51 +546,6 @@ public sealed class WeaponRenderer : IDisposable
         _gpuBuffers[itemId] = (vao, vbo, ibo, mesh.IndexCount);
     }
 
-    private unsafe uint LoadTextureFromData(byte[]? pngData)
-    {
-        if (pngData == null || pngData.Length == 0)
-        {
-            return CreateFallbackTexture();
-        }
-
-        var image = ImageResult.FromMemory(pngData, ColorComponents.RedGreenBlueAlpha);
-
-        uint tex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture2D, tex);
-
-        int wrapRepeat = (int)TextureWrapMode.Repeat;
-        int filterNearest = (int)TextureMagFilter.Nearest;
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterNearest);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterNearest);
-
-        fixed (byte* ptr = image.Data)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
-                (uint)image.Width, (uint)image.Height, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        _gl.GenerateTextureMipmap(tex);
-        return tex;
-    }
-
-    private unsafe uint CreateFallbackTexture()
-    {
-        uint tex = _gl.GenTexture();
-        _gl.BindTexture(TextureTarget.Texture2D, tex);
-
-        byte[] data = [255, 0, 255, 255];
-        fixed (byte* ptr = data)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, 1, 1, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        return tex;
-    }
-
     private static string? FindIdleAnimation(BbModelData model)
     {
         foreach (var name in model.Animations.Keys)
@@ -614,7 +581,7 @@ public sealed class WeaponRenderer : IDisposable
 
     private string LoadShaderSource(string path)
     {
-        string fullPath = _locator.Resolve(path);
+        string fullPath = ResourceLocator.Resolve(path);
         return File.ReadAllText(fullPath);
     }
 
@@ -627,12 +594,6 @@ public sealed class WeaponRenderer : IDisposable
             _gl.DeleteBuffer(buf.Ibo);
         }
         _gpuBuffers.Clear();
-
-        foreach (var tex in _textures.Values)
-        {
-            _gl.DeleteTexture(tex);
-        }
-        _textures.Clear();
 
         _gl.DeleteProgram(_shaderProgram);
 

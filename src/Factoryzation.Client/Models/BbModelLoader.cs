@@ -14,16 +14,9 @@ using Factoryzation.Engine;
 
 public sealed class BbModelLoader : IModelLoader
 {
-    private readonly ResourceLocator _locator;
-
-    public BbModelLoader(ResourceLocator locator)
-    {
-        _locator = locator;
-    }
-
     public BbModelData Load(string path, int rootGroupIndex = -1)
     {
-        string fullPath = _locator.Resolve(path);
+        string fullPath = ResourceLocator.Resolve(path);
         string json = File.ReadAllText(fullPath);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -77,14 +70,43 @@ public sealed class BbModelLoader : IModelLoader
         model.TextureHeight = res.GetProperty("height").GetInt32();
     }
 
-    private static void ParseTextures(JsonElement root, BbModelData model)
+private static void ParseTextures(JsonElement root, BbModelData model)
     {
         if (!root.TryGetProperty("textures", out var textures) || textures.GetArrayLength() == 0) return;
         var tex = textures[0];
+
         if (tex.TryGetProperty("source", out var source))
         {
             string src = source.GetString() ?? "";
             model.TextureData = DecodeBase64Texture(src);
+        }
+
+        if (tex.TryGetProperty("path", out var pathProp))
+        {
+            string path = pathProp.GetString() ?? "";
+            if (!string.IsNullOrEmpty(path))
+            {
+                model.TextureFilePath = path;
+                model.HasExternalTexture = true;
+            }
+        }
+
+        if (tex.TryGetProperty("folder", out var folderProp))
+        {
+            string folder = folderProp.GetString() ?? "";
+            if (!string.IsNullOrEmpty(folder) && !string.IsNullOrEmpty(model.TextureFilePath))
+            {
+                model.TextureFilePath = folder + "/" + model.TextureFilePath;
+            }
+        }
+
+        if (tex.TryGetProperty("namespace", out var nsProp))
+        {
+            string ns = nsProp.GetString() ?? "";
+            if (!string.IsNullOrEmpty(ns) && !string.IsNullOrEmpty(model.TextureFilePath))
+            {
+                model.TextureFilePath = ns + ":" + model.TextureFilePath;
+            }
         }
     }
 

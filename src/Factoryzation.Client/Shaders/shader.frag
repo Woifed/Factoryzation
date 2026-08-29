@@ -15,6 +15,9 @@ uniform vec4 uAtmosphereColor;
 uniform float uAtmosphereDistance;
 uniform vec3 uCameraPos;
 uniform sampler2D uAtlas;
+// Standalone texture for baked block models (crystal): selected when UV2
+// holds the (-1,-1) marker - see CrystalMeshStrategy.
+uniform sampler2D uModelTex;
 uniform int uIsOpaque;
 uniform float uTime;
 uniform float uAmbient;
@@ -192,7 +195,10 @@ float causticNoise(vec2 uv, float t) {
 }
 
 void main() {
-    vec4 texColor = texture(uAtlas, fragUV);
+    // UV2 marker (-1,-1) means: UV addresses uModelTex, not the atlas.
+    vec4 texColor = (fragUV2.x < 0.0)
+        ? texture(uModelTex, fragUV)
+        : texture(uAtlas, fragUV);
 
     vec3 normal = normalize(fragNormal);
     vec3 lightDir = normalize(uLightDir.xyz);

@@ -3,6 +3,9 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>Factoryzation.Client</RootNamespace>
+    <!-- Долг: ~130 nullable-предупреждений (CS8602/CS8600) в Game partials.
+         Исправляются постепенно; новые предупреждения всё равно видны в build-логе. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup>

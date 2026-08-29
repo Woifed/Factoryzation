@@ -12,7 +12,7 @@ using Factoryzation.Game.Content;
 
 using Factoryzation.Engine;
 
-public sealed class MenuUI : IDisposable
+public sealed partial class MenuUI : IDisposable
 {
     private readonly GL _gl;
     private readonly uint _hudProgram;
@@ -42,22 +42,6 @@ public sealed class MenuUI : IDisposable
     /// <summary>Имена сохранённых миров для экрана выбора (обновляется при входе на экран).</summary>
     public string[] SavedWorldNames { get; private set; } = Array.Empty<string>();
     private int _worldListScroll;
-
-    /// <summary>Обновить список сохранённых миров с диска.</summary>
-    public void RefreshSavedWorlds()
-    {
-        try
-        {
-            SavedWorldNames = WorldSaveManager.GetSaveNames();
-            Array.Sort(SavedWorldNames, StringComparer.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            SavedWorldNames = Array.Empty<string>();
-        }
-        _worldListScroll = 0;
-    }
-
     // Настройки генерации мира (синхронизированы с превью)
     public float GenFrequency => _preview.Frequency;
     public float GenHeight => _preview.Height;
@@ -90,8 +74,6 @@ public sealed class MenuUI : IDisposable
 
     public GameSettings Settings { get; set; } = new GameSettings();
 
-    private bool _draggingSettingsSlider;
-    private int _draggingSettingsSliderIndex = -1;
 
     private const float SliderMinFreq = 0.001f;
     private const float SliderMaxFreq = 0.02f;
@@ -175,7 +157,7 @@ public sealed class MenuUI : IDisposable
             }
 
             // Клик по миру в списке — загрузить его
-            float listX = -0.35f, listY = -0.45f, listW = 0.70f, rowH = 0.075f;
+            float listX = -0.35f, listW = 0.70f, rowH = 0.075f;
             int visible = GetWorldListVisibleCount();
             for (int i = 0; i < visible; i++)
             {
@@ -352,8 +334,6 @@ public sealed class MenuUI : IDisposable
                     t = MathHelper.Clamp(t, 0f, 1f);
                     Settings.Fov = 60f + t * 60f;
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 0;
                     return true;
                 }
             }
@@ -367,8 +347,6 @@ public sealed class MenuUI : IDisposable
                     Settings.SimulationDistance = (int)(2 + t * 30);
                     Settings.GrassDistance = System.Math.Min(Settings.GrassDistance, Settings.SimulationDistance);
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 1;
                     return true;
                 }
             }
@@ -381,8 +359,6 @@ public sealed class MenuUI : IDisposable
                     t = MathHelper.Clamp(t, 0f, 1f);
                     Settings.MouseSensitivity = 0.05f + t * 0.95f;
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 2;
                     return true;
                 }
             }
@@ -395,8 +371,6 @@ public sealed class MenuUI : IDisposable
                     t = MathHelper.Clamp(t, 0f, 1f);
                     Settings.MasterVolume = t;
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 3;
                     return true;
                 }
             }
@@ -409,8 +383,6 @@ public sealed class MenuUI : IDisposable
                     t = MathHelper.Clamp(t, 0f, 1f);
                     Settings.GrassDistance = (int)(t * Settings.SimulationDistance);
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 5;
                     return true;
                 }
             }
@@ -423,8 +395,6 @@ public sealed class MenuUI : IDisposable
                     t = MathHelper.Clamp(t, 0f, 1f);
                     Settings.LodDistance = (int)(2 + t * 126);
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 4;
                     return true;
                 }
             }
@@ -437,8 +407,6 @@ public sealed class MenuUI : IDisposable
                     t = MathHelper.Clamp(t, 0f, 1f);
                     Settings.WorldSaturation = t * 2f;
                     SettingsChanged = true;
-                    _draggingSettingsSlider = true;
-                    _draggingSettingsSliderIndex = 6;
                     return true;
                 }
             }
@@ -462,8 +430,6 @@ public sealed class MenuUI : IDisposable
 
     public void HandleMouseUp()
     {
-        _draggingSettingsSlider = false;
-        _draggingSettingsSliderIndex = -1;
     }
 
     public void HandleScroll(float delta)
@@ -522,42 +488,6 @@ public sealed class MenuUI : IDisposable
         // fallback — добавить случайный суффикс
         return $"{baseName} {Random.Shared.Next(1000, 9999)}";
     }
-
-    private const int WorldListMaxVisible = 12;
-    private int GetWorldListVisibleCount()
-        => System.Math.Min(WorldListMaxVisible, SavedWorldNames.Length - _worldListScroll);
-
-    private void ApplySliderValue(int index, float value)
-    {
-        switch (index)
-        {
-            case 0: _preview.Frequency = value; break;
-            case 1: _preview.Height = value; break;
-            case 2: GenCaveScale = value; _preview.CavesEnabled = value > 0f; break;
-            case 3: _preview.Persistence = value; break;
-            case 4: _preview.Lacunarity = value; break;
-            case 5: _preview.SeaLevel = (int)value; break;
-            case 6: _preview.Octaves = (int)value; break;
-        }
-    }
-
-    private unsafe void DrawModeButton(string text, float x, float y, float w, float h, bool selected, float time)
-    {
-        float r = selected ? 0.3f : 0.18f;
-        float g = selected ? 0.5f : 0.18f;
-        float b = selected ? 0.8f : 0.22f;
-        float pulse = selected ? MathF.Sin(time * 3f) * 0.02f : 0f;
-
-        _text.DrawQuad(x, y, w, h, r * 0.7f, g * 0.7f, b * 0.7f, 0.9f);
-        _text.DrawQuad(x + 0.003f, y + 0.003f, w - 0.006f, h - 0.006f, r + pulse, g + pulse, b + pulse, 0.95f);
-
-        float textScale = 0.010f;
-        float textWidth = TextHelper.MeasureWidth(text, textScale);
-        float textX = x + (w - textWidth) / 2f;
-        float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;
-        _text.DrawText(text, textX, textY, textScale, 1f, 1f, 1f);
-    }
-
     private static bool HitTest(float nx, float ny, float x, float y, float w, float h)
     {
         return nx >= x && nx <= x + w && ny >= y && ny <= y + h;
@@ -626,64 +556,6 @@ public sealed class MenuUI : IDisposable
         string help2 = "F1 - MOUSE   F3 - FPS   F11 - FULLSCREEN";
         _text.DrawText(help2, -TextHelper.MeasureWidth(help2, helpScale) / 2f, -0.42f, helpScale, 0.4f, 0.4f, 0.5f);
     }
-
-    private unsafe void RenderWorldSelect(float time)
-    {
-        string header = "SELECT WORLD";
-        float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.65f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
-
-        // Панель списка
-        float listX = -0.35f, listW = 0.70f, rowH = 0.075f;
-        float panelTop = 0.52f, panelBottom = -0.52f;
-        _text.DrawQuad(listX - 0.03f, panelBottom, listW + 0.06f, panelTop - panelBottom, 0.15f, 0.15f, 0.2f, 0.8f);
-
-        int visible = GetWorldListVisibleCount();
-        if (SavedWorldNames.Length == 0)
-        {
-            string empty = "NO SAVED WORLDS - CREATE ONE!";
-            float es = 0.010f;
-            _text.DrawText(empty, -TextHelper.MeasureWidth(empty, es) / 2f, 0.05f, es, 0.5f, 0.5f, 0.6f);
-        }
-        else
-        {
-            for (int i = 0; i < visible; i++)
-            {
-                int idx = _worldListScroll + i;
-                if (idx >= SavedWorldNames.Length) break;
-                string name = SavedWorldNames[idx];
-                float rowY = 0.45f - rowH * (i + 1);
-
-                // Подложка строки
-                float pulse = MathF.Sin(time * 3f + i) * 0.01f;
-                _text.DrawQuad(listX, rowY, listW, rowH - 0.008f, 0.20f * 0.7f, 0.35f * 0.7f, 0.55f * 0.7f, 0.9f);
-                _text.DrawQuad(listX + 0.003f, rowY + 0.003f, listW - 0.006f, rowH - 0.014f, 0.20f + pulse, 0.35f + pulse, 0.55f + pulse, 0.95f);
-
-                float nameScale = 0.011f;
-                float textY = rowY + (rowH - 0.008f) / 2f + _text.LineHeight(nameScale) / 2f;
-                // Обрезаем слишком длинные имена
-                string display = name;
-                float maxW = listW - 0.03f;
-                while (display.Length > 1 && TextHelper.MeasureWidth(display, nameScale) > maxW)
-                    display = display.Substring(0, display.Length - 1);
-                if (display.Length < name.Length)
-                    display = display.Substring(0, System.Math.Max(1, display.Length - 2)) + "..";
-                _text.DrawText(display, listX + 0.015f, textY, nameScale, 0.95f, 0.95f, 0.95f);
-            }
-
-            // Индикатор скролла
-            if (SavedWorldNames.Length > WorldListMaxVisible)
-            {
-                string scrollHint = $"{_worldListScroll + 1}-{System.Math.Min(_worldListScroll + WorldListMaxVisible, SavedWorldNames.Length)} / {SavedWorldNames.Length}";
-                float shScale = 0.008f;
-                _text.DrawText(scrollHint, -TextHelper.MeasureWidth(scrollHint, shScale) / 2f, -0.48f, shScale, 0.5f, 0.5f, 0.6f);
-            }
-        }
-
-        DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
-        DrawButton("CREATE", 0.1f, -0.7f, 0.25f, 0.07f, 0.3f, 0.6f, 0.3f, time);
-    }
-
     // ==================================================================
     //  Раскладка экрана создания мира (единый источник для рендера и хит-тестов)
     // ==================================================================
@@ -731,375 +603,6 @@ public sealed class MenuUI : IDisposable
         public const float CreateBtnW = 0.60f;
         public const float BigBtnH = 0.09f;
     }
-
-    private unsafe void RenderCreateWorld(float time)
-    {
-        string header = "CREATE WORLD";
-        float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f,
-            CreateWorldLayout.PanelTop - 0.02f, headerScale, 0.9f, 0.9f, 0.9f);
-
-        // Общая панель
-        _text.DrawQuad(CreateWorldLayout.PanelLeft - 0.02f, CreateWorldLayout.PanelBottom - 0.02f,
-            (CreateWorldLayout.PanelRight - CreateWorldLayout.PanelLeft) + 0.04f,
-            (CreateWorldLayout.PanelTop - CreateWorldLayout.PanelBottom) + 0.04f,
-            0.15f, 0.15f, 0.2f, 0.8f);
-
-        // --- Превью (автоматически обновляется при изменении параметров) ---
-        UpdatePreviewTexture();
-
-        float px = CreateWorldLayout.PreviewX;
-        float pTop = CreateWorldLayout.PreviewTop;
-        float pSize = CreateWorldLayout.PreviewSize;
-
-        string previewLabel = "PREVIEW";
-        float plScale = 0.008f;
-        _text.DrawText(previewLabel,
-            px + (pSize - TextHelper.MeasureWidth(previewLabel, plScale)) / 2f,
-            CreateWorldLayout.PreviewLabelY, plScale, 0.5f, 0.5f, 0.6f);
-
-        _text.DrawQuad(px - 0.005f, pTop - pSize - 0.005f, pSize + 0.01f, pSize + 0.01f, 0.1f, 0.1f, 0.1f, 1f);
-        _gl.BindTexture(TextureTarget.Texture2D, _previewTexture);
-        DrawTexturedQuad(px, pTop - pSize, pSize, pSize);
-        _gl.BindTexture(TextureTarget.Texture2D, 0);
-
-        // --- Игровой режим ---
-        string modeLabel = "GAME MODE";
-        float modeLabelScale = 0.008f;
-        _text.DrawText(modeLabel, CreateWorldLayout.SliderPanelX,
-            CreateWorldLayout.ModeButtons[0].Y + CreateWorldLayout.ModeBtnH + 0.03f,
-            modeLabelScale, 0.6f, 0.6f, 0.7f);
-
-        DrawModeButton("SURVIVAL",
-            CreateWorldLayout.ModeButtons[0].X, CreateWorldLayout.ModeButtons[0].Y,
-            CreateWorldLayout.ModeBtnW, CreateWorldLayout.ModeBtnH,
-            SelectedGameMode == GameMode.Survival, time);
-        DrawModeButton("CREATIVE",
-            CreateWorldLayout.ModeButtons[1].X, CreateWorldLayout.ModeButtons[1].Y,
-            CreateWorldLayout.ModeBtnW, CreateWorldLayout.ModeBtnH,
-            SelectedGameMode == GameMode.Creative, time);
-
-        // --- Имя мира ---
-        string nameLabel = "WORLD NAME";
-        float nameLabelScale = 0.008f;
-        _text.DrawText(nameLabel, CreateWorldLayout.NameField.X,
-            CreateWorldLayout.NameField.Y + CreateWorldLayout.FieldH + 0.03f,
-            nameLabelScale, 0.6f, 0.6f, 0.7f);
-        DrawInputField(NameInput,
-            CreateWorldLayout.NameField.X, CreateWorldLayout.NameField.Y,
-            CreateWorldLayout.NameFieldW, CreateWorldLayout.FieldH, NameFocused);
-
-        // --- Seed (поле + кнопка RND) ---
-        string seedLabel = "SEED";
-        float seedLabelScale = 0.008f;
-        _text.DrawText(seedLabel, CreateWorldLayout.SeedField.X,
-            CreateWorldLayout.SeedField.Y + CreateWorldLayout.FieldH + 0.03f,
-            seedLabelScale, 0.6f, 0.6f, 0.7f);
-        DrawInputField(SeedInput,
-            CreateWorldLayout.SeedField.X, CreateWorldLayout.SeedField.Y,
-            CreateWorldLayout.SeedFieldW, CreateWorldLayout.FieldH, SeedFocused);
-        DrawButton("RND",
-            CreateWorldLayout.RndButton.X, CreateWorldLayout.RndButton.Y,
-            CreateWorldLayout.RndBtnW, CreateWorldLayout.FieldH,
-            0.45f, 0.45f, 0.6f, time);
-
-        // --- Слайдеры генерации ---
-        string[] sliderLabels = ["FREQUENCY", "HEIGHT", "CAVES", "PERSISTENCE", "LACUNARITY", "SEA LEVEL", "OCTAVES"];
-        float[] sliderVals = [_preview.Frequency, _preview.Height, GenCaveScale, _preview.Persistence, _preview.Lacunarity, (float)_preview.SeaLevel, (float)_preview.Octaves];
-        float[] sliderMins = [SliderMinFreq, SliderMinHeight, SliderMinCave, SliderMinPersistence, SliderMinLacunarity, SliderMinSeaLevel, SliderMinOctaves];
-        float[] sliderMaxs = [SliderMaxFreq, SliderMaxHeight, SliderMaxCave, SliderMaxPersistence, SliderMaxLacunarity, SliderMaxSeaLevel, SliderMaxOctaves];
-
-        for (int i = 0; i < sliderLabels.Length; i++)
-        {
-            float sliderY = CreateWorldLayout.SliderTop - i * CreateWorldLayout.SliderStep;
-
-            float labelScale = 0.008f;
-            _text.DrawText(sliderLabels[i], CreateWorldLayout.SliderPanelX, sliderY + 0.035f,
-                labelScale, 0.6f, 0.6f, 0.7f);
-
-            // Трек
-            _text.DrawQuad(CreateWorldLayout.SliderTrackX, sliderY - CreateWorldLayout.SliderBarH / 2f,
-                CreateWorldLayout.SliderTrackW, CreateWorldLayout.SliderBarH,
-                0.18f, 0.18f, 0.22f, 1f);
-
-            float t = (sliderVals[i] - sliderMins[i]) / (sliderMaxs[i] - sliderMins[i]);
-            t = MathHelper.Clamp(t, 0f, 1f);
-
-            // Заполненная часть
-            _text.DrawQuad(CreateWorldLayout.SliderTrackX, sliderY - CreateWorldLayout.SliderBarH / 2f,
-                CreateWorldLayout.SliderTrackW * t, CreateWorldLayout.SliderBarH,
-                0.3f, 0.5f, 0.8f, 1f);
-
-            // Ручка
-            _text.DrawQuad(CreateWorldLayout.SliderTrackX + CreateWorldLayout.SliderTrackW * t - 0.008f,
-                sliderY - CreateWorldLayout.SliderBarH / 2f - 0.009f,
-                0.016f, CreateWorldLayout.SliderBarH + 0.018f,
-                0.9f, 0.9f, 0.9f, 1f);
-
-            // Значение
-            string valText = FormatSliderValue(i, sliderVals[i]);
-            _text.DrawText(valText, CreateWorldLayout.SliderValueX, sliderY + 0.01f,
-                0.009f, 0.8f, 0.8f, 0.8f);
-        }
-
-        // Разделитель между левой колонкой и превью
-        _text.DrawQuad(0.08f, CreateWorldLayout.PanelBottom + 0.14f, 0.002f,
-            (CreateWorldLayout.PanelTop - CreateWorldLayout.PanelBottom) - 0.14f,
-            0.35f, 0.35f, 0.45f, 0.6f);
-
-        DrawButton("BACK",
-            CreateWorldLayout.BackBtn.X, CreateWorldLayout.BackBtn.Y,
-            CreateWorldLayout.BigBtnW, CreateWorldLayout.BigBtnH,
-            0.4f, 0.4f, 0.5f, time);
-        DrawButton("CREATE WORLD",
-            CreateWorldLayout.CreateBtn.X, CreateWorldLayout.CreateBtn.Y,
-            CreateWorldLayout.CreateBtnW, CreateWorldLayout.BigBtnH,
-            0.2f, 0.6f, 0.3f, time);
-    }
-
-    private unsafe void RenderMultiplayerConnect(float time)
-    {
-        string header = "MULTIPLAYER";
-        float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.65f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
-
-        _text.DrawQuad(-0.38f, -0.5f, 0.76f, 1.0f, 0.15f, 0.15f, 0.2f, 0.8f);
-
-        float labelScale = 0.009f;
-        _text.DrawText("IP ADDRESS", -0.35f, 0.16f, labelScale, 0.6f, 0.6f, 0.7f);
-
-        DrawInputField(ConnectIp, -0.35f, 0.02f, 0.7f, 0.09f, ConnectIpFocused);
-
-        _text.DrawText("PORT", -0.35f, 0.05f, labelScale, 0.6f, 0.6f, 0.7f);
-
-        DrawInputField(ConnectPort, -0.35f, -0.09f, 0.7f, 0.09f, ConnectPortFocused);
-
-        DrawButton("CONNECT", -0.2f, -0.3f, 0.4f, 0.09f, 0.3f, 0.6f, 0.3f, time);
-        DrawButton("HOST GAME", -0.2f, -0.42f, 0.4f, 0.09f, 0.4f, 0.4f, 0.7f, time);
-
-        if (!string.IsNullOrEmpty(MultiplayerStatus))
-        {
-            float statusScale = 0.009f;
-            _text.DrawText(MultiplayerStatus, -TextHelper.MeasureWidth(MultiplayerStatus, statusScale) / 2f, -0.55f, statusScale, 0.9f, 0.7f, 0.4f);
-        }
-
-        DrawButton("BACK", -0.35f, -0.7f, 0.25f, 0.07f, 0.4f, 0.4f, 0.5f, time);
-    }
-
-	private unsafe void RenderPauseMenu(float time)
-	{
-		_text.DrawQuad(-1f, -1f, 2f, 2f, 0f, 0f, 0f, 0.5f);
-
-		string title = "PAUSED";
-		float titleScale = 0.024f;
-		float titleWidth = TextHelper.MeasureWidth(title, titleScale);
-		_text.DrawText(title, -titleWidth / 2f, 0.35f + _text.LineHeight(titleScale) / 2f, titleScale, 0.9f, 0.9f, 0.9f);
-
-		DrawButton("RESUME", -0.18f, 0.06f, 0.36f, 0.09f, 0.2f, 0.6f, 0.3f, time);
-		DrawButton("SETTINGS", -0.18f, -0.06f, 0.36f, 0.09f, 0.4f, 0.4f, 0.8f, time);
-		DrawButton("EXIT", -0.18f, -0.18f, 0.36f, 0.09f, 0.6f, 0.2f, 0.2f, time);
-	}
-
-    private unsafe void RenderSettings(float time)
-    {
-        string header = "GRAPHICS SETTINGS";
-        float headerScale = 0.022f;
-        _text.DrawText(header, -TextHelper.MeasureWidth(header, headerScale) / 2f, 0.75f + _text.LineHeight(headerScale) / 2f, headerScale, 0.9f, 0.9f, 0.9f);
-
-        float panelX = -0.4f;
-        float rowStartY = 0.55f;
-        float rowGap = 0.11f;
-        float rowH = 0.09f;
-        float sliderX = 0.12f;
-        float sliderW = 0.45f;
-        float labelScale = 0.01f;
-        float valScale = 0.009f;
-
-        // Row 0: VSync
-        {
-            float ry = rowStartY;
-            _text.DrawText("VSYNC", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawToggle(sliderX, ry, 0.14f, rowH, Settings.VSync, time);
-        }
-        // Row 1: FOV
-        {
-            float ry = rowStartY - rowGap;
-            _text.DrawText("FOV", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.Fov - 60f) / 60f);
-            string valText = $"{Settings.Fov:F0}";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-        // Row 2: Render Distance
-        {
-            float ry = rowStartY - 2 * rowGap;
-            _text.DrawText("SIM DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.SimulationDistance - 2f) / 30f);
-            string valText = $"{Settings.SimulationDistance} chunks";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-        // Row 3: Mouse Sensitivity
-        {
-            float ry = rowStartY - 3 * rowGap;
-            _text.DrawText("MOUSE SENS.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.MouseSensitivity - 0.05f) / 0.95f);
-            string valText = $"{Settings.MouseSensitivity:F2}";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-        // Row 4: Master Volume
-        {
-            float ry = rowStartY - 4 * rowGap;
-            _text.DrawText("MASTER VOLUME", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, Settings.MasterVolume);
-            string valText = $"{(int)(Settings.MasterVolume * 100)}%";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-        // Row 5: Grass Distance
-        {
-            float ry = rowStartY - 5 * rowGap;
-            _text.DrawText("GRASS DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            float maxDist = System.Math.Max(1, Settings.SimulationDistance);
-            DrawSlider(sliderX, ry, sliderW, rowH, (float)Settings.GrassDistance / maxDist);
-            string valText = Settings.GrassDistance == 0 ? "OFF" : $"{Settings.GrassDistance} chunks";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-        // Row 6: LOD Distance
-        {
-            float ry = rowStartY - 6 * rowGap;
-            _text.DrawText("LOD DIST.", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, (Settings.LodDistance - 2f) / 126f);
-            string valText = $"{Settings.LodDistance} chunks";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-        // Row 7: World Saturation
-        {
-            float ry = rowStartY - 7 * rowGap;
-            _text.DrawText("SATURATION", panelX + 0.04f, ry + rowH / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 0.8f, 0.8f, 0.9f);
-            DrawSlider(sliderX, ry, sliderW, rowH, Settings.WorldSaturation / 2f);
-            string valText = $"{Settings.WorldSaturation:F1}";
-            _text.DrawText(valText, sliderX + sliderW + 0.02f, ry + rowH / 2f + _text.LineHeight(valScale) / 2f, valScale, 0.9f, 0.9f, 0.9f);
-        }
-
-        DrawButton("BACK", panelX + 0.02f, -0.72f, 0.2f, 0.07f, 0.4f, 0.4f, 0.5f, time);
-        DrawButton("DEFAULTS", panelX + 0.26f, -0.72f, 0.2f, 0.07f, 0.6f, 0.4f, 0.2f, time);
-    }
-
-    private unsafe void DrawToggle(float x, float y, float w, float h, bool value, float time)
-    {
-        float bgR = value ? 0.25f : 0.18f;
-        float bgG = value ? 0.55f : 0.18f;
-        float bgB = value ? 0.35f : 0.22f;
-        _text.DrawQuad(x, y, w, h, bgR * 0.7f, bgG * 0.7f, bgB * 0.7f, 0.9f);
-        _text.DrawQuad(x + 0.003f, y + 0.003f, w - 0.006f, h - 0.006f, bgR, bgG, bgB, 0.95f);
-
-        string label = value ? "ON" : "OFF";
-        float labelScale = 0.01f;
-        float textWidth = TextHelper.MeasureWidth(label, labelScale);
-        _text.DrawText(label, x + (w - textWidth) / 2f, y + h / 2f + _text.LineHeight(labelScale) / 2f, labelScale, 1f, 1f, 1f);
-    }
-
-    private unsafe void DrawSlider(float x, float y, float w, float h, float t)
-    {
-        t = MathHelper.Clamp(t, 0f, 1f);
-        _text.DrawQuad(x, y, w, h, 0.18f, 0.18f, 0.22f, 1f);
-        _text.DrawQuad(x, y, w * t, h, 0.3f, 0.5f, 0.8f, 1f);
-        _text.DrawQuad(x + w * t - 0.008f, y - 0.01f, 0.016f, h + 0.02f, 0.9f, 0.9f, 0.9f, 1f);
-    }
-
-    private unsafe void DrawInputField(string text, float x, float y, float w, float h, bool focused)
-    {
-        float r = focused ? 0.3f : 0.2f;
-        float g = focused ? 0.35f : 0.2f;
-        float b = focused ? 0.45f : 0.25f;
-        _text.DrawQuad(x, y, w, h, r, g, b, 0.95f);
-        string caret = (focused && (int)(DateTime.Now.Ticks / 30000000) % 2 == 0) ? "_" : "";
-        string display = text + caret;
-        float textScale = 0.012f;
-        float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;
-        _text.DrawText(display, x + 0.01f, textY, textScale, 0.95f, 0.95f, 0.95f);
-    }
-
-    private string FormatSliderValue(int index, float value)
-    {
-        return index switch
-        {
-            0 => $"{value:F3}",
-            1 => $"{value:F0}",
-            2 => value <= 0f ? "OFF" : $"{value:F1}",
-            3 => $"{value:F2}",
-            4 => $"{value:F2}",
-            5 => $"{value:F0}",
-            6 => $"{value:F0}",
-            _ => $"{value:F2}"
-        };
-    }
-
-    private unsafe void UpdatePreviewTexture()
-    {
-        if (_previewTextureDirty || _preview.Pixels == null || _preview.IsDirty)
-            _preview.RegenerateIfNeeded();
-
-        _gl.BindTexture(TextureTarget.Texture2D, _previewTexture);
-
-        int wrapRepeat = (int)TextureWrapMode.Repeat;
-        int filterNearest = (int)TextureMagFilter.Nearest;
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, ref wrapRepeat);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, ref filterNearest);
-        _gl.TexParameterI(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, ref filterNearest);
-
-        fixed (byte* ptr = _preview.Pixels)
-        {
-            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba,
-                (uint)WorldPreview.PreviewSize, (uint)WorldPreview.PreviewSize, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
-        }
-
-        _gl.BindTexture(TextureTarget.Texture2D, 0);
-        _previewTextureDirty = false;
-    }
-
-    private unsafe void DrawTexturedQuad(float x, float y, float w, float h)
-    {
-        _gl.UseProgram(_previewProgram);
-        _gl.BindVertexArray(_previewVao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _previewVbo);
-
-        _gl.Uniform1(_previewTextureLoc, 0);
-
-        float[] v = [
-            x, y, 0f, 0f,
-            x + w, y, 1f, 0f,
-            x + w, y + h, 1f, 1f,
-            x, y, 0f, 0f,
-            x + w, y + h, 1f, 1f,
-            x, y + h, 0f, 1f,
-        ];
-        fixed (float* p = v)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(v.Length * sizeof(float)), p, BufferUsageARB.StreamDraw);
-        _gl.VertexAttribPointer(0, 2, VertexAttribPointerType.Float, false, 16, (void*)0);
-        _gl.EnableVertexAttribArray(0);
-        _gl.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, 16, (void*)8);
-        _gl.EnableVertexAttribArray(1);
-        _gl.DrawArrays(PrimitiveType.Triangles, 0, 6);
-
-        _gl.BindVertexArray(_hudVao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _hudVbo);
-        _gl.UseProgram(_hudProgram);
-    }
-
-    private unsafe void DrawButton(string text, float x, float y, float w, float h, float r, float g, float b, float time)
-    {
-        float pulse = MathF.Sin(time * 3f) * 0.02f;
-        _text.DrawQuad(x, y, w, h, r * 0.7f, g * 0.7f, b * 0.7f, 0.9f);
-        _text.DrawQuad(x + 0.005f, y + 0.005f, w - 0.01f, h - 0.01f, r + pulse, g + pulse, b + pulse, 0.95f);
-
-        float textScale = 0.012f;
-        float textWidth = TextHelper.MeasureWidth(text, textScale);
-        float textX = x + (w - textWidth) / 2f;
-        float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;
-        _text.DrawText(text, textX, textY, textScale, 1f, 1f, 1f);
-    }
-
     public void Dispose()
     {
         _gl.DeleteVertexArray(_hudVao);

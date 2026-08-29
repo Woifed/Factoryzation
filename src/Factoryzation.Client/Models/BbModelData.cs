@@ -16,6 +16,8 @@ public sealed class BbModelData
     public int TextureWidth { get; set; }
     public int TextureHeight { get; set; }
     public byte[]? TextureData { get; set; }
+    public string? TextureFilePath { get; set; }
+    public bool HasExternalTexture { get; set; }
     public BbElement[] Elements { get; set; } = [];
     public BbBone[] Bones { get; set; } = [];
     public string[] RootGroupUuids { get; set; } = [];
