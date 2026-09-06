@@ -176,10 +176,20 @@ public partial class VoxelWorld : IDisposable
         return false;
     }
 
+    private static Vector3Int ChunkCoordFromWorld(int wx, int wy, int wz)
+    {
+        return new Vector3Int(
+            (int)MathF.Floor((float)wx / ChunkSize),
+            (int)MathF.Floor((float)wy / ChunkSize),
+            (int)MathF.Floor((float)wz / ChunkSize));
+    }
+
     private ChunkMeshData GenerateChunkMesh(Chunk chunk)
     {
         if (_chunks.TryGetValue(chunk.ChunkCoord, out var current) && current != chunk)
             return new ChunkMeshData { Vertices = [], Indices = [] };
+
+        EnsureFaceNeighborsExist(chunk);
 
         HashSet<(int X, int Y, int Z)> snapshot;
         lock (_exposedLogTopsLock)
@@ -190,19 +200,37 @@ public partial class VoxelWorld : IDisposable
         int ox = (int)chunk.WorldOrigin.X;
         int oy = (int)chunk.WorldOrigin.Y;
         int oz = (int)chunk.WorldOrigin.Z;
+
         // Быстрый резолвер: локальные соседи чанка берутся из массива
         // вокселей напрямую (O(1), без ConcurrentDictionary), межчанковые
-        // границы — через GetBlock. Снижает нагрузку мешера в разы.
+        // границы — из предзагруженных 6 соседей (O(1) lookup). Все 6
+        // гарантированно существуют благодаря EnsureFaceNeighborsExist.
         BlockId LocalGet(int wx, int wy, int wz)
         {
             int lx = wx - ox, ly = wy - oy, lz = wz - oz;
             if ((uint)lx < Chunk.Size && (uint)ly < Chunk.Size && (uint)lz < Chunk.Size)
                 return chunk.GetVoxel(lx, ly, lz);
-            return GetBlock(wx, wy, wz);
+
+            var nc = ChunkCoordFromWorld(wx, wy, wz);
+            if (_chunks.TryGetValue(nc, out var nChunk))
+                return nChunk.GetVoxel(wx - nc.X * ChunkSize, wy - nc.Y * ChunkSize, wz - nc.Z * ChunkSize);
+
+            return BlockId.Air;
         }
         var mesh = ChunkMesher.GenerateMesh(chunk, LocalGet, snapshot, lod);
         mesh.LodLevel = lod;
         return mesh;
+    }
+
+    private void EnsureFaceNeighborsExist(Chunk chunk)
+    {
+        var cc = chunk.ChunkCoord;
+        for (int i = 0; i < NeighborOffsets.Length; i++)
+        {
+            var nc = cc + NeighborOffsets[i];
+            if (!_chunks.ContainsKey(nc))
+                GetOrCreateChunk(nc);
+        }
     }
 
     public int GetLod(Vector3Int coord)
