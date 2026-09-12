@@ -25,6 +25,7 @@ public sealed class Chat
 {
     public bool IsOpen { get; private set; }
     public string Input { get; private set; } = "";
+    public int CursorPos { get; private set; }
 
     private readonly List<ChatMessage> _messages = new();
     private const int MaxInputLength = 100;
@@ -35,24 +36,84 @@ public sealed class Chat
     public void Open()
     {
         IsOpen = true;
+        CursorPos = 0;
     }
 
     public void Close()
     {
         IsOpen = false;
         Input = "";
+        CursorPos = 0;
     }
 
     public void AppendChar(char c)
     {
         if (Input.Length < MaxInputLength)
-            Input += c;
+        {
+            Input = Input.Insert(CursorPos, c.ToString());
+            CursorPos++;
+        }
     }
 
     public void Backspace()
     {
-        if (Input.Length > 0)
-            Input = Input.Substring(0, Input.Length - 1);
+        if (CursorPos > 0)
+        {
+            Input = Input.Remove(CursorPos - 1, 1);
+            CursorPos--;
+        }
+    }
+
+    public void MoveCursorLeft()
+    {
+        if (CursorPos > 0) CursorPos--;
+    }
+
+    public void MoveCursorRight()
+    {
+        if (CursorPos < Input.Length) CursorPos++;
+    }
+
+    public void MoveCursorLeftWord()
+    {
+        if (CursorPos == 0) return;
+        int pos = CursorPos - 1;
+        while (pos > 0 && char.IsWhiteSpace(Input[pos])) pos--;
+        if (pos > 0 && char.IsLetterOrDigit(Input[pos]))
+            while (pos > 0 && char.IsLetterOrDigit(Input[pos - 1])) pos--;
+        else if (pos > 0)
+            while (pos > 0 && !char.IsLetterOrDigit(Input[pos - 1]) && !char.IsWhiteSpace(Input[pos - 1])) pos--;
+        CursorPos = pos;
+    }
+
+    public void MoveCursorRightWord()
+    {
+        if (CursorPos >= Input.Length) return;
+        int pos = CursorPos;
+        while (pos < Input.Length && char.IsWhiteSpace(Input[pos])) pos++;
+        if (pos < Input.Length && char.IsLetterOrDigit(Input[pos]))
+            while (pos < Input.Length && char.IsLetterOrDigit(Input[pos])) pos++;
+        else if (pos < Input.Length)
+            while (pos < Input.Length && !char.IsLetterOrDigit(Input[pos]) && !char.IsWhiteSpace(Input[pos])) pos++;
+        CursorPos = pos;
+    }
+
+    public void BackspaceWord()
+    {
+        int oldPos = CursorPos;
+        MoveCursorLeftWord();
+        if (CursorPos < oldPos)
+            Input = Input.Remove(CursorPos, oldPos - CursorPos);
+    }
+
+    public void MoveCursorHome()
+    {
+        CursorPos = 0;
+    }
+
+    public void MoveCursorEnd()
+    {
+        CursorPos = Input.Length;
     }
 
     public void SetInput(string newInput)
@@ -61,12 +122,14 @@ public sealed class Chat
         if (newInput.Length > MaxInputLength)
             newInput = newInput.Substring(0, MaxInputLength);
         Input = newInput;
+        CursorPos = newInput.Length;
     }
 
     public string Submit()
     {
         string submittedText = Input;
         Input = "";
+        CursorPos = 0;
         IsOpen = false;
         return submittedText;
     }

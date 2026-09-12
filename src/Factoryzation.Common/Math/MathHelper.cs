@@ -6,6 +6,7 @@ namespace Factoryzation.Common.Math;
 public static class MathHelper
 {
     public const float Deg2Rad = MathF.PI / 180f;
+    public const float Rad2Deg = 180f / MathF.PI;
 
     public static float Clamp(float value, float min, float max)
         => MathF.Max(min, MathF.Min(max, value));

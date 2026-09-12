@@ -471,6 +471,8 @@ public partial class Game : IDisposable
 			_blockModelRenderer = new BlockModelRenderer(textureRegistry);
 			_blockModelRenderer.Initialize(_gl);
 			_blockModelRenderer.RegisterBlockModel(BlockId.Lantern, "Models/CrystalLanternUp.bbmodel");
+			_portalRenderer = new PortalRenderer();
+			_portalRenderer.Initialize(_gl);
 			ItemData[] allItems = ItemRegistry.GetAllItems();
 			for (int i = 0; i < allItems.Length; i++)
 			{
@@ -626,6 +628,7 @@ public partial class Game : IDisposable
 		_openScrollOffset = 0;
 		_weaponRenderer?.LoadWeapon(ItemId.MP5, "Models/mp5_bb.bbmodel");
 		_weaponRenderer?.LoadWeapon(ItemId.Spear, "Models/Spear.bbmodel");
+		_weaponRenderer?.LoadWeapon(ItemId.PortalGun, "Models/Spear.bbmodel");
 		_weaponRenderer?.SetWeaponOffset(ItemId.MP5, new ModelOffset
 		{
 			Position = new Vector3(0.37000006f, -0.57000005f, -0.95999956f),
@@ -638,10 +641,14 @@ public partial class Game : IDisposable
 			Rotation = Vector3.Zero,
 			Scale = Vector3.One
 		});
+		_weaponRenderer?.SetWeaponOffset(ItemId.PortalGun, new ModelOffset
+		{
+			Position = new Vector3(0.25f, -0.25f, -0.5f),
+			Rotation = Vector3.Zero,
+			Scale = Vector3.One
+		});
 		if (mode == GameMode.Creative && !isClientMultiplayer)
 		{
-			// Стартовый набор креатива выдаёт СЕРВЕР (SetupPlayerInventory →
-			// снапшот). Клиент мультиплеера не создаёт предметы сам.
 			_inventory.SetHotbarBlocks(new BlockId[9]
 			{
 				BlockId.Dustone,
@@ -655,6 +662,7 @@ public partial class Game : IDisposable
 				BlockId.DoorDown
 			});
 			_inventory.SetSlotItem(0, ItemId.MP5);
+			_inventory.SetSlotItem(1, ItemId.PortalGun);
 		}
 		else
 		{
@@ -1518,6 +1526,9 @@ public partial class Game : IDisposable
 				UpdateWeapon(frameDt);
 				UpdateCombatState(frameDt);
 				BulletHoles.Update(frameDt);
+				UpdatePortalCooldown(frameDt);
+				CheckPortalWalkthrough();
+				ProcessPortalTeleports();
 			}
 			_profiler.Mark("Update.MiningWeaponCombat");
 		}
@@ -1590,6 +1601,7 @@ public partial class Game : IDisposable
 		_tracerRenderer?.Dispose();
 		_droppedItemRenderer?.Dispose();
 		_blockModelRenderer?.Dispose();
+		_portalRenderer?.Dispose();
 		_menu?.Dispose();
 		_inputContext?.Dispose();
 	}

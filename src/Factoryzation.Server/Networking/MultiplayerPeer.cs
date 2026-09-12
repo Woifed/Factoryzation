@@ -76,6 +76,8 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
     private readonly ConcurrentQueue<GameModeRequestPacket> _incomingGameModeRequests = new();
     // Хост → клиент: авторитетные режимы игроков.
     private readonly ConcurrentQueue<GameModeSetPacket> _incomingGameModeSets = new();
+    // Клиент → хост: запрос телепорта через портал.
+    private readonly ConcurrentQueue<PortalTeleportPacket> _incomingPortalTeleports = new();
     // Клиент → хост: операции над своим инвентарём (с атрибуцией peer'а).
     private readonly ConcurrentQueue<(int PlayerId, InventoryActionPacket Action)> _incomingInventoryActions = new();
     // Хост → клиент: авторитетные снапшоты инвентаря (персональные).
@@ -662,6 +664,24 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
             _hostPeer.Send(w, DeliveryMethod.ReliableUnordered);
     }
 
+    public void SendPortalTeleport(PortalTeleportPacket teleport)
+    {
+        if (LocalPlayerId < 0) return;
+        if (_isHost)
+        {
+            _incomingPortalTeleports.Enqueue(teleport);
+            return;
+        }
+        var w = new NetDataWriter();
+        w.Put((byte)PacketType.PortalTeleport);
+        using var msw = new MemoryStream();
+        using var bww = new BinaryWriter(msw);
+        teleport.Serialize(bww);
+        w.Put(msw.ToArray());
+        if (_hostPeer != null)
+            _hostPeer.Send(w, DeliveryMethod.ReliableOrdered);
+    }
+
     /// <summary>
     /// Хост: рассылает выстрел всем подключённым клиентам (кроме стрелка),
     /// сдвигая origin на персональный offset каждого получателя.
@@ -817,6 +837,8 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
 
     public bool TryDequeueChunkData(out ChunkDataPacket chunk) => _incomingChunks.TryDequeue(out chunk);
 
+    public bool TryDequeuePortalTeleport(out PortalTeleportPacket teleport) => _incomingPortalTeleports.TryDequeue(out teleport);
+
     public void Dispose()
     {
         _obfuscator.Dispose();
@@ -852,7 +874,8 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
         InventorySnapshot = 21,
         InventoryAction = 22,
         ItemPickup = 23,
-        ItemRemove = 24
+        ItemRemove = 24,
+        PortalTeleport = 25
     }
 
     public void OnPeerConnected(NetPeer peer)
@@ -1278,6 +1301,26 @@ public sealed class MultiplayerPeer : IDisposable, INetEventListener
             {
                 if (_isHost) return;
                 _incomingItemRemoves.Enqueue(reader.GetInt());
+                return;
+            }
+            if (type == PacketType.PortalTeleport)
+            {
+                var data = reader.GetRemainingBytes();
+                using var ms = new MemoryStream(data);
+                using var br = new BinaryReader(ms);
+                var teleport = PortalTeleportPacket.Deserialize(br);
+                if (_isHost)
+                {
+                    if (!_peerIds.TryGetValue(peer, out int pid) || pid != teleport.PlayerId)
+                        return;
+                    if (IsPlayerDead(pid))
+                        return;
+                    _incomingPortalTeleports.Enqueue(teleport);
+                }
+                else
+                {
+                    _incomingPortalTeleports.Enqueue(teleport);
+                }
                 return;
             }
 			if (type == PacketType.ChunkData)

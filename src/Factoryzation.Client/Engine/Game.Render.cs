@@ -313,6 +313,7 @@ public partial class Game
 					_renderer.RenderDeathVignette(0.55f);
 				}
 				_tracerRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
+				_portalRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
 				_weaponRenderer?.Render(playerMatrices.View, playerMatrices.Projection);
 				_gpuProfiler?.End();
 				float miningTime = 0f;
@@ -354,7 +355,7 @@ public partial class Game
 			}
 		string[] suggestions = ((_chat.IsOpen && _chat.Input.StartsWith("/")) ? ChatCommands.GetSuggestions(_chat.Input) : Array.Empty<string>());
 		int selectedIndex = ((suggestions.Length != 0) ? System.Math.Clamp(_chatSuggestionIndex, 0, suggestions.Length - 1) : 0);
-		_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, suggestions, selectedIndex);
+		_renderer.RenderChat(_chat.Messages, _chat.IsOpen, _chat.Input, _totalTime, _chat.CursorPos, suggestions, selectedIndex);
 		_gpuProfiler?.End();
 		if (_gameState == GameState.Paused || _gameState == GameState.Settings)
 		{

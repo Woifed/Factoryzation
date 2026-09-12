@@ -44,6 +44,20 @@ public partial class Game
 		CameraSyncSystem.AimActive = holdingWeapon && rightDown;
 		if (holdingWeapon && _weaponRenderer != null)
 		{
+			if (IsHoldingPortalGun())
+			{
+				if (leftClicked)
+				{
+					HandlePortalGunLeftClick();
+					_fireCooldown = 0.3f;
+				}
+				if (rightClicked)
+				{
+					HandlePortalGunRightClick();
+					_fireCooldown = 0.3f;
+				}
+				return;
+			}
 			HandleWeaponActions(deltaTime, leftDown, leftClicked, rightDown, rightClicked);
 			return;
 		}

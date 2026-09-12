@@ -33,6 +33,13 @@ public partial class Game
 		return category == ItemCategory.Weapon || category == ItemCategory.Gun;
 	}
 
+	private bool IsHoldingPortalGun()
+	{
+		if (_inventory == null || !_inventory.IsItem(_selectedSlot))
+			return false;
+		return _inventory.GetItem(_selectedSlot) == ItemId.PortalGun;
+	}
+
     private float GetHeldWeaponAttackSpeed()
     {
         if (_inventory == null || !_inventory.IsItem(_selectedSlot))

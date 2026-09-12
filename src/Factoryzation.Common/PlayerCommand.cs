@@ -633,3 +633,36 @@ public readonly struct GameModeSetPacket
         Mode = mode;
     }
 }
+
+public readonly struct PortalTeleportPacket
+{
+    public readonly int PlayerId;
+    public readonly Vector3 Destination;
+    public readonly Vector3 Velocity;
+
+    public PortalTeleportPacket(int playerId, Vector3 destination, Vector3 velocity)
+    {
+        PlayerId = playerId;
+        Destination = destination;
+        Velocity = velocity;
+    }
+
+    public void Serialize(BinaryWriter writer)
+    {
+        writer.Write(PlayerId);
+        writer.Write(Destination.X);
+        writer.Write(Destination.Y);
+        writer.Write(Destination.Z);
+        writer.Write(Velocity.X);
+        writer.Write(Velocity.Y);
+        writer.Write(Velocity.Z);
+    }
+
+    public static PortalTeleportPacket Deserialize(BinaryReader reader)
+    {
+        int id = reader.ReadInt32();
+        var dest = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        var vel = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        return new PortalTeleportPacket(id, dest, vel);
+    }
+}

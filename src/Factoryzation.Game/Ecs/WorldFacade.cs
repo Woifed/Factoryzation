@@ -181,6 +181,12 @@ public sealed class WorldFacade : IDisposable
         return e.Get<CPosition>().Value;
     }
 
+    public Vector3 GetPlayerVelocity(int playerId)
+    {
+        if (!_players.TryGetValue(playerId, out var e) || !e.IsAlive()) return Vector3.Zero;
+        return e.Get<CVelocity>().Value;
+    }
+
     public void SetPlayerInput(CMoveInput input)
     {
         if (!_playerEntity.IsAlive()) return;

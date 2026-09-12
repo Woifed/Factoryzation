@@ -7,7 +7,8 @@ public enum ItemId : ushort
 {
     None = 0,
     MP5 = 1,
-    Spear = 2
+    Spear = 2,
+    PortalGun = 3
 }
 
 public enum ItemCategory : byte
@@ -79,6 +80,16 @@ public static class ItemRegistry
             ItemCategory.Weapon,
             damage: 8f,
             attackSpeed: 4f,
+            maxStack: 1
+        ));
+
+        Register(new ItemData(
+            ItemId.PortalGun,
+            "PortalGun",
+            "Models/Spear.bbmodel",
+            ItemCategory.Gun,
+            damage: 0f,
+            attackSpeed: 2f,
             maxStack: 1
         ));
     }

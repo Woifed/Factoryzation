@@ -17,7 +17,7 @@ internal sealed partial class HudRenderer : IDisposable
 {
 
 
-    public unsafe void RenderChat(IReadOnlyList<ChatMessage> messages, bool open, string input, float currentTime, string[] suggestions = null, int selectedIndex = 0)
+    public unsafe void RenderChat(IReadOnlyList<ChatMessage> messages, bool open, string input, float currentTime, int cursorPos, string[] suggestions = null, int selectedIndex = 0)
     {
         if (!open && (messages == null || messages.Count == 0))
             return;
@@ -78,14 +78,28 @@ internal sealed partial class HudRenderer : IDisposable
         if (open)
         {
             bool blink = (int)(currentTime * 2f) % 2 == 0;
-            string caret = blink ? "_" : " ";
-            _text.DrawText("> " + input + caret, x, baseY, px, 1f, 1f, 1f);
+            string before = input.Substring(0, cursorPos);
+            string after = cursorPos < input.Length ? input.Substring(cursorPos) : "";
+            string prefix = "> " + before;
+            float prefixW = TextHelper.MeasureWidth(prefix, px);
+            if (blink)
+            {
+                _text.DrawText(prefix + "_", x, baseY, px, 1f, 1f, 1f);
+                if (after.Length > 0)
+                    _text.DrawText(after, x + prefixW + TextHelper.MeasureWidth("_", px), baseY, px, 1f, 1f, 1f);
+            }
+            else
+            {
+                _text.DrawText(prefix, x, baseY, px, 1f, 1f, 1f);
+                if (after.Length > 0)
+                    _text.DrawText(" " + after, x + prefixW, baseY, px, 1f, 1f, 1f);
+            }
         }
 
         if (sugCount > 0)
         {
             float rowH = lineH + lineGap;
-            float caretX = x + TextHelper.MeasureWidth("> " + input, px);
+            float caretX = x + TextHelper.MeasureWidth("> " + input.Substring(0, cursorPos), px);
             float maxLabelW = 0f;
             string[] disp = new string[sugCount];
             for (int s = 0; s < sugCount; s++)

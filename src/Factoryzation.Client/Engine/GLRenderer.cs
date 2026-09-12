@@ -381,9 +381,9 @@ public sealed class GLRenderer : IDisposable
         _hudRenderer!.RenderInventory(playerStorage, openStorage, time, openScrollOffset, heldBlock, heldItem, heldCount, mouseScreenX, mouseScreenY, screenW, screenH, dragStorage, dragPreview);
     }
 
-    public void RenderChat(IReadOnlyList<ChatMessage> messages, bool open, string input, float currentTime, string[] suggestions = null, int selectedIndex = 0)
+    public void RenderChat(IReadOnlyList<ChatMessage> messages, bool open, string input, float currentTime, int cursorPos, string[] suggestions = null, int selectedIndex = 0)
     {
-        _hudRenderer!.RenderChat(messages, open, input, currentTime, suggestions, selectedIndex);
+        _hudRenderer!.RenderChat(messages, open, input, currentTime, cursorPos, suggestions, selectedIndex);
     }
 
     public void RenderFps(int fps, Vector3 playerPos, int chunkCount, float dayTime, float speed)

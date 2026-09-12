@@ -225,11 +225,23 @@ public partial class VoxelWorld : IDisposable
     private void EnsureFaceNeighborsExist(Chunk chunk)
     {
         var cc = chunk.ChunkCoord;
+        int currentLod = GetLod(cc);
+        int lodRadius = EffectiveSimulationDistance + LodDistance;
+        int lodRadiusSq = lodRadius * lodRadius;
         for (int i = 0; i < NeighborOffsets.Length; i++)
         {
             var nc = cc + NeighborOffsets[i];
-            if (!_chunks.ContainsKey(nc))
-                GetOrCreateChunk(nc);
+            if (_chunks.ContainsKey(nc)) continue;
+
+            if (currentLod > 0)
+            {
+                int dx = nc.X - _genCursorCenter.X;
+                int dz = nc.Z - _genCursorCenter.Z;
+                if (dx * dx + dz * dz > lodRadiusSq)
+                    continue;
+            }
+
+            GetOrCreateChunk(nc);
         }
     }
 

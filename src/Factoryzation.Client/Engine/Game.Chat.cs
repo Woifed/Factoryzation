@@ -102,10 +102,13 @@ public partial class Game
 		case "/gravity":
 			HandleGravityCommand(tokens, okColor, errorColor, totalTime);
 			break;
-		case "/genworld":
-			HandleGenWorldCommand(tokens, okColor, errorColor, totalTime);
-			break;
-		default:
+	case "/genworld":
+		HandleGenWorldCommand(tokens, okColor, errorColor, totalTime);
+		break;
+	case "/tp":
+		HandleTeleportCommand(tokens, okColor, errorColor, totalTime);
+		break;
+	default:
 				_chat.AddMessage("Unknown command: " + commandName, errorColor, totalTime);
 				break;
 			}
@@ -493,5 +496,29 @@ public partial class Game
 			entity.Set<CGravity>(gravity);
 			_chat.AddMessage($"Gravity set to {dirArg}", okColor, time);
 		}
+	}
+
+	private void HandleTeleportCommand(string[] parts, Vector3 okColor, Vector3 errColor, float time)
+	{
+		if (_ecs == null)
+		{
+			_chat.AddMessage("World is not loaded", errColor, time);
+			return;
+		}
+		if (parts.Length < 4)
+		{
+			_chat.AddMessage("Usage: /tp <x> <y> <z>", errColor, time);
+			return;
+		}
+		if (!float.TryParse(parts[1], CultureInfo.InvariantCulture, out float x)
+			|| !float.TryParse(parts[2], CultureInfo.InvariantCulture, out float y)
+			|| !float.TryParse(parts[3], CultureInfo.InvariantCulture, out float z))
+		{
+			_chat.AddMessage("Invalid coordinates. Use numbers, e.g. /tp 100 64 -200", errColor, time);
+			return;
+		}
+		int localId = _isMultiplayer && _multiplayer != null ? _multiplayer.LocalPlayerId : 0;
+		_ecs.SetPlayerPosition(localId, new Vector3(x, y, z));
+		_chat.AddMessage($"Teleported to {x:F1} {y:F1} {z:F1}", okColor, time);
 	}
 }

@@ -9,7 +9,7 @@ using Factoryzation.Common.Items;
 
 	public static class ChatCommands
 	{
-		private static readonly (string Name, string[] Args)[] CommandDefs = new(string, string[])[7]
+		private static readonly (string Name, string[] Args)[] CommandDefs = new(string, string[])[8]
 		{
 			("/weather", new string[4] { "clear", "rain", "thunder", "superrain" }),
 			("/time", new string[2] { "speed", "set" }),
@@ -17,7 +17,8 @@ using Factoryzation.Common.Items;
 			("/scale", new string[1] { "set" }),
 			("/speed", new string[4] { "0.5", "1", "2", "3" }),
 			("/gravity", new string[6] { "down", "up", "north", "south", "east", "west" }),
-			("/genworld", new string[4] { "64", "256", "1024", "stop" })
+			("/genworld", new string[4] { "64", "256", "1024", "stop" }),
+			("/tp", new string[0] { })
 		};
 
 		public static string[] GetSuggestions(string input)

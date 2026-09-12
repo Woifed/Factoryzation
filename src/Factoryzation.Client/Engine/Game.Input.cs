@@ -114,16 +114,29 @@ public partial class Game
 			default:
 				if (key != Key.KeypadEnter)
 				{
+					bool ctrl = _keyboard != null && (_keyboard.IsKeyPressed(Key.ControlLeft) || _keyboard.IsKeyPressed(Key.ControlRight));
 					switch (key)
 					{
 					case Key.Backspace:
-						_chat.Backspace();
+						if (ctrl) _chat.BackspaceWord(); else _chat.Backspace();
 						_chatSuggestionIndex = 0;
 						break;
-					case Key.Tab:
-						InsertSelectedSuggestion();
-						break;
-					case Key.Up:
+				case Key.Tab:
+					InsertSelectedSuggestion();
+					break;
+				case Key.Left:
+					if (ctrl) _chat.MoveCursorLeftWord(); else _chat.MoveCursorLeft();
+					break;
+				case Key.Right:
+					if (ctrl) _chat.MoveCursorRightWord(); else _chat.MoveCursorRight();
+					break;
+				case Key.Home:
+					_chat.MoveCursorHome();
+					break;
+				case Key.End:
+					_chat.MoveCursorEnd();
+					break;
+				case Key.Up:
 					{
 						if (!_chatPlayerTyping)
 						{

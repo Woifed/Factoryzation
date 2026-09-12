@@ -118,4 +118,20 @@ public static class CameraSyncSystem
             forward = horizontal;
         return Vector3.Normalize(forward);
     }
+
+    public static (float Yaw, float Pitch) YawPitchFromDirection(Vector3 direction, Vector3 up)
+    {
+        up = Vector3.Normalize(up);
+        float pitchRad = MathF.Asin(Math.Clamp(Vector3.Dot(direction, up), -1f, 1f));
+        Vector3 horizontal = direction - up * Vector3.Dot(direction, up);
+        float hLen = horizontal.Length();
+        if (hLen < 0.001f)
+            return (0f, pitchRad * MathHelper.Rad2Deg);
+        Vector3 north = GetNorth(up);
+        Vector3 east = Vector3.Normalize(Vector3.Cross(north, up));
+        float cosYaw = Vector3.Dot(horizontal / hLen, north);
+        float sinYaw = Vector3.Dot(horizontal / hLen, east);
+        float yawRad = MathF.Atan2(sinYaw, cosYaw);
+        return (yawRad * MathHelper.Rad2Deg, pitchRad * MathHelper.Rad2Deg);
+    }
 }
