@@ -2,6 +2,7 @@ bin/
 obj/
 publish/
 publish.zip
+publish*.zip
 Factoryzation.zip
 glfw3.dll
 Examples/

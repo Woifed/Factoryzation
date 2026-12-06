@@ -126,13 +126,12 @@ public sealed partial class MenuUI : IDisposable
         _gl.UseProgram(_hudProgram);
     }
 
-    private unsafe void DrawButton(string text, float x, float y, float w, float h, float r, float g, float b, float time)
+    private unsafe void DrawButton(string text, float x, float y, float w, float h, float r, float g, float b, float time, float textScale = 0.012f)
     {
         float pulse = MathF.Sin(time * 3f) * 0.02f;
         _text.DrawQuad(x, y, w, h, r * 0.7f, g * 0.7f, b * 0.7f, 0.9f);
         _text.DrawQuad(x + 0.005f, y + 0.005f, w - 0.01f, h - 0.01f, r + pulse, g + pulse, b + pulse, 0.95f);
 
-        float textScale = 0.012f;
         float textWidth = TextHelper.MeasureWidth(text, textScale);
         float textX = x + (w - textWidth) / 2f;
         float textY = y + h / 2f + _text.LineHeight(textScale) / 2f;

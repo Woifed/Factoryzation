@@ -137,8 +137,25 @@ public sealed partial class MenuUI : IDisposable
         }
         else if (State == GameState.WorldSelect)
         {
+            // Модальное окно подтверждения удаления перехватывает все клики
+            if (_confirmDeleteWorld != null)
+            {
+                if (HitTest(nx, ny, ConfirmDelBtnX, ConfirmBtnY, ConfirmBtnW, ConfirmBtnH))
+                {
+                    ConfirmDeleteWorld();
+                    return true;
+                }
+                if (HitTest(nx, ny, ConfirmCancelBtnX, ConfirmBtnY, ConfirmBtnW, ConfirmBtnH))
+                {
+                    _confirmDeleteWorld = null;
+                    return true;
+                }
+                return true;
+            }
+
             if (HitTest(nx, ny, -0.35f, -0.7f, 0.25f, 0.07f))
             {
+                _worldListStatus = null;
                 State = GameState.MainMenu;
                 return true;
             }
@@ -156,21 +173,29 @@ public sealed partial class MenuUI : IDisposable
                 return true;
             }
 
-            // Клик по миру в списке — загрузить его
-            float listX = -0.35f, listW = 0.70f, rowH = 0.075f;
+            // Клик по строке: кнопка DEL — подтверждение удаления, иначе — загрузка мира
             int visible = GetWorldListVisibleCount();
             for (int i = 0; i < visible; i++)
             {
                 int idx = _worldListScroll + i;
                 if (idx >= SavedWorldNames.Length) break;
-                float rowY = 0.45f - rowH * (i + 1);
-                if (HitTest(nx, ny, listX, rowY, listW, rowH - 0.008f))
+                string name = SavedWorldNames[idx];
+                float rowY = 0.45f - WorldListRowH * (i + 1);
+                if (HitTest(nx, ny, WorldListDelBtnX, rowY + WorldListDelBtnYOff, WorldListDelBtnW, WorldListDelBtnH))
                 {
-                    LoadSaveName = SavedWorldNames[idx];
+                    _confirmDeleteWorld = name;
+                    _worldListStatus = null;
+                    return true;
+                }
+                if (HitTest(nx, ny, WorldListX, rowY, WorldListW, WorldListRowH - 0.008f))
+                {
+                    LoadSaveName = name;
                     LoadSaveRequested = true;
                     return true;
                 }
             }
+            // Клик по пустому месту списка — убрать статусное сообщение
+            _worldListStatus = null;
         }
         else if (State == GameState.CreateWorld)
         {
@@ -434,7 +459,7 @@ public sealed partial class MenuUI : IDisposable
 
     public void HandleScroll(float delta)
     {
-        if (State == GameState.WorldSelect && SavedWorldNames.Length > WorldListMaxVisible)
+        if (State == GameState.WorldSelect && _confirmDeleteWorld == null && SavedWorldNames.Length > WorldListMaxVisible)
         {
             _worldListScroll -= (int)MathF.Sign(delta);
             _worldListScroll = System.Math.Clamp(_worldListScroll, 0, SavedWorldNames.Length - WorldListMaxVisible);

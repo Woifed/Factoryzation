@@ -42,7 +42,11 @@ public partial class Game
 		}
 		if (_gameState != GameState.Playing)
 		{
-			if (key == Key.Escape && (_gameState == GameState.CreateWorld || _gameState == GameState.WorldSelect || _gameState == GameState.MultiplayerConnect))
+			if (key == Key.Escape && _gameState == GameState.WorldSelect && _menu != null && _menu.CancelPendingDelete())
+			{
+				// Окно подтверждения удаления закрыто — остаёмся на экране выбора мира
+			}
+			else if (key == Key.Escape && (_gameState == GameState.CreateWorld || _gameState == GameState.WorldSelect || _gameState == GameState.MultiplayerConnect))
 			{
 				_gameState = GameState.MainMenu;
 				_menu.State = GameState.MainMenu;
