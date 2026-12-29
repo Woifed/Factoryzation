@@ -1,0 +1,12 @@
+[package]
+name = "factoryzation-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factoryzation-common = { path = "../factoryzation-common" }
+factoryzation-engine = { path = "../factoryzation-engine" }
+factoryzation-game = { path = "../factoryzation-game" }
+glam = { workspace = true }
+rand = { workspace = true }
+laminar = { workspace = true }

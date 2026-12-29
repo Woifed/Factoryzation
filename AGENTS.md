@@ -15,17 +15,17 @@
 ```
 Cargo.toml / Cargo.lock
 crates/
-  fz-common/   домен, Fix64/математика, блоки, Chunk, мешеры, ECS-компоненты, сетевые пакеты
-  fz-engine/   рендеринг, аудио, шрифты, ResourceLocator, диагностика
-  fz-game/     VoxelWorld, генераторы, ECS-системы, контент, сохранения
-  fz-server/   Networking/MultiplayerPeer, координатная обфускация, Hosting/*
-  fz-client/   exe: engine (Game, рендереры, HUD, меню), models (bbmodel), main.rs
+  factoryzation-common/   домен, Fix64/математика, блоки, Chunk, мешеры, ECS-компоненты, сетевые пакеты
+  factoryzation-engine/   рендеринг, аудио, шрифты, ResourceLocator, диагностика
+  factoryzation-game/     VoxelWorld, генераторы, ECS-системы, контент, сохранения
+  factoryzation-server/   Networking/MultiplayerPeer, координатная обфускация, Hosting/*
+  factoryzation-client/   exe: engine (Game, рендереры, HUD, меню), models (bbmodel), main.rs
 legacy-csharp/ старый C#-код (архив, не развивается)
 ```
 
 ## Build
 ```bash
-cargo build --release -p fz-client
+cargo build --release -p factoryzation-client
 cargo test
 ```
 

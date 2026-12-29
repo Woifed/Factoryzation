@@ -1,0 +1,15 @@
+[package]
+name = "factoryzation-game"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factoryzation-common = { path = "../factoryzation-common" }
+factoryzation-engine = { path = "../factoryzation-engine" }
+glam = { workspace = true }
+rayon = { workspace = true }
+archetypes = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }

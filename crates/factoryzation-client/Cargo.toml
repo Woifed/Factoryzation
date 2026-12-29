@@ -1,0 +1,26 @@
+[package]
+name = "factoryzation-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factoryzation-common = { path = "../factoryzation-common" }
+factoryzation-engine = { path = "../factoryzation-engine" }
+factoryzation-game = { path = "../factoryzation-game" }
+factoryzation-server = { path = "../factoryzation-server" }
+wgpu = { workspace = true }
+winit = { workspace = true }
+glam = { workspace = true }
+image = { workspace = true }
+bytemuck = { workspace = true }
+pollster = { workspace = true }
+fastrand = { workspace = true }
+base64 = { workspace = true }
+arch = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+stb_truetype = { workspace = true }
+
+[lib]
+name = "factoryzation_client"
+path = "src/lib.rs"

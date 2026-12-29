@@ -9,17 +9,17 @@
 ```
 Cargo.toml
 crates/
-  fz-common/   — домен, фиксированная математика, блоки, ECS-компоненты, сетевые пакеты
-  fz-engine/   — рендеринг (wgpu), аудио, шрифты, диагностика
-  fz-game/     — симуляция мира, генераторы, ECS-системы, сохранения
-  fz-server/   — сетевая часть и авторитетные сервисы хоста
-  fz-client/   — клиент (exe): wgpu + winit, рендереры, HUD, меню, модели
+  factoryzation-common/   — домен, фиксированная математика, блоки, ECS-компоненты, сетевые пакеты
+  factoryzation-engine/   — рендеринг (wgpu), аудио, шрифты, диагностика
+  factoryzation-game/     — симуляция мира, генераторы, ECS-системы, сохранения
+  factoryzation-server/   — сетевая часть и авторитетные сервисы хоста
+  factoryzation-client/   — клиент (exe): wgpu + winit, рендереры, HUD, меню, модели
 ```
 
 Сборка и проверка:
 
 ```bash
-cargo build --release -p fz-client
+cargo build --release -p factoryzation-client
 cargo test
 ```
 

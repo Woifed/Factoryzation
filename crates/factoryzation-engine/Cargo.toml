@@ -1,0 +1,12 @@
+[package]
+name = "factoryzation-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam = { workspace = true }
+wgpu = { workspace = true }
+image = { workspace = true }
+fontdue = { workspace = true }
+rodio = { workspace = true }
+bytemuck = { workspace = true }

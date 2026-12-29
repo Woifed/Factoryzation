@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/fz-common",
-    "crates/fz-engine",
-    "crates/fz-game",
-    "crates/fz-server",
-    "crates/fz-client",
+    "crates/factoryzation-common",
+    "crates/factoryzation-engine",
+    "crates/factoryzation-game",
+    "crates/factoryzation-server",
+    "crates/factoryzation-client",
 ]
 
 [workspace.package]

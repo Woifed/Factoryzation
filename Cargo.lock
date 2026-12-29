@@ -805,6 +805,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "factoryzation-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytemuck",
+ "factoryzation-common",
+ "factoryzation-engine",
+ "factoryzation-game",
+ "factoryzation-server",
+ "fastrand",
+ "glam",
+ "hecs",
+ "image",
+ "pollster",
+ "serde",
+ "serde_json",
+ "stb_truetype",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "factoryzation-common"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "serde",
+]
+
+[[package]]
+name = "factoryzation-engine"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "fontdue",
+ "glam",
+ "image",
+ "rodio",
+ "wgpu",
+]
+
+[[package]]
+name = "factoryzation-game"
+version = "0.1.0"
+dependencies = [
+ "factoryzation-common",
+ "factoryzation-engine",
+ "flate2",
+ "glam",
+ "hecs",
+ "rand 0.8.8",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "factoryzation-server"
+version = "0.1.0"
+dependencies = [
+ "factoryzation-common",
+ "factoryzation-engine",
+ "factoryzation-game",
+ "glam",
+ "laminar",
+ "rand 0.8.8",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -907,76 +977,6 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "fz-client"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bytemuck",
- "fastrand",
- "fz-common",
- "fz-engine",
- "fz-game",
- "fz-server",
- "glam",
- "hecs",
- "image",
- "pollster",
- "serde",
- "serde_json",
- "stb_truetype",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "fz-common"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "glam",
- "serde",
-]
-
-[[package]]
-name = "fz-engine"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "fontdue",
- "glam",
- "image",
- "rodio",
- "wgpu",
-]
-
-[[package]]
-name = "fz-game"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "fz-common",
- "fz-engine",
- "glam",
- "hecs",
- "rand 0.8.8",
- "rayon",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "fz-server"
-version = "0.1.0"
-dependencies = [
- "fz-common",
- "fz-engine",
- "fz-game",
- "glam",
- "laminar",
- "rand 0.8.8",
 ]
 
 [[package]]
