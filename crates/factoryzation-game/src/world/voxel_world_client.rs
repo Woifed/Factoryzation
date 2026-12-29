@@ -26,8 +26,12 @@ impl VoxelWorld {
         self.mesh_queue_set.lock().unwrap().clear();
         self.dirty_pending.lock().unwrap().clear();
         self.gen_queue_set.lock().unwrap().clear();
+        self.mesh_queue.lock().unwrap().clear();
+        self.gen_queue.lock().unwrap().clear();
+        self.updated_meshes.lock().unwrap().clear();
         self.chunk_lod.lock().unwrap().clear();
         self.expected_server_chunks.lock().unwrap().clear();
+        self.client_lod_requested.lock().unwrap().clear();
         self.pending_lod_zero.lock().unwrap().clear();
         self.saved_chunk_data.lock().unwrap().clear();
         // Старые выгрузки мешей уйдут «в пустоту» — просто помечаем, что
@@ -89,6 +93,13 @@ impl VoxelWorld {
                     return;
                 }
             }
+        }
+        // Пока декодировали с диска, игрок мог уйти: не держим в памяти
+        // чанк вне активного окна стриминга.
+        if !self.is_coord_in_stream_window(coord) {
+            self.expected_server_chunks.lock().unwrap().remove(&coord);
+            self.client_lod_requested.lock().unwrap().remove(&coord);
+            return;
         }
 
         self.chunks.lock().unwrap().insert(coord, chunk.clone());

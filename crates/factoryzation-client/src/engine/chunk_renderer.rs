@@ -38,7 +38,13 @@ pub struct ChunkRenderer {
     visible_dirty: bool,
     cached_frustum: Option<Frustum>,
     cached_player_chunk_x: i32,
+    cached_player_chunk_y: i32,
     cached_player_chunk_z: i32,
+    cached_render_chunk_radius: i32,
+    /// Радиус отрисовки в чанках (SimulationDistance + LodDistance). Чанки
+    /// за его пределами не попадают в visible, даже если их буфер ещё не
+    /// успел выгрузиться (например, после движения игрока).
+    render_chunk_radius: i32,
 }
 
 impl ChunkRenderer {
@@ -54,7 +60,18 @@ impl ChunkRenderer {
             visible_dirty: true,
             cached_frustum: None,
             cached_player_chunk_x: i32::MIN,
+            cached_player_chunk_y: i32::MIN,
             cached_player_chunk_z: i32::MIN,
+            cached_render_chunk_radius: i32::MIN,
+            render_chunk_radius: i32::MAX,
+        }
+    }
+
+    pub fn set_render_chunk_radius(&mut self, radius: i32) {
+        let radius = radius.max(0);
+        if self.render_chunk_radius != radius {
+            self.render_chunk_radius = radius;
+            self.visible_dirty = true;
         }
     }
 
@@ -177,12 +194,12 @@ impl ChunkRenderer {
         self.ensure_visible_set(frustum, player_pos);
         let this: &'a Self = &*self;
         this.draw_visible(pass);
-        this.draw_visible(pass);
     }
 
     fn ensure_visible_set(&mut self, frustum: &Frustum, player_pos: Vec3) {
         let chunk_size = Self::CHUNK_SIZE as f32;
         let player_chunk_x = (player_pos.x / chunk_size).floor() as i32;
+        let player_chunk_y = (player_pos.y / chunk_size).floor() as i32;
         let player_chunk_z = (player_pos.z / chunk_size).floor() as i32;
 
         let frustum_same = self
@@ -193,22 +210,41 @@ impl ChunkRenderer {
         if !self.visible_dirty
             && frustum_same
             && self.cached_player_chunk_x == player_chunk_x
+            && self.cached_player_chunk_y == player_chunk_y
             && self.cached_player_chunk_z == player_chunk_z
+            && self.cached_render_chunk_radius == self.render_chunk_radius
         {
             return;
         }
 
         self.cached_frustum = Some(frustum.clone());
         self.cached_player_chunk_x = player_chunk_x;
+        self.cached_player_chunk_y = player_chunk_y;
         self.cached_player_chunk_z = player_chunk_z;
+        self.cached_render_chunk_radius = self.render_chunk_radius;
         self.visible_dirty = false;
 
         self.visible.clear();
 
         let player_y = player_pos.y;
+        let radius_sq = if self.render_chunk_radius < i32::MAX {
+            self.render_chunk_radius as i64 * self.render_chunk_radius as i64
+        } else {
+            i64::MAX
+        };
         for (&coord, buf) in &self.buffers {
             if buf.index_count == 0 {
                 continue;
+            }
+
+            // Отсекаем чанки за пределами активного диска отрисовки
+            // (например, оставшиеся буферы после рывка игрока).
+            if self.render_chunk_radius < i32::MAX {
+                let dx = (coord.x - player_chunk_x) as i64;
+                let dz = (coord.z - player_chunk_z) as i64;
+                if dx * dx + dz * dz > radius_sq {
+                    continue;
+                }
             }
 
             // LOD>0 РІ С‡Р°РЅРєРµ РёРіСЂРѕРєР° СЃРЅРёР·Сѓ РЅРµ СЂРёСЃСѓРµРј (Р°РЅС‚Рё-С„Р»РёРєРµСЂ).

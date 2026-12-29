@@ -111,3 +111,60 @@ fn normalize_plane(plane: &mut Vec4) {
         plane.w *= inv;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Mat4;
+
+    fn camera_frustum() -> Frustum {
+        let proj = Mat4::perspective_rh(70.0_f32.to_radians(), 16.0 / 9.0, 0.1, 500.0);
+        let view = Mat4::look_at_rh(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0), Vec3::Y);
+        let mut frustum = Frustum::new();
+        frustum.update(proj * view);
+        frustum
+    }
+
+    #[test]
+    fn intersects_in_front_and_rejects_behind_and_outside() {
+        let frustum = camera_frustum();
+
+        assert!(frustum.intersects_aabb(
+            Vec3::new(-1.0, -1.0, -10.0),
+            Vec3::new(1.0, 1.0, -8.0)
+        ));
+
+        // Позади камеры.
+        assert!(!frustum.intersects_aabb(
+            Vec3::new(-1.0, -1.0, 5.0),
+            Vec3::new(1.0, 1.0, 7.0)
+        ));
+
+        // Далеко справа за пределами поля зрения.
+        assert!(!frustum.intersects_aabb(
+            Vec3::new(100.0, -1.0, -10.0),
+            Vec3::new(102.0, 1.0, -8.0)
+        ));
+
+        // Ближе near-плоскости.
+        assert!(!frustum.intersects_aabb(
+            Vec3::new(-1.0, -1.0, -0.05),
+            Vec3::new(1.0, 1.0, -0.02)
+        ));
+
+        // Дальше far-плоскости.
+        assert!(!frustum.intersects_aabb(
+            Vec3::new(-1.0, -1.0, -600.0),
+            Vec3::new(1.0, 1.0, -550.0)
+        ));
+    }
+
+    #[test]
+    fn chunk_sized_aabb_partially_at_edge_is_visible() {
+        let frustum = camera_frustum();
+        // Чанк 32x32x32 на расстоянии 3 чанков впереди по -Z.
+        let min = Vec3::new(-16.0, -16.0, -112.0);
+        let max = Vec3::new(16.0, 16.0, -80.0);
+        assert!(frustum.intersects_aabb(min, max));
+    }
+}

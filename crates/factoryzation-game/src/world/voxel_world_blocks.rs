@@ -314,6 +314,7 @@ impl VoxelWorld {
         self.chunk_lod.lock().unwrap().remove(&coord);
         self.pending_lod_zero.lock().unwrap().remove(&coord);
         self.expected_server_chunks.lock().unwrap().remove(&coord);
+        self.client_lod_requested.lock().unwrap().remove(&coord);
         self.gen_queue_set.lock().unwrap().remove(&coord);
 
         self.enqueue_mesh(&chunk);

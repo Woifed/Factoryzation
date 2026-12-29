@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use factoryzation_common::math::Vector3Int;
 use factoryzation_common::world::{BlockId, ChunkMeshData};
 
 use super::world_generator::WorldGeneratorSettings;
-use super::{VoxelWorld, MAX_CHUNK_Y, MIN_CHUNK_Y};
+use super::{priority_score_for, PendingJob, VoxelWorld, MAX_CHUNK_Y, MIN_CHUNK_Y};
 use factoryzation_common::world::Chunk;
 
 struct PumpResult {
@@ -407,4 +407,201 @@ fn block_edit_remeshes_chunk_without_dropping_it() {
     );
 
     world.shutdown();
+}
+
+#[test]
+fn priority_prefers_nearest_and_uses_look_only_as_tiebreak() {
+    let center = Vector3Int::new(10, 2, -4);
+    let look = Vec2::new(1.0, 0.0); // смотрим в +X
+    let closer_side = Vector3Int::new(10, 2, -3); // dist 1
+    let farther_ahead = Vector3Int::new(12, 2, -4); // dist 4, впереди
+    assert!(
+        priority_score_for(closer_side, center, look)
+            < priority_score_for(farther_ahead, center, look),
+        "direction must not let a farther chunk outrank a closer one"
+    );
+
+    let same_dist_ahead = Vector3Int::new(12, 2, -4);
+    let same_dist_behind = Vector3Int::new(8, 2, -4);
+    let same_dist_side = Vector3Int::new(10, 2, -2);
+    let ahead_score = priority_score_for(same_dist_ahead, center, look);
+    let side_score = priority_score_for(same_dist_side, center, look);
+    let behind_score = priority_score_for(same_dist_behind, center, look);
+    assert!(ahead_score < side_score);
+    assert!(side_score < behind_score);
+
+    // Вертикаль входит в первичное 3D-расстояние.
+    let below = Vector3Int::new(10, 1, -4);
+    let far_horizontal = Vector3Int::new(12, 2, -4);
+    assert!(
+        priority_score_for(below, center, look)
+            < priority_score_for(far_horizontal, center, look)
+    );
+}
+
+#[test]
+fn queue_selection_pops_nearest_then_look_tiebreak() {
+    let center = Vector3Int::new(10, 2, 0);
+    let look = Vec2::new(1.0, 0.0);
+    let make = |coord: Vector3Int, seq: u64| PendingJob {
+        coord,
+        lod_level: 0,
+        seq,
+    };
+    let jobs = vec![
+        make(Vector3Int::new(12, 2, 0), 0),
+        make(Vector3Int::new(10, 2, 3), 1),
+        make(Vector3Int::new(11, 2, 0), 2),
+        make(Vector3Int::new(8, 2, 0), 3),
+    ];
+    let idx = VoxelWorld::best_job_index(&jobs, center, look).expect("queue not empty");
+    assert_eq!(
+        jobs[idx].coord,
+        Vector3Int::new(11, 2, 0),
+        "nearest job must be selected regardless of insertion order"
+    );
+
+    // На равном расстоянии выбирается чанк перед игроком.
+    let tied = vec![
+        make(Vector3Int::new(8, 2, 0), 0),
+        make(Vector3Int::new(12, 2, 0), 1),
+    ];
+    let idx = VoxelWorld::best_job_index(&tied, center, look).expect("queue not empty");
+    assert_eq!(tied[idx].coord, Vector3Int::new(12, 2, 0));
+}
+
+#[test]
+fn fresh_streaming_loads_only_chunks_inside_stream_window() {
+    let world = host_world(7, 1, 1, 2);
+    let pos = Vec3::new(40.5, 70.5, -35.5);
+    let expected = expected_coords(pos, 1, 1);
+
+    let result = pump(&world, pos, Duration::from_secs(20), |w, _| {
+        expected
+            .iter()
+            .all(|c| w.with_chunk(*c, |_| ()).is_some())
+    });
+    assert!(result.done, "stream did not finish in time");
+
+    let expected_set: std::collections::HashSet<Vector3Int> = expected.into_iter().collect();
+    let extras: Vec<Vector3Int> = world
+        .loaded_chunk_coords()
+        .into_iter()
+        .filter(|c| !expected_set.contains(c))
+        .collect();
+    assert!(
+        extras.is_empty(),
+        "streaming loaded chunks outside the active window: {:?}",
+        &extras[..extras.len().min(12)]
+    );
+
+    world.shutdown();
+}
+
+#[test]
+fn moving_chunk_drops_stale_generation_jobs_and_refills_near_new_position() {
+    let world = host_world(42, 1, 0, 2);
+    // Останавливаем воркеров, чтобы очереди были детерминированными.
+    world.shutdown();
+
+    let pos_a = Vec3::new(16.5, 70.5, 16.5);
+    world.update_chunks_around_player_with_look(pos_a, Vec3::ZERO);
+    let jobs_a = world.gen_queue.lock().unwrap().clone();
+    assert!(!jobs_a.is_empty(), "expected generation jobs near pos_a");
+    assert!(world.gen_queue_set.lock().unwrap().len() == jobs_a.len());
+
+    let pos_b = pos_a + Vec3::new(8.0 * Chunk::SIZE as f32, 0.0, 0.0);
+    world.update_chunks_around_player_with_look(pos_b, Vec3::ZERO);
+
+    let jobs_b = world.gen_queue.lock().unwrap().clone();
+    assert!(
+        !jobs_b.is_empty(),
+        "expected generation jobs refilled near pos_b"
+    );
+    let set_b = world.gen_queue_set.lock().unwrap();
+    assert_eq!(set_b.len(), jobs_b.len());
+    for job in &jobs_b {
+        assert!(
+            job.coord.x >= 7,
+            "stale job from old window survived move: {:?}",
+            job.coord
+        );
+        assert!(
+            job.coord.y >= 0 && job.coord.y <= 4,
+            "job outside vertical window: {:?}",
+            job.coord
+        );
+        assert!(set_b.contains(&job.coord));
+    }
+
+    // Старые координаты не должны остаться в dedupe-сете.
+    for job in &jobs_a {
+        if job.coord.x < 7 {
+            assert!(!set_b.contains(&job.coord));
+        }
+    }
+}
+
+#[test]
+fn upload_consume_selects_nearest_valid_meshes_first() {
+    let world = host_world(42, 1, 0, 2);
+    world.shutdown();
+
+    let center = Vector3Int::new(0, 2, 0);
+    *world.gen_cursor_center.lock().unwrap() = center;
+    *world.look_dir_flat.lock().unwrap() = Vec2::new(1.0, 0.0);
+
+    let coords = [
+        Vector3Int::new(-2, 2, 0), // dist 4, позади
+        Vector3Int::new(0, 2, 2),  // dist 4, сбоку
+        Vector3Int::new(1, 2, 0),  // dist 1, впереди
+    ];
+    let empty_mesh = || ChunkMeshData {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        vertex_count: 0,
+        index_count: 0,
+        lod_level: 0,
+    };
+    {
+        let mut chunks = world.chunks.lock().unwrap();
+        let mut uploads = world.updated_meshes.lock().unwrap();
+        for &coord in &coords {
+            let chunk = Chunk::new(coord);
+            let version = chunk.data_version;
+            chunks.insert(coord, chunk);
+            uploads.insert(coord, (version, empty_mesh()));
+        }
+    }
+
+    let mut out = Vec::new();
+    assert!(world.consume_updated_meshes(&mut out, 1));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0, Vector3Int::new(1, 2, 0));
+
+    assert!(world.consume_updated_meshes(&mut out, 1));
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].0,
+        Vector3Int::new(0, 2, 2),
+        "at equal distance the chunk in front of the look direction goes first"
+    );
+
+    assert!(world.consume_updated_meshes(&mut out, 1));
+    assert_eq!(out[0].0, Vector3Int::new(-2, 2, 0));
+
+    // Устаревшая версия (чанк уже изменился) не должна попасть на GPU.
+    let stale = Vector3Int::new(0, 3, 0);
+    {
+        let mut chunks = world.chunks.lock().unwrap();
+        let mut uploads = world.updated_meshes.lock().unwrap();
+        let mut chunk = Chunk::new(stale);
+        chunk.bump_data_version();
+        let current_version = chunk.data_version;
+        chunks.insert(stale, chunk);
+        uploads.insert(stale, (current_version - 1, empty_mesh()));
+    }
+    assert!(!world.consume_updated_meshes(&mut out, 8));
+    assert!(out.is_empty());
+    assert!(world.pending_upload_count() == 0);
 }

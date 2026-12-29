@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use glam::{Vec2, Vec3};
@@ -6,9 +7,16 @@ use factoryzation_common::math::Vector3Int;
 use factoryzation_common::world::Chunk;
 
 use super::voxel_world_blocks::NEIGHBOR_OFFSETS;
-use super::{VoxelWorld, MAX_CHUNK_Y, MAX_LOD_TRANSITIONS_PER_FRAME, MIN_CHUNK_Y};
+use super::{
+    PendingJob, VoxelWorld, MAX_CHUNK_Y, MAX_LOD_TRANSITIONS_PER_FRAME, MIN_CHUNK_Y,
+};
 
 const GEN_QUEUE_LIMIT: usize = 512;
+
+struct ColumnResult {
+    any_missing: bool,
+    blocked: bool,
+}
 
 impl VoxelWorld {
     /// Принудительный сброс «всё загружено, можно пропускать» курсоров.
@@ -22,7 +30,7 @@ impl VoxelWorld {
         self.force_lod_recalc.store(true, Ordering::Relaxed);
     }
 
-    fn lod_for_distance(&self, dist_sq: i32) -> i32 {
+    pub(crate) fn lod_for_distance(&self, dist_sq: i32) -> i32 {
         let sim = self.effective_simulation_distance();
         let sim_sq = sim * sim;
         if dist_sq <= sim_sq {
@@ -41,6 +49,22 @@ impl VoxelWorld {
         2
     }
 
+    /// Входит ли чанк в активное окно стриминга вокруг текущего чанка игрока
+    /// (горизонтальный диск + вертикальные ±2 слоя). Используется, чтобы
+    /// фоновые задания не догружали чанки, которые игрок уже не видит.
+    pub(crate) fn is_coord_in_stream_window(&self, coord: Vector3Int) -> bool {
+        let cursor = *self.gen_cursor_center.lock().unwrap();
+        let radius = self.effective_simulation_distance() + self.lod_distance();
+        let dx = coord.x - cursor.x;
+        let dz = coord.z - cursor.z;
+        if dx * dx + dz * dz > radius * radius {
+            return false;
+        }
+        let min_y = MIN_CHUNK_Y.max(cursor.y - 2);
+        let max_y = MAX_CHUNK_Y.min(cursor.y + 2);
+        coord.y >= min_y && coord.y <= max_y
+    }
+
     pub fn update_chunks_around_player(&self, player_pos: Vec3) {
         self.update_chunks_around_player_with_look(player_pos, Vec3::ZERO);
     }
@@ -52,18 +76,49 @@ impl VoxelWorld {
             (player_pos.z.floor() as i32).div_euclid(Chunk::SIZE),
         );
 
-        let moved_chunk = *self.gen_cursor_center.lock().unwrap() != player_chunk;
-        if moved_chunk {
-            *self.gen_cursor_center.lock().unwrap() = player_chunk;
-            self.fully_loaded_r.store(-1, Ordering::Relaxed);
-        }
+        let moved_chunk = {
+            let mut center = self.gen_cursor_center.lock().unwrap();
+            if *center != player_chunk {
+                *center = player_chunk;
+                true
+            } else {
+                false
+            }
+        };
 
         let mut look_flat = Vec2::new(look_dir.x, look_dir.z);
         let look_len = look_flat.length();
         if look_len > 1e-4 {
             look_flat /= look_len;
+        } else {
+            look_flat = Vec2::ZERO;
         }
-        let has_look = look_len > 1e-4;
+        *self.look_dir_flat.lock().unwrap() = look_flat;
+
+        if moved_chunk {
+            self.fully_loaded_r.store(-1, Ordering::Relaxed);
+            // Игрок ушёл в другой чанк: старые дальние задания генерации
+            // выкидываем, чтобы воркеры не тратили время на чанки вне нового
+            // окна стриминга. Очередь заново наполнится ближайшими чанками
+            // ниже в этом же кадре.
+            let drained: Vec<PendingJob> = {
+                let mut queue = self.gen_queue.lock().unwrap();
+                std::mem::take(&mut *queue)
+            };
+            if !drained.is_empty() {
+                let mut set = self.gen_queue_set.lock().unwrap();
+                for job in &drained {
+                    set.remove(&job.coord);
+                }
+                drop(set);
+                // Снятые с очереди LOD-апгрейды должны быть заново
+                // запланированы update_chunk_lod ниже в этом же кадре.
+                let mut pending = self.pending_lod_zero.lock().unwrap();
+                for job in drained {
+                    pending.remove(&job.coord);
+                }
+            }
+        }
 
         // Зона, которая в принципе может быть заполнена: на хосте/в одиночной
         // мир генерирует её сам, на клиенте — сервер шлёт по своему радиусу.
@@ -101,65 +156,51 @@ impl VoxelWorld {
             return;
         };
 
-        let fully_loaded_r = self.fully_loaded_r.load(Ordering::Relaxed);
-        let mut fully_loaded_r = fully_loaded_r;
+        let mut fully_loaded_r = self.fully_loaded_r.load(Ordering::Relaxed);
+        let mut stop_scan = false;
 
         for r in 1..=max_r {
+            if stop_scan {
+                break;
+            }
             let ring_coords = match rings.get(r as usize) {
                 Some(c) if !c.is_empty() => c,
                 _ => continue,
             };
 
-            // Если всё Евклид-кольцо уже загружено, пропускаем построение/
-            // сортировку и вызовы process_chunk_column целиком — это убирает
-            // почти всю работу, когда мир вокруг загружен.
+            // Если всё Евклид-кольцо уже загружено, пропускаем вызовы
+            // process_chunk_column целиком.
             if r <= fully_loaded_r {
-                if r == fully_loaded_r + 1 {
-                    fully_loaded_r = r;
-                }
                 continue;
             }
 
-            let mut ring: Vec<(i32, i32, f32)> = ring_coords
-                .iter()
-                .map(|&(ox, oz)| {
-                    let look_bonus = if has_look {
-                        (ox as f32 * look_flat.x + oz as f32 * look_flat.y) * 0.5
-                    } else {
-                        0.0
-                    };
-                    (ox, oz, -(r as f32) + look_bonus)
-                })
-                .collect();
-            // Сортировка по убыванию приоритета (ближайшие/перед взглядом —
-            // первые).
-            ring.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-
-            // Важно: Евклид-кольцо обрабатывается ЦЕЛИКОМ (все направления
-            // радиуса r), иначе при заполнении очереди в неё попадут только
-            // чанки из начала отсортированного списка (перед взглядом), а
-            // позади образуется стабильная «дыра», которая никогда не
-            // сгенерируется.
-            let mut ring_touched = false;
-            for &(ox, oz, _) in &ring {
-                if self.process_chunk_column(player_chunk, ox, oz) {
-                    ring_touched = true;
+            // Кольца заранее отсортированы по dist_sq (см. ensure_ring_cache),
+            // поэтому обход идёт от ближайших чанков к дальним. Очередь
+            // генерации при этом глобальная приоритетная — воркеры всегда
+            // берут ближайшее задание, даже если игрок двигается.
+            let mut ring_complete = true;
+            for &(ox, oz) in ring_coords {
+                let result = self.process_chunk_column(player_chunk, ox, oz);
+                if result.any_missing {
+                    ring_complete = false;
+                }
+                if result.blocked {
+                    stop_scan = true;
+                    break;
                 }
             }
 
-            // Если кольцо целиком уже было загружено — запоминаем, что все
-            // кольца <= r загружены.
-            if !ring_touched && r == fully_loaded_r + 1 {
+            if ring_complete && r == fully_loaded_r + 1 {
                 fully_loaded_r = r;
             }
 
-            // Лимит проверяем ПОСЛЕ полного кольца: так все направления
-            // радиуса r попадают в очередь, и позади не образуется «дыра».
-            if self.gen_queue_set.lock().unwrap().len() >= GEN_QUEUE_LIMIT {
+            // Очередь заполнена — дальние кольца в этом кадре не нужны:
+            // следующая порция ближайших будет добавлена, как только воркеры
+            // освободят место.
+            if stop_scan || self.gen_queue_len() >= GEN_QUEUE_LIMIT {
                 break;
             }
         }
-        drop(rings);
         self.fully_loaded_r.store(fully_loaded_r, Ordering::Relaxed);
 
         // LOD и выгрузка зависят только от позиции чанка игрока, поэтому их
@@ -173,26 +214,42 @@ impl VoxelWorld {
         self.requeue_dirty_chunks();
     }
 
-    /// Возвращает true, если что-то было поставлено в очередь генерации.
-    fn process_chunk_column(&self, player_chunk: Vector3Int, ox: i32, oz: i32) -> bool {
+    fn process_chunk_column(&self, player_chunk: Vector3Int, ox: i32, oz: i32) -> ColumnResult {
         let min_y = MIN_CHUNK_Y.max(player_chunk.y - 2);
         let max_y = MAX_CHUNK_Y.min(player_chunk.y + 2);
-        let mut added_any = false;
+        let mut result = ColumnResult {
+            any_missing: false,
+            blocked: false,
+        };
         let dist_sq = ox * ox + oz * oz;
         let mut lod_level = self.lod_for_distance(dist_sq);
         lod_level = lod_level.min(self.max_lod_level());
-        for y in min_y..=max_y {
+        // Ближайшие по вертикали чанки ставим первыми, чтобы при упоре в
+        // лимит очереди центр колонки не ждал дальних слоёв.
+        let mut ys: Vec<i32> = (min_y..=max_y).collect();
+        ys.sort_by_key(|&y| ((y - player_chunk.y).abs(), y));
+        for y in ys {
             let coord = Vector3Int::new(player_chunk.x + ox, y, player_chunk.z + oz);
             let missing = {
                 let chunks = self.chunks.lock().unwrap();
                 !chunks.contains_key(&coord)
             } || self.is_expected_chunk(coord);
-            if missing {
-                self.enqueue_generation(coord, lod_level);
-                added_any = true;
+            if !missing {
+                continue;
             }
+            result.any_missing = true;
+
+            let client = self.is_client_authoritative();
+            if !client {
+                let already_queued = self.gen_queue_set.lock().unwrap().contains(&coord);
+                if !already_queued && self.gen_queue_len() >= GEN_QUEUE_LIMIT {
+                    result.blocked = true;
+                    break;
+                }
+            }
+            self.enqueue_generation(coord, lod_level);
         }
-        added_any
+        result
     }
 
     fn ensure_ring_cache(&self, max_r: i32) {
@@ -223,6 +280,14 @@ impl VoxelWorld {
                 }
                 rings[r as usize].push((ox, oz));
             }
+        }
+
+        // Внутри кольца — строго от ближайших к дальним (и стабильно по
+        // координатам). Благодаря этому скан заполняет приоритетную очередь
+        // в порядке неубывания расстояния и может остановиться на границе
+        // бюджета, не пропуская ближние чанки.
+        for ring in rings.iter_mut() {
+            ring.sort_by_key(|&(ox, oz)| (ox * ox + oz * oz, ox, oz));
         }
 
         *self.ring_cache.lock().unwrap() = Some((max_r, rings));
@@ -351,7 +416,7 @@ impl VoxelWorld {
         }
     }
 
-    fn enqueue_generation(&self, coord: Vector3Int, lod_level: i32) {
+    pub(crate) fn enqueue_generation(&self, coord: Vector3Int, lod_level: i32) {
         {
             let chunks = self.chunks.lock().unwrap();
             if chunks.contains_key(&coord) && !self.pending_lod_zero.lock().unwrap().contains(&coord)
@@ -375,21 +440,29 @@ impl VoxelWorld {
             if lod_level > 0 {
                 self.gen_queue_set.lock().unwrap().remove(&coord);
                 // Кэш-декод чанка — на фоне, чтобы не дёргать синхронный
-                // I/O с главного потока. Когда (и если) придёт настоящий
-                // чанк от сервера — `apply_server_chunk` просто перезапишет
-                // слот.
-                if let Some(this) = self.this_weak.upgrade() {
-                    std::thread::spawn(move || {
-                        this.build_client_lod_chunk(coord, lod_level);
-                    });
+                // I/O с главного потока. Запускаем один раз на координату:
+                // иначе каждый кадр порождал бы новый поток на тот же чанк.
+                let should_spawn = self.client_lod_requested.lock().unwrap().insert(coord);
+                if should_spawn {
+                    if let Some(this) = self.this_weak.upgrade() {
+                        std::thread::spawn(move || {
+                            this.build_client_lod_chunk(coord, lod_level);
+                        });
+                    } else {
+                        self.client_lod_requested.lock().unwrap().remove(&coord);
+                    }
                 }
             }
             return;
         }
 
-        if self.gen_tx.send((coord, lod_level)).is_ok() {
-            self.gen_channel_len.fetch_add(1, Ordering::Relaxed);
-        }
+        let job = PendingJob {
+            coord,
+            lod_level,
+            seq: self.next_queue_seq(),
+        };
+        self.gen_queue.lock().unwrap().push(job);
+        self.gen_queue_cv.notify_one();
     }
 
     pub fn remesh_neighbors(&self, coord: Vector3Int) {
@@ -433,6 +506,7 @@ impl VoxelWorld {
                 }
             }
         }
+        let unloaded: HashSet<Vector3Int> = unload_buffer.iter().copied().collect();
 
         for key in unload_buffer {
             let removed = self.chunks.lock().unwrap().remove(&key).is_some();
@@ -440,17 +514,32 @@ impl VoxelWorld {
                 continue;
             }
             self.chunk_meshes.lock().unwrap().remove(&key);
+            self.updated_meshes.lock().unwrap().remove(&key);
             self.mesh_queue_set.lock().unwrap().remove(&key);
             self.dirty_pending.lock().unwrap().remove(&key);
             self.gen_queue_set.lock().unwrap().remove(&key);
             self.chunk_lod.lock().unwrap().remove(&key);
             self.pending_lod_zero.lock().unwrap().remove(&key);
             self.expected_server_chunks.lock().unwrap().remove(&key);
+            self.client_lod_requested.lock().unwrap().remove(&key);
 
             let handlers = self.on_chunk_unloaded.lock().unwrap();
             for h in handlers.iter() {
                 h(key);
             }
+        }
+
+        if !unloaded.is_empty() {
+            // Убираем из очередей задания на уже выгруженные чанки, иначе
+            // они занимают лимит очереди и тратят время воркеров впустую.
+            self.mesh_queue
+                .lock()
+                .unwrap()
+                .retain(|job| !unloaded.contains(&job.coord));
+            self.gen_queue
+                .lock()
+                .unwrap()
+                .retain(|job| !unloaded.contains(&job.coord));
         }
     }
 }

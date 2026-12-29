@@ -13,7 +13,7 @@ use super::{VoxelWorld, MIN_CHUNK_Y, MAX_CHUNK_Y};
 
 impl VoxelWorld {
     /// Задание gen-воркера: сгенерировать/поднять чанк и поставить его на меш.
-    pub(crate) fn process_gen_job(&self, coord: Vector3Int, lod_level: i32) {
+    pub(crate) fn process_gen_job(&self, coord: Vector3Int, _queued_lod: i32) {
         self.gen_queue_set.lock().unwrap().remove(&coord);
 
         let is_lod_upgrade = self.pending_lod_zero.lock().unwrap().contains(&coord);
@@ -28,6 +28,32 @@ impl VoxelWorld {
             return;
         }
 
+        // Задание могло пролежать в очереди, пока игрок ушёл в другой чанк:
+        // не генерируем чанки вне текущего окна стриминга (игрок их не
+        // видит, а генерация стоит CPU) и не держим устаревший LOD.
+        let cursor = *self.gen_cursor_center.lock().unwrap();
+        let dx = coord.x - cursor.x;
+        let dz = coord.z - cursor.z;
+        if !self.is_coord_in_stream_window(coord) {
+            if is_lod_upgrade {
+                self.pending_lod_zero.lock().unwrap().remove(&coord);
+            }
+            return;
+        }
+        let desired_lod = self
+            .lod_for_distance(dx * dx + dz * dz)
+            .min(self.max_lod_level());
+        let lod_level = if is_lod_upgrade {
+            if desired_lod > 0 {
+                // Игрок уже отошёл — полный LOD0 больше не нужен.
+                self.pending_lod_zero.lock().unwrap().remove(&coord);
+                return;
+            }
+            0
+        } else {
+            desired_lod
+        };
+
         let generator = match &self.generator {
             Some(g) => g,
             None => return,
@@ -35,6 +61,7 @@ impl VoxelWorld {
 
         let start = Instant::now();
         let saved = self.saved_chunk_data.lock().unwrap().remove(&coord);
+        let from_saved = saved.is_some();
 
         let (mut chunk, saplings) = if let Some(voxel_data) = saved {
             let mut chunk = Chunk::new(coord);
@@ -49,6 +76,22 @@ impl VoxelWorld {
         if let Some(profiler) = &self.profiler {
             profiler.add_background("Gen", start.elapsed().as_secs_f64() * 1000.0);
             profiler.add_gen_total();
+        }
+
+        // Пока чанк генерировался, игрок мог уйти в другой чанк. Не
+        // вставляем результат вне актуального окна стриминга — иначе
+        // в мире копятся загруженные, но невидимые чанки.
+        if !self.is_coord_in_stream_window(coord) {
+            if is_lod_upgrade {
+                self.pending_lod_zero.lock().unwrap().remove(&coord);
+            }
+            if from_saved {
+                self.saved_chunk_data
+                    .lock()
+                    .unwrap()
+                    .insert(coord, chunk.get_voxel_data().to_vec());
+            }
+            return;
         }
 
         if is_lod_upgrade {

@@ -771,6 +771,12 @@ impl GlRenderer {
         }
     }
 
+    /// Радиус отрисовки чанков (в чанках). Чанки дальше него не рисуются
+    /// даже если их GPU-буфер остался в кэше после движения игрока.
+    pub fn set_chunk_render_radius(&self, radius: i32) {
+        self.chunk_renderer.borrow_mut().set_render_chunk_radius(radius);
+    }
+
     // ===================== Трава =====================
 
     pub fn update_grass_trail(

@@ -83,52 +83,38 @@ impl Game {
             let oy = (offset.y / VoxelWorld::CHUNK_SIZE as f32).round() as i32;
             let oz = (offset.z / VoxelWorld::CHUNK_SIZE as f32).round() as i32;
 
-            let mut sent = 0;
-            // Центр (0,0) + близкие кольца — в приоритете, чтобы игрок
-            // сразу оказался хоть над чем-то, пока дальние кольца едут.
-            for y in min_y..=max_y {
-                if sent >= CHUNK_SENDS_PER_PLAYER_PER_FRAME {
-                    break;
-                }
-                let coord = Vector3Int::new(player_chunk.x, y, player_chunk.z);
-                sent += self.try_send_chunk_to(player_id, coord, ox, oy, oz);
-            }
-            for r in 1..=max_r {
-                if sent >= CHUNK_SENDS_PER_PLAYER_PER_FRAME {
-                    break;
-                }
-                for dx in -r..=r {
-                    if sent >= CHUNK_SENDS_PER_PLAYER_PER_FRAME {
-                        break;
+            // Порядок отправки — строго от ближайших чанков к дальним
+            // (3D-расстояние до игрока, вертикаль важнее дальних углов).
+            let r_sq = max_r * max_r;
+            let mut candidates: Vec<(i64, Vector3Int)> = Vec::new();
+            for dx in -max_r..=max_r {
+                for dz in -max_r..=max_r {
+                    if dx * dx + dz * dz > r_sq {
+                        continue;
                     }
-                    for dz in -r..=r {
-                        if sent >= CHUNK_SENDS_PER_PLAYER_PER_FRAME {
-                            break;
-                        }
-                        // Периметр кольца (внутренние точки были на r-1).
-                        if dx.abs().max(dz.abs()) != r {
-                            continue;
-                        }
-                        if dx * dx + dz * dz > r * r + r {
-                            continue; // Евклид-диск
-                        }
-                        for y in min_y..=max_y {
-                            if sent >= CHUNK_SENDS_PER_PLAYER_PER_FRAME {
-                                break;
-                            }
-                            let coord = Vector3Int::new(
+                    for y in min_y..=max_y {
+                        let dy = y - player_chunk.y;
+                        let dist_sq =
+                            (dx * dx + dy * dy + dz * dz) as i64;
+                        candidates.push((
+                            dist_sq,
+                            Vector3Int::new(
                                 player_chunk.x + dx,
                                 y,
                                 player_chunk.z + dz,
-                            );
-                            sent += self.try_send_chunk_to(player_id, coord, ox, oy, oz);
-                        }
+                            ),
+                        ));
                     }
                 }
-                // Кольца сканируются полностью (без раннего break): бюджет
-                // ограничивает только фактическую отправку (новые/изменённые
-                // блоки), скан всегда доходит до max_r — иначе дальний
-                // радиус никогда не досканируется и игрок провалится.
+            }
+            candidates.sort_by_key(|(dist, coord)| (*dist, coord.x, coord.y, coord.z));
+
+            let mut sent = 0;
+            for (_, coord) in candidates {
+                if sent >= CHUNK_SENDS_PER_PLAYER_PER_FRAME {
+                    break;
+                }
+                sent += self.try_send_chunk_to(player_id, coord, ox, oy, oz);
             }
         }
         let _ = NEAR_CHUNK_RINGS;
@@ -148,11 +134,9 @@ impl Game {
         let Some(world) = self.world.as_ref() else {
             return 0;
         };
-        let Some(chunk) = world.get_chunk(server_coord) else {
+        let Some(data_version) = world.with_chunk(server_coord, |c| c.data_version) else {
             return 0;
         };
-        let data_version = chunk.data_version;
-        let voxel_data = chunk.get_voxel_data();
 
         let current_off_ver = self
             .multiplayer
@@ -166,8 +150,12 @@ impl Game {
             return 0; // не изменилось, повтор не нужен
         }
 
+        let Some(voxel_data) = world.with_chunk(server_coord, |c| c.get_voxel_data().to_vec())
+        else {
+            return 0;
+        };
         if let Some(mp) = self.multiplayer.as_mut() {
-            mp.send_chunk_data(player_id, server_coord, voxel_data.to_vec());
+            mp.send_chunk_data(player_id, server_coord, voxel_data);
         }
         self.chunk_broadcast
             .mark_sent(player_id, &server_coord, data_version, current_off_ver);

@@ -5,14 +5,14 @@ use factoryzation_common::math::Vector3Int;
 use factoryzation_common::world::{BlockId, Chunk, ChunkMesher};
 
 use super::voxel_world_blocks::NEIGHBOR_OFFSETS;
-use super::{ChunkMeshData, MAX_REQUEUES_PER_FRAME, MESH_QUEUE_LIMIT, VoxelWorld};
+use super::{
+    priority_score_for, ChunkMeshData, MAX_REQUEUES_PER_FRAME, MESH_QUEUE_LIMIT, PendingJob,
+    VoxelWorld,
+};
 
 impl VoxelWorld {
-    fn try_get_gen_channel_count(&self) -> usize {
-        self.gen_channel_len.load(std::sync::atomic::Ordering::Relaxed).max(0) as usize
-    }
-
-    /// Воркер построения мешей: вынимает чанк из канала и строит геометрию.
+    /// Воркер построения мешей: вынимает ближайший к игроку чанк из очереди
+    /// и строит геометрию.
     ///
     /// В C# очередь хранит ссылку на тот же объект `Chunk`, что и `_chunks`,
     /// поэтому воркер видит свежие данные и сбрасывает `IsDirty` прямо в
@@ -22,8 +22,7 @@ impl VoxelWorld {
     /// 3) результат публикуется, только если версия чанка не изменилась во
     ///    время построения меша (иначе более новый воркер уже поставил
     ///    свежий меш, а устаревший не должен его затирать).
-    pub(crate) fn process_mesh_job(&self, queued: Chunk) {
-        let coord = queued.chunk_coord;
+    pub(crate) fn process_mesh_job(&self, coord: Vector3Int) {
         self.mesh_queue_set.lock().unwrap().remove(&coord);
 
         let chunk = {
@@ -62,37 +61,42 @@ impl VoxelWorld {
         version: i32,
         mesh: Option<ChunkMeshData>,
     ) -> bool {
-        let chunks = self.chunks.lock().unwrap();
-        let Some(current) = chunks.get(coord) else {
-            return false;
-        };
-        if current.data_version != version {
-            return false;
+        {
+            let chunks = self.chunks.lock().unwrap();
+            let Some(current) = chunks.get(coord) else {
+                return false;
+            };
+            if current.data_version != version {
+                return false;
+            }
         }
 
         let mut meshes = self.chunk_meshes.lock().unwrap();
-        match mesh {
+        let mesh = match mesh {
             None => {
                 meshes.remove(coord);
-                drop(meshes);
                 let lod = self.get_lod(*coord);
-                self.updated_meshes.lock().unwrap().push_back((
-                    *coord,
-                    ChunkMeshData {
-                        vertices: Vec::new(),
-                        indices: Vec::new(),
-                        vertex_count: 0,
-                        index_count: 0,
-                        lod_level: lod,
-                    },
-                ));
+                ChunkMeshData {
+                    vertices: Vec::new(),
+                    indices: Vec::new(),
+                    vertex_count: 0,
+                    index_count: 0,
+                    lod_level: lod,
+                }
             }
             Some(mesh) => {
                 meshes.insert(*coord, mesh.clone());
-                drop(meshes);
-                self.updated_meshes.lock().unwrap().push_back((*coord, mesh));
+                mesh
             }
-        }
+        };
+        drop(meshes);
+        // Храним только последнюю версию меша на координату: старые
+        // результаты, не попавшие на GPU, не должны тратить upload-бюджет
+        // и тем более перерисовывать чанк устаревшей геометрией.
+        self.updated_meshes
+            .lock()
+            .unwrap()
+            .insert(*coord, (version, mesh));
         true
     }
 
@@ -104,27 +108,71 @@ impl VoxelWorld {
     /// в `dirty_pending` — он остаётся dirty и будет доставлен
     /// [`requeue_dirty_chunks`](Self::requeue_dirty_chunks), когда очередь спадёт.
     pub(crate) fn enqueue_mesh(&self, chunk: &Chunk) {
-        // Не вкладываем локи: `dirty_pending` берётся только после того, как
-        // отпущен `mesh_queue_set` (иначе возможен ABBA с requeue/pending).
-        let added = {
-            let mut queue = self.mesh_queue_set.lock().unwrap();
-            if queue.len() >= MESH_QUEUE_LIMIT {
-                None
-            } else {
-                Some(queue.insert(chunk.chunk_coord))
-            }
+        let coord = chunk.chunk_coord;
+        let job = PendingJob {
+            coord,
+            lod_level: 0,
+            seq: self.next_queue_seq(),
         };
-        match added {
-            None => {
-                self.dirty_pending
-                    .lock()
-                    .unwrap()
-                    .insert(chunk.chunk_coord);
+        let (center, look) = self.priority_context();
+        let mut evicted = None;
+        let mut rejected = false;
+        {
+            let mut queue = self.mesh_queue.lock().unwrap();
+            let mut set = self.mesh_queue_set.lock().unwrap();
+            if set.contains(&coord) {
+                return;
             }
-            Some(true) => {
-                self.mesh_tx.send(chunk.clone()).ok();
+            if queue.len() >= MESH_QUEUE_LIMIT {
+                // Очередь переполнена: если новый чанк ближе к игроку, чем
+                // самый дальний ждущий, вытесняем дальний. Иначе кладём новый
+                // в dirty_pending (он останется dirty и будет доставлен позже).
+                let new_score = priority_score_for(coord, center, look);
+                let worst = queue
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, job)| {
+                        (priority_score_for(job.coord, center, look), job.seq)
+                    })
+                    .map(|(i, job)| (i, *job, priority_score_for(job.coord, center, look)));
+                if let Some((worst_idx, worst_job, worst_score)) = worst {
+                    if new_score < worst_score {
+                        queue.swap_remove(worst_idx);
+                        set.remove(&worst_job.coord);
+                        set.insert(coord);
+                        queue.push(job);
+                        evicted = Some(worst_job.coord);
+                    } else {
+                        rejected = true;
+                    }
+                } else {
+                    rejected = true;
+                }
+            } else if set.insert(coord) {
+                queue.push(job);
             }
-            Some(false) => {}
+        }
+        if let Some(evicted_coord) = evicted {
+            // Вытесненный чанк мог быть ещё не отмечен dirty (свежая
+            // генерация) — помечаем, чтобы requeue_dirty_chunks его поднял.
+            let marked = {
+                let mut chunks = self.chunks.lock().unwrap();
+                match chunks.get_mut(&evicted_coord) {
+                    Some(c) => {
+                        c.is_dirty = true;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if marked {
+                self.dirty_pending.lock().unwrap().insert(evicted_coord);
+            }
+            self.mesh_queue_cv.notify_one();
+        } else if rejected {
+            self.dirty_pending.lock().unwrap().insert(coord);
+        } else {
+            self.mesh_queue_cv.notify_one();
         }
     }
 
@@ -137,42 +185,50 @@ impl VoxelWorld {
             return;
         }
 
-        let take = {
+        let mut to_requeue: Vec<Vector3Int> = {
             let pending = self.dirty_pending.lock().unwrap();
-            if pending.is_empty() {
-                return;
-            }
-            pending.len().min(MAX_REQUEUES_PER_FRAME)
+            pending.iter().copied().collect()
         };
+        if to_requeue.is_empty() {
+            return;
+        }
 
-        // HashSet-порядок стабилен внутри одного процесса — старые чанки
-        // доставляются первыми (FIFO-приближение, как в C#).
-        let to_requeue: Vec<Vector3Int> = {
-            let pending = self.dirty_pending.lock().unwrap();
-            pending.iter().take(take).copied().collect()
-        };
+        // Dirty-чанки доставляем ближайшими к игроку первыми, а не в
+        // произвольном HashSet-порядке.
+        let (center, look) = self.priority_context();
+        to_requeue.sort_by_key(|&c| (priority_score_for(c, center, look), c.x, c.y, c.z));
+        to_requeue.truncate(MAX_REQUEUES_PER_FRAME);
 
         for coord in to_requeue {
-            if self.mesh_queue_set.lock().unwrap().len() >= MESH_QUEUE_LIMIT {
-                break;
-            }
-
-            let chunk = {
+            let is_dirty = {
                 let chunks = self.chunks.lock().unwrap();
-                match chunks.get(&coord) {
-                    Some(c) if c.is_dirty => Some(c.clone()),
-                    _ => None,
-                }
+                chunks.get(&coord).is_some_and(|c| c.is_dirty)
             };
-            let Some(chunk) = chunk else {
+            if !is_dirty {
                 self.dirty_pending.lock().unwrap().remove(&coord);
                 continue;
-            };
+            }
 
-            let added = self.mesh_queue_set.lock().unwrap().insert(coord);
-            if added {
+            let inserted = {
+                let mut set = self.mesh_queue_set.lock().unwrap();
+                if set.contains(&coord) {
+                    self.dirty_pending.lock().unwrap().remove(&coord);
+                    continue;
+                }
+                if set.len() >= MESH_QUEUE_LIMIT {
+                    break;
+                }
+                set.insert(coord)
+            };
+            if inserted {
                 self.dirty_pending.lock().unwrap().remove(&coord);
-                self.mesh_tx.send(chunk).ok();
+                let job = PendingJob {
+                    coord,
+                    lod_level: 0,
+                    seq: self.next_queue_seq(),
+                };
+                self.mesh_queue.lock().unwrap().push(job);
+                self.mesh_queue_cv.notify_one();
             }
         }
     }
@@ -241,35 +297,39 @@ impl VoxelWorld {
     }
 
     fn ensure_face_neighbors_exist(&self, chunk: &Chunk) {
+        // Раньше здесь синхронно вызывался `get_or_create_chunk`, который
+        // генерировал соседей (причём всегда LOD0 и даже на радиус +1 за
+        // пределами стриминга) прямо в меш-воркере. Это ломало приоритеты
+        // загрузки и тратило CPU на чанки, которые игрок не видит. Теперь
+        // недостающий сосед лишь ставится в общую приоритетную очередь
+        // генерации и только если он входит в активное окно стриминга.
         let cc = chunk.chunk_coord;
-        let current_lod = self.get_lod(cc);
-        let lod_radius = self.effective_simulation_distance() + self.lod_distance();
         let cursor = *self.gen_cursor_center.lock().unwrap();
+        let radius = self.effective_simulation_distance() + self.lod_distance();
+        let radius_sq = radius * radius;
+        let min_y = super::MIN_CHUNK_Y.max(cursor.y - 2);
+        let max_y = super::MAX_CHUNK_Y.min(cursor.y + 2);
 
         for offset in NEIGHBOR_OFFSETS.iter() {
             let nc = Vector3Int::new(cc.x + offset.x, cc.y + offset.y, cc.z + offset.z);
             if self.chunks.lock().unwrap().contains_key(&nc) {
                 continue;
             }
-
-            // Не выходим за вертикальные границы мира: иначе синхронная
-            // генерация соседей уходит в бесконечный слой чанков над миром.
-            if nc.y < super::MIN_CHUNK_Y || nc.y > super::MAX_CHUNK_Y {
+            if nc.y < min_y || nc.y > max_y {
                 continue;
             }
-
-            // Ограничиваем радиус и для LOD0: синхронно сгенерированный
-            // сосед не имеет записи в chunk_lod (GetLod=0), поэтому без
-            // проверки радиуса он сам начинает генерировать своих соседей —
-            // бесконечный «разлёт» мира за пределы кольца стриминга.
             let dx = nc.x - cursor.x;
             let dz = nc.z - cursor.z;
-            let limit = if current_lod > 0 { lod_radius } else { lod_radius + 1 };
-            if dx * dx + dz * dz > limit * limit {
+            let dist_sq = dx * dx + dz * dz;
+            if dist_sq > radius_sq {
                 continue;
             }
-
-            self.get_or_create_chunk(nc);
+            if !self.is_client_authoritative() {
+                let lod = self
+                    .lod_for_distance(dist_sq)
+                    .min(self.max_lod_level());
+                self.enqueue_generation(nc, lod);
+            }
         }
     }
 
@@ -282,12 +342,50 @@ impl VoxelWorld {
     /// стоимость загрузки буфера по кадрам, убирая worst-frame спайки).
     pub fn consume_updated_meshes(&self, output: &mut Vec<(Vector3Int, ChunkMeshData)>, max_count: usize) -> bool {
         output.clear();
-        let mut queue = self.updated_meshes.lock().unwrap();
-        while output.len() < max_count {
-            let Some(item) = queue.pop_front() else {
-                break;
-            };
-            output.push(item);
+        if max_count == 0 {
+            return false;
+        }
+        let (center, look) = self.priority_context();
+        let mut selected: Vec<(Vector3Int, i32, ChunkMeshData)> = Vec::new();
+        {
+            let mut queue = self.updated_meshes.lock().unwrap();
+            if queue.is_empty() {
+                return false;
+            }
+            let mut order: Vec<(i64, i32, Vector3Int)> = queue
+                .iter()
+                .map(|(&coord, (version, _))| {
+                    (
+                        priority_score_for(coord, center, look),
+                        *version,
+                        coord,
+                    )
+                })
+                .collect();
+            order.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| (a.2.x, a.2.y, a.2.z).cmp(&(b.2.x, b.2.y, b.2.z)))
+            });
+            for (_, _, coord) in order.into_iter().take(max_count) {
+                if let Some((version, mesh)) = queue.remove(&coord) {
+                    selected.push((coord, version, mesh));
+                }
+            }
+        }
+
+        // Отбрасываем меши, чей чанк уже выгружен или успел измениться,
+        // чтобы на GPU не попала геометрия несуществующего/старого чанка.
+        for (coord, version, mesh) in selected {
+            let current = self
+                .chunks
+                .lock()
+                .unwrap()
+                .get(&coord)
+                .map(|c| c.data_version);
+            if current == Some(version) {
+                output.push((coord, mesh));
+            }
         }
         !output.is_empty()
     }
@@ -296,7 +394,16 @@ impl VoxelWorld {
     /// Может вызываться только если [`consume_updated_meshes`](Self::consume_updated_meshes)
     /// вернул true.
     pub fn requeue_mesh_upload(&self, item: (Vector3Int, ChunkMeshData)) {
-        self.updated_meshes.lock().unwrap().push_back(item);
+        let (coord, mesh) = item;
+        let version = match self.chunks.lock().unwrap().get(&coord) {
+            Some(chunk) => chunk.data_version,
+            None => return,
+        };
+        self.updated_meshes
+            .lock()
+            .unwrap()
+            .entry(coord)
+            .or_insert((version, mesh));
         self.mark_meshes_updated();
     }
 }

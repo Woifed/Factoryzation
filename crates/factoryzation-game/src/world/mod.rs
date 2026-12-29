@@ -19,6 +19,7 @@ pub use voxel_world::{
     VoxelWorld, ChunkMeshData, MAX_CHUNK_Y, MAX_LOD_TRANSITIONS_PER_FRAME,
     MAX_REQUEUES_PER_FRAME, MESH_QUEUE_LIMIT, MIN_CHUNK_Y,
 };
+pub(crate) use voxel_world::{priority_score_for, PendingJob};
 pub use client_chunk_disk_cache::ClientChunkDiskCache;
 pub use falling_tree_manager::{FallingBlock, FallingTreeManager};
 pub use world_generator::{WorldGenerator, WorldGeneratorSettings};

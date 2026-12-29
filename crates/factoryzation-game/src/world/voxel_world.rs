@@ -1,10 +1,9 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use factoryzation_common::math::Vector3Int;
 use factoryzation_common::world::{BlockId, Chunk};
@@ -63,6 +62,17 @@ impl Semaphore {
     }
 }
 
+/// Задание в очереди генерации/мешеринга. Приоритет не хранится: он
+/// вычисляется в момент выбора лучшего задания относительно текущей позиции
+/// игрока и направления взгляда, поэтому движение не требует пересортировки
+/// всей очереди.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingJob {
+    pub coord: Vector3Int,
+    pub lod_level: i32,
+    pub seq: u64,
+}
+
 /// Воксельный мир: потокобезопасное хранилище чанков + фоновые воркеры
 /// генерации и построения мешей. Ядро partial-класса `VoxelWorld` из C#;
 /// остальная логика — в соседних модулях (`*_streaming`, `*_meshing`, ...).
@@ -86,17 +96,26 @@ pub struct VoxelWorld {
     pub(crate) block_updates: Mutex<BlockUpdateManager>,
     pub(crate) chunk_meshes: Mutex<HashMap<Vector3Int, ChunkMeshData>>,
 
-    pub(crate) mesh_tx: Sender<Chunk>,
-    pub(crate) mesh_rx: Mutex<Receiver<Chunk>>,
-    pub(crate) gen_tx: Sender<(Vector3Int, i32)>,
-    pub(crate) gen_rx: Mutex<Receiver<(Vector3Int, i32)>>,
-    pub(crate) gen_channel_len: AtomicI32,
+    pub(crate) mesh_queue: Mutex<Vec<PendingJob>>,
+    pub(crate) mesh_queue_cv: Condvar,
+    pub(crate) gen_queue: Mutex<Vec<PendingJob>>,
+    pub(crate) gen_queue_cv: Condvar,
+    pub(crate) queue_seq: AtomicU64,
+    /// Число заданий, уже взятых воркерами из очереди и выполняющихся в
+    /// данный момент. Нужно для честного `pending_*_count` (воркер снимает
+    /// координату с `*_queue_set` ещё до окончания работы).
+    pub(crate) mesh_in_flight: AtomicUsize,
+    pub(crate) gen_in_flight: AtomicUsize,
+    pub(crate) look_dir_flat: Mutex<Vec2>,
     pub(crate) mesh_threads: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) gen_threads: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) shutdown: Arc<AtomicBool>,
 
     meshes_updated: AtomicBool,
-    pub(crate) updated_meshes: Mutex<VecDeque<(Vector3Int, ChunkMeshData)>>,
+    /// Готовые меши, ждущие загрузки на GPU: coord -> (data_version, mesh).
+    /// Храним последний меш на координату, чтобы не загружать устаревшие
+    /// версии и не держать дубликаты в очереди.
+    pub(crate) updated_meshes: Mutex<HashMap<Vector3Int, (i32, ChunkMeshData)>>,
 
     pub(crate) profiler: Option<Arc<Profiler>>,
 
@@ -127,6 +146,9 @@ pub struct VoxelWorld {
     /// роняли бы пул потоков. Полевой интерлок-флаг делает одну запись за раз.
     pub(crate) cache_write_gate: Arc<Semaphore>,
     pub(crate) expected_server_chunks: Mutex<HashSet<Vector3Int>>,
+    /// Клиент: координаты, для которых уже запущен фоновый подъём LOD-чанка
+    /// из дискового кэша. Не даёт плодить поток на каждый кадр.
+    pub(crate) client_lod_requested: Mutex<HashSet<Vector3Int>>,
 
     pub(crate) block_changed: Mutex<Vec<BlockChangedHandler>>,
     pub(crate) on_chunk_unloaded: Mutex<Vec<ChunkUnloadedHandler>>,
@@ -169,8 +191,6 @@ impl VoxelWorld {
     ) -> Self {
         let generator = settings.map(WorldGenerator::new);
         let tree_seed = generator.as_ref().map(|g| g.settings.seed).unwrap_or(0);
-        let (mesh_tx, mesh_rx) = channel::<Chunk>();
-        let (gen_tx, gen_rx) = channel::<(Vector3Int, i32)>();
 
         let world = Self {
             this_weak,
@@ -184,16 +204,19 @@ impl VoxelWorld {
             tree_growth: Mutex::new(TreeGrowthManager::new(tree_seed)),
             block_updates: Mutex::new(BlockUpdateManager::new()),
             chunk_meshes: Mutex::new(HashMap::new()),
-            mesh_tx,
-            mesh_rx: Mutex::new(mesh_rx),
-            gen_tx,
-            gen_rx: Mutex::new(gen_rx),
-            gen_channel_len: AtomicI32::new(0),
+            mesh_queue: Mutex::new(Vec::new()),
+            mesh_queue_cv: Condvar::new(),
+            gen_queue: Mutex::new(Vec::new()),
+            gen_queue_cv: Condvar::new(),
+            queue_seq: AtomicU64::new(0),
+            mesh_in_flight: AtomicUsize::new(0),
+            gen_in_flight: AtomicUsize::new(0),
+            look_dir_flat: Mutex::new(Vec2::ZERO),
             mesh_threads: Mutex::new(Vec::new()),
             gen_threads: Mutex::new(Vec::new()),
             shutdown: Arc::new(AtomicBool::new(false)),
             meshes_updated: AtomicBool::new(false),
-            updated_meshes: Mutex::new(VecDeque::new()),
+            updated_meshes: Mutex::new(HashMap::new()),
             profiler,
             render_distance: AtomicI32::new(8),
             simulation_distance: AtomicI32::new(8),
@@ -212,6 +235,7 @@ impl VoxelWorld {
             client_chunk_cache: Mutex::new(None),
             cache_write_gate: Arc::new(Semaphore::new(2)),
             expected_server_chunks: Mutex::new(HashSet::new()),
+            client_lod_requested: Mutex::new(HashSet::new()),
             block_changed: Mutex::new(Vec::new()),
             on_chunk_unloaded: Mutex::new(Vec::new()),
             pregen_done: AtomicI32::new(0),
@@ -296,7 +320,8 @@ impl VoxelWorld {
     }
 
     pub fn pending_mesh_count(&self) -> usize {
-        self.mesh_queue_set.lock().unwrap().len()
+        let in_set = self.mesh_queue_set.lock().unwrap().len();
+        in_set.max(self.mesh_in_flight.load(Ordering::Relaxed))
     }
 
     pub fn pending_upload_count(&self) -> usize {
@@ -305,14 +330,74 @@ impl VoxelWorld {
 
     pub fn pending_gen_count(&self) -> usize {
         let in_set = self.gen_queue_set.lock().unwrap().len();
-        if in_set == 0 {
+        let in_flight = self.gen_in_flight.load(Ordering::Relaxed);
+        if in_set == 0 && in_flight == 0 {
             return 0;
         }
-        let in_channel = self.gen_channel_len.load(Ordering::Relaxed) as usize;
+        let in_queue = self.gen_queue.lock().unwrap().len();
         if let Some(profiler) = &self.profiler {
-            profiler.set_gen_queue_stats(in_set as i32, in_channel as i32, None, self.loaded_chunk_count() as i32);
+            profiler.set_gen_queue_stats(
+                in_set as i32,
+                in_queue as i32,
+                None,
+                self.loaded_chunk_count() as i32,
+            );
         }
-        in_set
+        in_set.max(in_flight)
+    }
+
+    // ---------- Приоритеты очередей ----------
+
+    pub(crate) fn priority_context(&self) -> (Vector3Int, Vec2) {
+        let center = *self.gen_cursor_center.lock().unwrap();
+        let look = *self.look_dir_flat.lock().unwrap();
+        (center, look)
+    }
+
+    /// Чем меньше score, тем раньше задача. Первичный ключ — квадрат
+    /// 3D-расстояния в чанках до центра игрока; направление взгляда даёт
+    /// небольшой бонус только при равном расстоянии.
+    pub(crate) fn priority_score(&self, coord: Vector3Int) -> i64 {
+        let (center, look) = self.priority_context();
+        priority_score_for(coord, center, look)
+    }
+
+    pub(crate) fn next_queue_seq(&self) -> u64 {
+        self.queue_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn best_job_index(
+        queue: &[PendingJob],
+        center: Vector3Int,
+        look: Vec2,
+    ) -> Option<usize> {
+        let mut best: Option<(i64, u64, usize)> = None;
+        for (i, job) in queue.iter().enumerate() {
+            let score = priority_score_for(job.coord, center, look);
+            let key = (score, job.seq);
+            if best.map_or(true, |(best_score, best_seq, _)| key < (best_score, best_seq)) {
+                best = Some((score, job.seq, i));
+            }
+        }
+        best.map(|(_, _, i)| i)
+    }
+
+    pub(crate) fn pop_best_gen_job(&self) -> Option<PendingJob> {
+        let (center, look) = self.priority_context();
+        let mut queue = self.gen_queue.lock().unwrap();
+        let index = Self::best_job_index(&queue, center, look)?;
+        Some(queue.swap_remove(index))
+    }
+
+    pub(crate) fn pop_best_mesh_job(&self) -> Option<PendingJob> {
+        let (center, look) = self.priority_context();
+        let mut queue = self.mesh_queue.lock().unwrap();
+        let index = Self::best_job_index(&queue, center, look)?;
+        Some(queue.swap_remove(index))
+    }
+
+    pub(crate) fn gen_queue_len(&self) -> usize {
+        self.gen_queue.lock().unwrap().len()
     }
 
     pub fn profiler(&self) -> Option<&Arc<Profiler>> {
@@ -375,36 +460,51 @@ impl VoxelWorld {
     }
 
     fn mesh_worker_loop(&self) {
-        // Реализация — в `voxel_world_meshing.rs`.
-        while !self.shutdown.load(Ordering::Relaxed) {
-            let chunk = {
-                let rx = self.mesh_rx.lock().unwrap();
-                match rx.recv() {
-                    Ok(c) => c,
-                    Err(_) => break,
+        loop {
+            let job = {
+                loop {
+                    if self.shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (center, look) = self.priority_context();
+                    let mut queue = self.mesh_queue.lock().unwrap();
+                    if let Some(index) = Self::best_job_index(&queue, center, look) {
+                        break queue.swap_remove(index);
+                    }
+                    queue = self.mesh_queue_cv.wait(queue).unwrap();
                 }
             };
             if self.shutdown.load(Ordering::Relaxed) {
                 break;
             }
-            self.process_mesh_job(chunk);
+            // Реализация — в `voxel_world_meshing.rs`.
+            self.mesh_in_flight.fetch_add(1, Ordering::Relaxed);
+            self.process_mesh_job(job.coord);
+            self.mesh_in_flight.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
     fn gen_worker_loop(&self) {
-        while !self.shutdown.load(Ordering::Relaxed) {
+        loop {
             let job = {
-                let rx = self.gen_rx.lock().unwrap();
-                match rx.recv() {
-                    Ok(j) => j,
-                    Err(_) => break,
+                loop {
+                    if self.shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (center, look) = self.priority_context();
+                    let mut queue = self.gen_queue.lock().unwrap();
+                    if let Some(index) = Self::best_job_index(&queue, center, look) {
+                        break queue.swap_remove(index);
+                    }
+                    queue = self.gen_queue_cv.wait(queue).unwrap();
                 }
             };
-            self.gen_channel_len.fetch_sub(1, Ordering::Relaxed);
             if self.shutdown.load(Ordering::Relaxed) {
                 break;
             }
-            self.process_gen_job(job.0, job.1);
+            self.gen_in_flight.fetch_add(1, Ordering::Relaxed);
+            self.process_gen_job(job.coord, job.lod_level);
+            self.gen_in_flight.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
@@ -491,18 +591,15 @@ impl VoxelWorld {
     /// напрямую — вызывается вручную из `Game` при выгрузке мира.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
-        // Каждый воркер блокируется на `recv()`, поэтому одного сигнала на
-        // канал недостаточно: остальные потоки никогда не проснутся и
-        // `join()` зависнет. Будим по одному сообщению на воркер.
-        let mesh_workers = self.mesh_threads.lock().unwrap().len();
-        let gen_workers = self.gen_threads.lock().unwrap().len();
-        for _ in 0..mesh_workers {
-            self.mesh_tx.send(Chunk::new(Vector3Int::new(0, 0, 0))).ok();
+        // Будим воркеров, спящих на condvar. Берём лок очереди, чтобы
+        // notify_all не потерялся между проверкой shutdown и wait.
+        {
+            let _queue = self.mesh_queue.lock().unwrap();
+            self.mesh_queue_cv.notify_all();
         }
-        for _ in 0..gen_workers {
-            if self.gen_tx.send((Vector3Int::new(0, 0, 0), 0)).is_ok() {
-                self.gen_channel_len.fetch_add(1, Ordering::Relaxed);
-            }
+        {
+            let _queue = self.gen_queue.lock().unwrap();
+            self.gen_queue_cv.notify_all();
         }
         for handle in self.mesh_threads.lock().unwrap().drain(..) {
             let _ = handle.join();
@@ -529,4 +626,19 @@ impl VoxelWorld {
     pub(crate) fn player_pos_for_streaming(&self) -> Vec3 {
         Vec3::ZERO
     }
+}
+
+pub(crate) fn priority_score_for(coord: Vector3Int, center: Vector3Int, look: Vec2) -> i64 {
+    let dx = coord.x - center.x;
+    let dy = coord.y - center.y;
+    let dz = coord.z - center.z;
+    let dist_sq = (dx as i64) * (dx as i64)
+        + (dy as i64) * (dy as i64)
+        + (dz as i64) * (dz as i64);
+    // Взгляд только тай-брейк внутри одинакового расстояния: диапазон
+    // бонуса (±2047) меньше шага 4096, поэтому более близкий чанк всегда
+    // выбирается раньше более далёкого.
+    let ahead = dx as f32 * look.x + dz as f32 * look.y;
+    let bonus = ((ahead * 16.0).round() as i64).clamp(-2047, 2047);
+    dist_sq * 4096 - bonus
 }

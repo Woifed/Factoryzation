@@ -42,13 +42,25 @@ impl SkyMath {
         )
     }
 
-    pub fn compute_atmosphere_color(day_factor: f32) -> Vec3 {
-        tricolor(
-            Vec3::new(0.52, 0.73, 0.92),
-            Vec3::new(0.75, 0.45, 0.3),
-            Vec3::new(0.01, 0.01, 0.05),
-            day_factor,
+    /// Линейный (до гамма-коррекции) вариант цвета для шейдера мира.
+    /// Мир выводит цвета через `pow(c, 1/2.2)`, поэтому туман/дымка,
+    /// закодированные в линейном пространстве, после гаммы дают ровно
+    /// переданный display-цвет.
+    pub fn to_linear(color: Vec3) -> Vec3 {
+        Vec3::new(
+            color.x.powf(2.2),
+            color.y.powf(2.2),
+            color.z.powf(2.2),
         )
+    }
+
+    pub fn compute_atmosphere_color(day_factor: f32) -> Vec3 {
+        // Атмосфера должна после гаммы в шейдере мира совпадать с
+        // горизонтом неба (`uSkyColor`), который шейдер неба выводит без
+        // гаммы. Иначе ночью линейные (0.01, 0.01, 0.05) после pow(1/2.2)
+        // превращались в (0.12, 0.12, 0.26) — заметную синюю дымку на фоне
+        // почти чёрного неба (0.02, 0.02, 0.08).
+        Self::to_linear(Self::compute_sky_color(day_factor))
     }
 
     pub fn compute_ambient(day_factor: f32) -> f32 {
@@ -83,4 +95,25 @@ fn tricolor(day: Vec3, twilight: Vec3, night: Vec3, day_factor: f32) -> Vec3 {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atmosphere_after_shader_gamma_matches_sky() {
+        // Шейдер мира выводит pow(atmosphere, 1/2.2); после этого дымка
+        // должна совпадать с горизонтом неба в любое время суток.
+        for day_factor in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
+            let sky = SkyMath::compute_sky_color(day_factor);
+            let atmo = SkyMath::compute_atmosphere_color(day_factor);
+            let gamma = Vec3::new(
+                atmo.x.powf(1.0 / 2.2),
+                atmo.y.powf(1.0 / 2.2),
+                atmo.z.powf(1.0 / 2.2),
+            );
+            assert!((gamma - sky).length() < 1e-4, "day_factor={day_factor}: {gamma:?} != {sky:?}");
+        }
+    }
 }

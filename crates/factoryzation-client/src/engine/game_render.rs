@@ -173,6 +173,7 @@ impl Game {
         // the haze subtle mid-world and nearly opaque right at the edge.
         let render_chunks =
             (world.effective_simulation_distance() + world.lod_distance()).max(1);
+        renderer.set_chunk_render_radius(render_chunks);
         let render_radius_blocks = render_chunks as f32 * Chunk::SIZE as f32;
         let mut atmosphere_distance = render_radius_blocks * 3.0;
         let mut ambient = SkyMath::compute_ambient(day_factor);
@@ -194,7 +195,6 @@ impl Game {
             let overcast = Vec3::new(0.42, 0.46, 0.5);
             let amount = if is_storm { 0.85 } else { 0.7 };
             sky_color = sky_color.lerp(overcast, amount);
-            atmosphere_color = atmosphere_color.lerp(overcast, amount);
             sunset_color = sunset_color.lerp(overcast, amount);
             zenith_color = zenith_color.lerp(overcast, amount);
             ambient *= if is_storm { 0.55 } else { 0.7 };
@@ -207,11 +207,14 @@ impl Game {
             if self.lightning_flash > 0.0 {
                 let lightning = Vec3::splat(self.lightning_flash);
                 sky_color = sky_color.lerp(lightning, self.lightning_flash);
-                atmosphere_color =
-                    atmosphere_color.lerp(lightning, self.lightning_flash * 0.8);
                 zenith_color = zenith_color.lerp(lightning, self.lightning_flash);
                 ambient += self.lightning_flash * 0.6;
                 diffuse += self.lightning_flash * 0.6;
+            }
+            // Держим дымку в тон изменённому погодой/молнией небу
+            // (кроме жидкостей — там атмосфера задаётся отдельно).
+            if !in_fluid {
+                atmosphere_color = SkyMath::to_linear(sky_color);
             }
         }
 
