@@ -1,6 +1,8 @@
 bin/
 obj/
 publish/
+/target/
+/dist-rust/
 publish.zip
 publish*.zip
 Factoryzation.zip
@@ -10,5 +12,5 @@ ANIMATION_DEBUG_LOG.md
 *.ogg
 *.mp3
 *.wav
-src/Factoryzation.Client/Sounds/
+legacy-csharp/src/Factoryzation.Client/Sounds/
 *.log

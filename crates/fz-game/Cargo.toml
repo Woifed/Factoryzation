@@ -1,0 +1,15 @@
+[package]
+name = "fz-game"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fz-common = { path = "../fz-common" }
+fz-engine = { path = "../fz-engine" }
+glam = { workspace = true }
+rayon = { workspace = true }
+archetypes = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }

@@ -1,0 +1,834 @@
+#![allow(dead_code, unused_variables, clippy::too_many_arguments)]
+// Перенос `Engine/Game.Render.cs` — кадр отрисовки: бюджетная загрузка
+// мешей, трава, небо/атмосфера/туман по погоде, trail игроков, точечные
+// света и вызовы всех рендереров + HUD/чат/меню-оверлей.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use glam::Vec3;
+
+use fz_common::ecs::components::{
+    CMoveInput, CPhysics, CDroppedItemRender, CPlayerScale, CVelocity,
+};
+use fz_common::items::{BlockId, ItemId};
+use fz_common::world::{BlockClassifier, Chunk};
+use fz_game::content::{ChatCommands, GameMode, GameState};
+use fz_game::ecs::CameraSyncSystem;
+
+use crate::engine::{EntityTrailEntry, SkyMath};
+
+use super::Game;
+
+/// Временной лимит вместо лимита по количеству: BufferData на 128 мешей
+/// может занять 2–10 мс (см. profiler.log), что даёт резкие спайки.
+/// Останавливаемся после первого меша, когда бюджет исчерпан — так хотя бы
+/// один новый меш появляется каждый кадр, но мы не съедаем frame-time.
+const MESH_UPLOAD_BUDGET_MS: f64 = 3.0;
+
+impl Game {
+    pub(crate) fn on_render(&mut self, dt: f64) {
+        if !self.initialized {
+            return;
+        }
+        self.drain_world_callbacks();
+        // try/catch в C# печатал "[Game] Render error" — здесь паники
+        // проходят как обычно (panic-hook уже установлен).
+        if let Some(menu) = self.menu.as_ref() {
+            self.game_state = menu.state;
+        }
+        let Some(renderer) = self.renderer.as_ref().cloned() else {
+            return;
+        };
+        if self.game_state != GameState::Playing
+            && self.game_state != GameState::Paused
+            && self.game_state != GameState::Settings
+        {
+            // Меню-экраны: мир не рисуем, только интерфейс.
+            if let Some(mut frame) = renderer.begin_frame() {
+                renderer.clear_surface(&mut frame);
+                let menu_opt = self.menu.as_mut();
+                if let Some(menu) = menu_opt {
+                    let text = menu.text.clone();
+                    if let Some(text) = text {
+                        text.clear();
+                        menu.render(self.total_time);
+                        text.flush(
+                            renderer.device(),
+                            renderer.queue(),
+                            &mut frame.encoder,
+                            &frame.view,
+                        );
+                    } else {
+                        menu.render(self.total_time);
+                    }
+                }
+                renderer.finish_frame(frame);
+            }
+            return;
+        }
+
+        self.profiler.begin_render();
+        let Some(mut frame) = renderer.begin_frame() else {
+            self.profiler.end_frame();
+            return;
+        };
+        let gpu_opt = self.gpu_profiler.clone();
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.begin_frame(&mut frame.encoder, renderer.device());
+        }
+        if self.ecs.is_none() || self.world.is_none() {
+            renderer.clear_surface(&mut frame);
+            if let Some(gpu) = gpu_opt.as_ref() {
+                gpu.end_frame(&mut frame.encoder);
+            }
+            renderer.finish_frame(frame);
+            self.profiler.end_frame();
+            return;
+        }
+
+        let world = self.world.clone().expect("world");
+        let ecs = self.ecs.clone().expect("ecs");
+
+        // ===================== Загрузка мешей (бюджет по времени) =====================
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.begin(&mut frame.encoder, "Gpu.PrePass");
+        }
+        let _ = world.consume_meshes_updated();
+        let mesh_upload_limit = Self::MAX_MESH_UPLOADS_PER_FRAME_CAP;
+        if world.consume_updated_meshes(&mut self.mesh_update_buffer, mesh_upload_limit) {
+            let upload_sw = Instant::now();
+            let mut uploaded_count = 0usize;
+            for (coord, mesh) in self.mesh_update_buffer.iter() {
+                if uploaded_count > 0
+                    && upload_sw.elapsed().as_secs_f64() * 1000.0 > MESH_UPLOAD_BUDGET_MS
+                {
+                    break;
+                }
+                if mesh.is_valid() {
+                    renderer.upload_chunk_mesh(*coord, mesh);
+                } else {
+                    renderer.destroy_chunk_buffer(*coord);
+                }
+                if let Some(bm) = self.block_model_renderer.as_ref() {
+                    world.with_chunk(*coord, |chunk| bm.scan_chunk(chunk));
+                }
+                uploaded_count += 1;
+            }
+            // Возвращаем не загруженные меши обратно в очередь без клонирования
+            // вершинных/индексных буферов.
+            let leftovers: Vec<_> = self
+                .mesh_update_buffer
+                .drain(uploaded_count..)
+                .collect();
+            for entry in leftovers {
+                world.requeue_mesh_upload(entry);
+            }
+            self.profiler.mark_render(&format!(
+                "Render.UploadMeshes(x{uploaded_count}, backlog {}, {:.1}ms)",
+                world.pending_upload_count(),
+                upload_sw.elapsed().as_secs_f64() * 1000.0
+            ));
+
+            let grass_eye = ecs.get_player_eye_position();
+            let grass_px = grass_eye.value.x.floor() as i32;
+            let grass_pz = grass_eye.value.z.floor() as i32;
+            let eye = grass_eye.value;
+            renderer.rebuild_grass(
+                |wx, wy, wz| world.get_block(wx, wy, wz),
+                self.total_time as f64,
+                grass_px,
+                grass_pz,
+                eye,
+            );
+            self.profiler.mark_render("Render.Grass");
+        } else {
+            self.profiler.mark_render(&format!(
+                "Render.NoMeshUpload(pending {})",
+                world.pending_mesh_count()
+            ));
+        }
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.end(&mut frame.encoder);
+        }
+
+        // ===================== Небо/атмосфера/туман =====================
+        let matrices = ecs.get_player_matrices();
+        let eye_pos = ecs.get_player_eye_position();
+        let wx = eye_pos.value.x.floor() as i32;
+        let wy = eye_pos.value.y.floor() as i32;
+        let wz = eye_pos.value.z.floor() as i32;
+        let eye_block = world.get_block(wx, wy, wz);
+        let in_fluid = BlockClassifier::is_fluid(eye_block);
+        let in_lava = eye_block == BlockId::Lava;
+
+        let day_factor = SkyMath::compute_day_factor(self.sun_dir.y);
+        let mut sky_color = SkyMath::compute_sky_color(day_factor);
+        let mut sunset_color = SkyMath::compute_sunset_color(day_factor);
+        let mut zenith_color = SkyMath::compute_zenith_color(day_factor);
+        let mut atmosphere_color = SkyMath::compute_atmosphere_color(day_factor);
+        // Aerosol haze scales with the streamed world radius (SimulationDistance
+        // + LodDistance) so it gets strong near the far edge instead of at a
+        // fixed ~200 m. The shader uses exp(-(4.5*d/D)^2), so 3x radius keeps
+        // the haze subtle mid-world and nearly opaque right at the edge.
+        let render_chunks =
+            (world.effective_simulation_distance() + world.lod_distance()).max(1);
+        let render_radius_blocks = render_chunks as f32 * Chunk::SIZE as f32;
+        let mut atmosphere_distance = render_radius_blocks * 3.0;
+        let mut ambient = SkyMath::compute_ambient(day_factor);
+        let mut diffuse = SkyMath::compute_diffuse(day_factor);
+        if in_fluid {
+            if in_lava {
+                atmosphere_color = Vec3::new(0.5, 0.12, 0.04);
+                atmosphere_distance = 60.0;
+            } else {
+                atmosphere_color = Vec3::new(0.15, 0.35, 0.6);
+                atmosphere_distance = Self::UNDERWATER_ATMOSPHERE_DISTANCE;
+            }
+        }
+        if self.weather != super::WeatherType::Clear {
+            let is_storm = matches!(
+                self.weather,
+                super::WeatherType::Thunder | super::WeatherType::SuperRain
+            );
+            let overcast = Vec3::new(0.42, 0.46, 0.5);
+            let amount = if is_storm { 0.85 } else { 0.7 };
+            sky_color = sky_color.lerp(overcast, amount);
+            atmosphere_color = atmosphere_color.lerp(overcast, amount);
+            sunset_color = sunset_color.lerp(overcast, amount);
+            zenith_color = zenith_color.lerp(overcast, amount);
+            ambient *= if is_storm { 0.55 } else { 0.7 };
+            diffuse *= if is_storm { 0.55 } else { 0.7 };
+            atmosphere_distance = if self.weather != super::WeatherType::SuperRain {
+                atmosphere_distance * if is_storm { 0.5 } else { 0.6 }
+            } else {
+                atmosphere_distance * 0.85
+            };
+            if self.lightning_flash > 0.0 {
+                let lightning = Vec3::splat(self.lightning_flash);
+                sky_color = sky_color.lerp(lightning, self.lightning_flash);
+                atmosphere_color =
+                    atmosphere_color.lerp(lightning, self.lightning_flash * 0.8);
+                zenith_color = zenith_color.lerp(lightning, self.lightning_flash);
+                ambient += self.lightning_flash * 0.6;
+                diffuse += self.lightning_flash * 0.6;
+            }
+        }
+
+        // Fog scales with render distance: it starts one chunk before the far
+        // edge of the streamed world (SimulationDistance + LodDistance) and
+        // becomes opaque at that edge, hiding the chunk border. Inside the
+        // last chunk it's denser during rain/storm, zero in clear weather.
+        let fog_start = (render_chunks - 1).max(1) as f32 * Chunk::SIZE as f32;
+        let fog_span = Chunk::SIZE as f32;
+        let mut fog_density = 0.0f32;
+        let mut fog_color = atmosphere_color;
+        match self.weather {
+            super::WeatherType::Rain => {
+                fog_density = 1.6 / fog_span;
+                fog_color = Vec3::new(0.55, 0.58, 0.62);
+            }
+            super::WeatherType::Thunder => {
+                fog_density = 2.9 / fog_span;
+                fog_color = Vec3::new(0.38, 0.40, 0.44);
+            }
+            super::WeatherType::SuperRain => {
+                fog_density = 4.0 / fog_span;
+                fog_color = Vec3::new(0.48, 0.50, 0.54);
+            }
+            _ => {}
+        }
+        if in_fluid {
+            fog_density = 0.0;
+        }
+        renderer.set_clear_color(sky_color.x, sky_color.y, sky_color.z);
+        let super_rain_target = if self.weather == super::WeatherType::SuperRain {
+            1.0
+        } else {
+            0.0
+        };
+        self.super_rain_blur +=
+            (super_rain_target - self.super_rain_blur) * (1.0 - (-dt as f32 * 2.0).exp());
+
+        // ===================== Grass trail (следы травы под игроками) =====================
+        if self.ecs.is_some() {
+            let local_id = self
+                .multiplayer
+                .as_ref()
+                .map(|m| m.local_player_id())
+                .unwrap_or(0);
+            let local_pos = ecs.get_player_position();
+            let local_vel = ecs.get_player_velocity(local_id);
+            let local_input = ecs.get_local_component::<CMoveInput>();
+            let local_scale = ecs.get_local_component::<CPlayerScale>();
+            let local_phys = ecs.get_local_component::<CPhysics>();
+            let ls = local_scale.value;
+            let local_h = (if local_input.crouch_held {
+                collision_crouch_height()
+            } else {
+                collision_default_height()
+            }) * ls;
+            let local_w = collision_default_width() * ls;
+
+            let mut trail_entries: Vec<EntityTrailEntry> = Vec::with_capacity(16);
+            trail_entries.push(EntityTrailEntry {
+                position: local_pos,
+                velocity: local_vel,
+                hitbox_width: local_w,
+                hitbox_height: local_h,
+                is_grounded: local_phys.is_grounded,
+            });
+            if self.is_multiplayer {
+                for id in ecs.player_ids() {
+                    if id == local_id || ecs.is_player_dead_by_id(id) {
+                        continue;
+                    }
+                    let p_pos = ecs.get_player_position_by_id(id);
+                    let p_vel = ecs.get_player_velocity(id);
+                    let p_input = ecs.get_player_component::<CMoveInput>(id);
+                    let p_scale = ecs.get_player_component::<CPlayerScale>(id);
+                    let p_phys = ecs.get_player_component::<CPhysics>(id);
+                    let ps = p_scale.value;
+                    let p_h = (if p_input.crouch_held {
+                        collision_crouch_height()
+                    } else {
+                        collision_default_height()
+                    }) * ps;
+                    let p_w = collision_default_width() * ps;
+                    trail_entries.push(EntityTrailEntry {
+                        position: p_pos,
+                        velocity: p_vel,
+                        hitbox_width: p_w,
+                        hitbox_height: p_h,
+                        is_grounded: p_phys.is_grounded,
+                    });
+                }
+            }
+            renderer.update_grass_trail(&trail_entries, local_pos, dt as f32);
+        }
+
+        // ===================== Точечные света (фонари) =====================
+        let render_player_pos = if self.ecs.is_some() {
+            ecs.get_player_position()
+        } else {
+            Vec3::ZERO
+        };
+        // Lantern lights are static: the (cached) light list is only re-queried
+        // when lanterns are placed/broken or the player moved enough to change
+        // which of the nearest lights are selected.
+        if let Some(bm) = self.block_model_renderer.as_ref() {
+            let move_d = eye_pos.value - self.last_light_query_pos;
+            if bm.lights_version() != self.last_lights_version
+                || move_d.length_squared() > 9.0
+            {
+                self.last_lights_version = bm.lights_version();
+                self.last_light_query_pos = eye_pos.value;
+                self.lantern_light_count = bm.get_lantern_lights(
+                    eye_pos.value,
+                    48.0,
+                    &mut self.lantern_light_positions,
+                    &mut self.lantern_light_radii,
+                    &mut self.lantern_light_colors,
+                ) as i32;
+                renderer.set_point_lights(
+                    &self.lantern_light_positions[..self.lantern_light_count as usize],
+                    &self.lantern_light_radii[..self.lantern_light_count as usize],
+                    &self.lantern_light_colors[..self.lantern_light_count as usize],
+                );
+            }
+        }
+
+        // ===================== Мир (SceneFbo + blur → surface) =====================
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.begin(&mut frame.encoder, "Gpu.World");
+        }
+        let is_thunder = matches!(
+            self.weather,
+            super::WeatherType::Thunder | super::WeatherType::SuperRain
+        );
+        renderer.render_scene(
+            &mut frame,
+            matrices.view,
+            matrices.projection,
+            self.sun_dir,
+            atmosphere_color,
+            atmosphere_distance,
+            self.total_time,
+            ambient,
+            diffuse,
+            sky_color,
+            sunset_color,
+            zenith_color,
+            !is_thunder,
+            self.super_rain_blur,
+            render_player_pos,
+            fog_density,
+            fog_color,
+            fog_start,
+        );
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.end(&mut frame.encoder);
+        }
+        self.profiler.mark_render("Render.World");
+
+        // ===================== Подготовка данных surface-pass =====================
+        let view_proj = matrices.projection * matrices.view;
+        let atlas_columns = renderer.atlas_columns();
+        let atlas_rows = renderer.atlas_rows();
+        let eye_value = eye_pos.value;
+
+        let lantern_count = self.lantern_light_count as usize;
+        let mut lantern_pos_flat = Vec::with_capacity(lantern_count * 3);
+        let mut lantern_col_flat = Vec::with_capacity(lantern_count * 3);
+        let mut lantern_rad_flat = Vec::with_capacity(lantern_count);
+        for i in 0..lantern_count {
+            let p = self.lantern_light_positions[i];
+            let c = self.lantern_light_colors[i];
+            lantern_pos_flat.extend_from_slice(&[p.x, p.y, p.z]);
+            lantern_col_flat.extend_from_slice(&[c.x, c.y, c.z]);
+            lantern_rad_flat.push(self.lantern_light_radii[i]);
+        }
+        let lantern_positions: &[f32] = &lantern_pos_flat;
+        let lantern_radii: &[f32] = &lantern_rad_flat;
+        let lantern_colors: &[f32] = &lantern_col_flat;
+
+        // Модели/сущности, чьи рендереры заимствуют pass.
+        let mut rain_opt = self.rain_renderer.as_mut();
+        let mut dropped_item_opt = self.dropped_item_renderer.as_mut();
+        let bm_opt = self.block_model_renderer.as_ref();
+        let mut tracer_opt = self.tracer_renderer.as_mut();
+        let mut portal_opt = self.portal_renderer.as_mut();
+        let mut weapon_opt = self.weapon_renderer.as_mut();
+        let falling_tree = self.falling_tree.as_ref();
+        let target = self.targeted_block;
+        let targeted_wireframe: &[Vec3] = &self.targeted_wireframe;
+        let dropped_items = if self.ecs.is_some() {
+            ecs.get_dropped_items(self.total_time)
+        } else {
+            Vec::new()
+        };
+        let block_drops: Vec<CDroppedItemRender> = dropped_items
+            .iter()
+            .filter(|d| d.block != BlockId::Air)
+            .cloned()
+            .collect();
+        let item_drops: Vec<CDroppedItemRender> = dropped_items
+            .iter()
+            .filter(|d| d.block == BlockId::Air && d.item != ItemId::None)
+            .cloned()
+            .collect();
+
+        let mut remote_players: Vec<(Vec3, Vec3, Vec3)> = Vec::new();
+        if self.is_multiplayer && self.ecs.is_some() {
+            let local_id = self
+                .multiplayer
+                .as_ref()
+                .map(|m| m.local_player_id())
+                .unwrap_or(0);
+            for id in ecs.player_ids() {
+                if id == local_id || ecs.is_player_dead_by_id(id) {
+                    continue;
+                }
+                let input = ecs.get_player_component::<CMoveInput>(id);
+                let height = if input.crouch_held {
+                    collision_crouch_height()
+                } else {
+                    collision_default_height()
+                };
+                let width = collision_default_width();
+                let player_pos = ecs.get_player_position_by_id(id);
+                let health_frac = (ecs.get_player_health_by_id(id) / 100.0).clamp(0.0, 1.0);
+                let mut player_color = SkyMath::player_color(id);
+                let k = 0.4 + 0.6 * health_frac;
+                player_color *= k;
+                remote_players.push((
+                    Vec3::new(
+                        player_pos.x,
+                        player_pos.y + height * 0.5,
+                        player_pos.z,
+                    ),
+                    Vec3::new(width, height, width),
+                    player_color,
+                ));
+            }
+        }
+
+        let afterimage_intensity = self.sun_exposure.max(self.permanent_burn_intensity);
+        let aspect_ratio = self.aspect_ratio;
+        let super_rain_blur = self.super_rain_blur;
+        let total_time = self.total_time;
+        let sun_dir = self.sun_dir;
+        let weather = self.weather;
+        let rain_density = self.rain_density;
+        let rain_speed = self.rain_speed;
+        let rain_wind = self.rain_wind;
+        let death_vignette = self.is_multiplayer && self.ecs.is_some() && ecs.is_player_dead();
+
+        // Guard'ы ресурсов, попадающих в pass, живут дольше самого pass'а.
+        let mut falling_guard = renderer.falling_block_renderer();
+        let mut dropped_batch_guard = renderer.dropped_item_batch_renderer();
+        let crosshair_guard = renderer.crosshair_renderer();
+        let mut highlight_guard = renderer.block_highlight_renderer();
+        let player_guard = renderer.player_renderer();
+        let afterimage_guard = renderer.afterimage_renderer();
+
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.begin(&mut frame.encoder, "Gpu.SceneEntities");
+        }
+
+        {
+            let mut pass = frame
+                .encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("surface pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &frame.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &frame.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+            // Дождь (первым, как в C#).
+            if weather != super::WeatherType::Clear && rain_density > 0.001 {
+                if let Some(rain) = rain_opt.as_deref_mut() {
+                    let streak_scale = if weather == super::WeatherType::SuperRain {
+                        2.4
+                    } else {
+                        1.0
+                    };
+                    rain.render(
+                        &mut pass,
+                        matrices.view,
+                        matrices.projection,
+                        eye_value,
+                        atmosphere_distance,
+                        dt as f32,
+                        rain_speed,
+                        rain_density,
+                        rain_wind,
+                        Some(world.as_ref()),
+                        streak_scale,
+                    );
+                }
+            }
+
+            // Падающие блоки.
+            if let Some(falling) = falling_tree {
+                if falling.active_count() > 0 {
+                    let blocks = falling.blocks();
+                    pass.set_pipeline(renderer.world_surface_opaque_pipeline());
+                    pass.set_bind_group(0, renderer.world_shader().bind_group(), &[]);
+                    pass.set_bind_group(1, renderer.atlas_bind_group(), &[]);
+                    falling_guard.render(
+                        renderer.queue(),
+                        &mut pass,
+                        renderer.world_shader(),
+                        atlas_columns,
+                        atlas_rows,
+                        matrices.view,
+                        matrices.projection,
+                        sun_dir,
+                        atmosphere_color,
+                        atmosphere_distance,
+                        eye_value,
+                        total_time,
+                        blocks,
+                        ambient,
+                        diffuse,
+                        super_rain_blur,
+                        lantern_count,
+                        lantern_positions,
+                        lantern_radii,
+                        lantern_colors,
+                    );
+                }
+            }
+
+            // Дропнутые блоки (батч).
+            if !block_drops.is_empty() {
+                pass.set_pipeline(renderer.world_surface_opaque_pipeline());
+                pass.set_bind_group(0, renderer.world_shader().bind_group(), &[]);
+                dropped_batch_guard.render(
+                    renderer.queue(),
+                    &mut pass,
+                    renderer.world_shader(),
+                    renderer.atlas_bind_group(),
+                    Some(renderer.crystal_bind_group()),
+                    atlas_columns,
+                    atlas_rows,
+                    matrices.view,
+                    matrices.projection,
+                    sun_dir,
+                    atmosphere_color,
+                    atmosphere_distance,
+                    eye_value,
+                    total_time,
+                    &block_drops,
+                    ambient,
+                    diffuse,
+                    super_rain_blur,
+                    lantern_count,
+                    lantern_positions,
+                    lantern_radii,
+                    lantern_colors,
+                );
+            }
+
+            // Дропнутые предметы (модели).
+            if !item_drops.is_empty() {
+                if let Some(dropped) = dropped_item_opt.as_deref_mut() {
+                    dropped.render_items(&mut pass, &item_drops, view_proj);
+                }
+            }
+
+            // bbmodel-блоки (фонари, кристаллы).
+            if self.world.is_some() {
+                if let Some(bm) = bm_opt {
+                    bm.render(&mut pass, view_proj, eye_value);
+                }
+            }
+
+            // Подсветка целевого блока.
+            if let Some(t) = target {
+                if !targeted_wireframe.is_empty() {
+                    highlight_guard.render(
+                        renderer.queue(),
+                        &mut pass,
+                        matrices.view,
+                        matrices.projection,
+                        Vec3::new(t.x as f32, t.y as f32, t.z as f32),
+                        targeted_wireframe,
+                    );
+                }
+            }
+
+            // Другие игроки (мультиплеер).
+            for (center, size, color) in &remote_players {
+                player_guard.render(
+                    renderer.queue(),
+                    &mut pass,
+                    matrices.view,
+                    matrices.projection,
+                    *center,
+                    *size,
+                    *color,
+                );
+            }
+
+            // Прицел.
+            crosshair_guard.render(&mut pass);
+
+            // Afterimage (ожог от солнца).
+            afterimage_guard.render(
+                renderer.queue(),
+                &mut pass,
+                afterimage_intensity,
+                aspect_ratio,
+            );
+
+            // Трассеры, порталы, оружие.
+            if let Some(tracer) = tracer_opt.as_deref_mut() {
+                tracer.render(&mut pass, view_proj);
+            }
+            if let Some(portal) = portal_opt.as_deref_mut() {
+                portal.render(&mut pass, view_proj);
+            }
+            if let Some(weapon) = weapon_opt.as_deref_mut() {
+                weapon.render(&mut pass, matrices.projection);
+            }
+        }
+
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.end(&mut frame.encoder);
+        }
+
+        // ===================== HUD =====================
+        let (mut mining_time, mut mining_progress) = (0.0f32, 0.0f32);
+        if let (Some(t), true) = (self.mining_target, self.world.is_some()) {
+            mining_time = if self.game_mode != GameMode::Creative {
+                world.get_block_mining_time(
+                    t.x,
+                    t.y,
+                    t.z,
+                    ecs.get_player_tool_speed_multiplier(),
+                )
+            } else {
+                0.01
+            };
+            mining_progress = self.mining_progress;
+        }
+
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.begin(&mut frame.encoder, "Gpu.Hud");
+        }
+        renderer.hud_clear();
+        {
+            let (win_w, win_h) = self.window_size();
+            let hotbar_blocks = self
+                .inventory
+                .as_ref()
+                .map(|inv| inv.get_hotbar_blocks())
+                .unwrap_or_else(|| vec![BlockId::Air; Self::HOTBAR_SIZE as usize]);
+            let hotbar_counts = self.inventory.as_ref().map(|inv| inv.get_hotbar_counts());
+            let hotbar_items = self.inventory.as_ref().map(|inv| inv.get_hotbar_items());
+            let (mouse_x, mouse_y) = if self.inventory_open {
+                (self.last_mouse_pos.x, self.last_mouse_pos.y)
+            } else {
+                (-1.0, -1.0)
+            };
+            renderer.render_hotbar(
+                &hotbar_blocks,
+                self.selected_slot,
+                mining_progress,
+                mining_time,
+                hotbar_counts.as_deref(),
+                hotbar_items.as_deref(),
+                mouse_x,
+                mouse_y,
+                win_w,
+                win_h,
+            );
+        }
+        self.profiler.mark_render("Render.Hud");
+        if in_fluid && !in_lava {
+            renderer.render_water_overlay(Self::WATER_OVERLAY_ALPHA);
+        }
+        if death_vignette {
+            renderer.render_death_vignette(0.55);
+        }
+
+        if self.inventory_open && self.inventory.is_some() {
+            // Распределение перетаскивания по нескольким слотам: держимое
+            // делится поровну, остаток уходит в последние слоты.
+            let mut drag_counts: Option<HashMap<i32, i32>> = None;
+            if self.is_dragging && self.drag_storage.is_some() {
+                let inv = self.inventory.as_ref().unwrap();
+                if inv.has_held_item() && self.drag_slots.len() > 1 {
+                    let held_count = inv.held_count();
+                    let count = self.drag_slots.len() as i32;
+                    let per_slot = held_count / count;
+                    let remainder = held_count % count;
+                    let mut map = HashMap::with_capacity(count as usize);
+                    for (i, &slot) in self.drag_slots.iter().enumerate() {
+                        let slot_count = if per_slot == 0 {
+                            if (i as i32) < held_count {
+                                1
+                            } else {
+                                0
+                            }
+                        } else {
+                            per_slot + if (i as i32) >= count - remainder { 1 } else { 0 }
+                        };
+                        map.insert(slot, slot_count);
+                    }
+                    drag_counts = Some(map);
+                }
+            }
+            let inv = self.inventory.as_ref().unwrap();
+            let (win_w, win_h) = self.window_size();
+            renderer.render_inventory(
+                inv.grid(),
+                self.open_storage.as_ref(),
+                self.total_time,
+                self.open_scroll_offset,
+                inv.held_block(),
+                inv.held_item(),
+                inv.held_count(),
+                self.last_mouse_pos.x,
+                self.last_mouse_pos.y,
+                win_w,
+                win_h,
+                self.drag_storage.as_ref(),
+                drag_counts.as_ref(),
+            );
+        }
+
+        if self.show_fps {
+            renderer.render_fps(
+                self.current_fps,
+                ecs.get_player_position(),
+                world.loaded_chunk_count() as i32,
+                self.day_time,
+                self.player_speed,
+            );
+        }
+
+        let chat_input = self.chat.input();
+        let suggestions: Vec<String> = if self.chat.is_open() && chat_input.starts_with('/') {
+            ChatCommands::get_suggestions(&chat_input)
+        } else {
+            Vec::new()
+        };
+        let selected_index = if !suggestions.is_empty() {
+            self.chat_suggestion_index
+                .clamp(0, suggestions.len() as i32 - 1) as usize
+        } else {
+            0
+        };
+        renderer.render_chat(
+            self.chat.messages(),
+            self.chat.is_open(),
+            &chat_input,
+            self.total_time,
+            self.chat.cursor_pos(),
+            &suggestions,
+            selected_index,
+        );
+
+        renderer.hud_flush(&mut frame);
+
+        if self.game_state == GameState::Paused || self.game_state == GameState::Settings {
+            if let Some(menu) = self.menu.as_mut() {
+                let text = menu.text.clone();
+                if let Some(text) = text {
+                    text.clear();
+                    menu.render(self.total_time);
+                    text.flush(
+                        renderer.device(),
+                        renderer.queue(),
+                        &mut frame.encoder,
+                        &frame.view,
+                    );
+                } else {
+                    menu.render(self.total_time);
+                }
+            }
+            self.profiler.mark_render("Render.MenuOverlay");
+        }
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.end(&mut frame.encoder);
+        }
+        self.profiler.mark_render("Render.Other");
+
+        if let Some(gpu) = gpu_opt.as_ref() {
+            gpu.end_frame(&mut frame.encoder);
+        }
+        renderer.finish_frame(frame);
+        self.profiler.end_render_frame();
+        self.render_frame_open = false;
+    }
+}
+
+/// C#: `CollisionSystem.DefaultWidth/DefaultHeight/CrouchHeight`.
+fn collision_default_width() -> f32 {
+    0.6
+}
+fn collision_default_height() -> f32 {
+    1.8
+}
+fn collision_crouch_height() -> f32 {
+    1.2
+}
