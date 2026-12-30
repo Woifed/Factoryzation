@@ -1,9 +1,66 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
 
 use factoryzation_common::math::Vector3Int;
-use factoryzation_common::world::{BlockClassifier, BlockId, BlockRegistry, Chunk};
+use factoryzation_common::world::{multiblock, BlockClassifier, BlockId, BlockRegistry, Chunk};
+
+fn raw_block_in(chunks: &HashMap<Vector3Int, Chunk>, wx: i32, wy: i32, wz: i32) -> BlockId {
+    let cx = wx.div_euclid(Chunk::SIZE);
+    let cy = wy.div_euclid(Chunk::SIZE);
+    let cz = wz.div_euclid(Chunk::SIZE);
+    match chunks.get(&Vector3Int::new(cx, cy, cz)) {
+        Some(chunk) => chunk.get_voxel(
+            wx - cx * Chunk::SIZE,
+            wy - cy * Chunk::SIZE,
+            wz - cz * Chunk::SIZE,
+        ),
+        None => BlockId::Air,
+    }
+}
+
+fn raw_variant_in(chunks: &HashMap<Vector3Int, Chunk>, wx: i32, wy: i32, wz: i32) -> u16 {
+    let cx = wx.div_euclid(Chunk::SIZE);
+    let cy = wy.div_euclid(Chunk::SIZE);
+    let cz = wz.div_euclid(Chunk::SIZE);
+    match chunks.get(&Vector3Int::new(cx, cy, cz)) {
+        Some(chunk) => chunk.get_variant(
+            wx - cx * Chunk::SIZE,
+            wy - cy * Chunk::SIZE,
+            wz - cz * Chunk::SIZE,
+        ),
+        None => 0,
+    }
+}
+
+fn raw_material_in(chunks: &HashMap<Vector3Int, Chunk>, wx: i32, wy: i32, wz: i32) -> BlockId {
+    let cx = wx.div_euclid(Chunk::SIZE);
+    let cy = wy.div_euclid(Chunk::SIZE);
+    let cz = wz.div_euclid(Chunk::SIZE);
+    match chunks.get(&Vector3Int::new(cx, cy, cz)) {
+        Some(chunk) => chunk.get_material(
+            wx - cx * Chunk::SIZE,
+            wy - cy * Chunk::SIZE,
+            wz - cz * Chunk::SIZE,
+        ),
+        None => BlockId::Air,
+    }
+}
+
+fn resolve_virtual_in(
+    chunks: &HashMap<Vector3Int, Chunk>,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+) -> Option<multiblock::VirtualPart> {
+    multiblock::resolve_virtual(
+        |x, y, z| raw_block_in(chunks, x, y, z),
+        |x, y, z| raw_variant_in(chunks, x, y, z),
+        wx,
+        wy,
+        wz,
+    )
+}
 
 use super::voxel_world_meshing::chunk_has_solid_face;
 use super::VoxelWorld;
@@ -79,152 +136,235 @@ impl VoxelWorld {
     }
 
     pub fn get_block(&self, wx: i32, wy: i32, wz: i32) -> BlockId {
+        let chunks = self.chunks.lock().unwrap();
+        let raw = raw_block_in(&chunks, wx, wy, wz);
+        if raw != BlockId::Air {
+            return raw;
+        }
+        match resolve_virtual_in(&chunks, wx, wy, wz) {
+            Some(part) => part.block,
+            None => BlockId::Air,
+        }
+    }
+
+    /// Координаты якоря мультиблока, если клетка является его частью
+    /// (якорем или виртуальной частью); иначе возвращает исходные координаты.
+    pub fn resolve_multiblock_anchor(&self, wx: i32, wy: i32, wz: i32) -> Vector3Int {
+        let chunks = self.chunks.lock().unwrap();
+        let raw = raw_block_in(&chunks, wx, wy, wz);
+        if raw != BlockId::Air {
+            return Vector3Int::new(wx, wy, wz);
+        }
+        match resolve_virtual_in(&chunks, wx, wy, wz) {
+            Some(part) => part.anchor,
+            None => Vector3Int::new(wx, wy, wz),
+        }
+    }
+
+    /// Определяет, куда реально писать блок: виртуальные части мультиблока
+    /// перенаправляются на якорь; чужие блоки поверх виртуальной части
+    /// отклоняются. Возвращает `None`, если запись запрещена.
+    fn resolve_write_target(
+        &self,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+        block: BlockId,
+        variant: u16,
+    ) -> Option<(i32, i32, i32, BlockId, u16)> {
+        let chunks = self.chunks.lock().unwrap();
+        let raw = raw_block_in(&chunks, wx, wy, wz);
+        if raw == BlockId::Air {
+            if let Some(part) = resolve_virtual_in(&chunks, wx, wy, wz) {
+                if block == BlockId::Air {
+                    return Some((part.anchor.x, part.anchor.y, part.anchor.z, BlockId::Air, 0));
+                }
+                if block == part.block {
+                    return Some((
+                        part.anchor.x,
+                        part.anchor.y,
+                        part.anchor.z,
+                        block,
+                        multiblock::normalize_anchor_variant(block, variant),
+                    ));
+                }
+                return None;
+            }
+        }
+        let variant = multiblock::normalize_anchor_variant(block, variant);
+        Some((wx, wy, wz, block, variant))
+    }
+
+    fn mark_neighbors_dirty_for_cell(&self, wx: i32, wy: i32, wz: i32) {
         let cx = wx.div_euclid(Chunk::SIZE);
         let cy = wy.div_euclid(Chunk::SIZE);
         let cz = wz.div_euclid(Chunk::SIZE);
+        let lx = wx - cx * Chunk::SIZE;
+        let ly = wy - cy * Chunk::SIZE;
+        let lz = wz - cz * Chunk::SIZE;
+        if lx == 0 {
+            self.mark_dirty(Vector3Int::new(cx - 1, cy, cz));
+        }
+        if lx == Chunk::SIZE - 1 {
+            self.mark_dirty(Vector3Int::new(cx + 1, cy, cz));
+        }
+        if ly == 0 {
+            self.mark_dirty(Vector3Int::new(cx, cy - 1, cz));
+        }
+        if ly == Chunk::SIZE - 1 {
+            self.mark_dirty(Vector3Int::new(cx, cy + 1, cz));
+        }
+        if lz == 0 {
+            self.mark_dirty(Vector3Int::new(cx, cy, cz - 1));
+        }
+        if lz == Chunk::SIZE - 1 {
+            self.mark_dirty(Vector3Int::new(cx, cy, cz + 1));
+        }
+    }
 
-        let chunks = self.chunks.lock().unwrap();
-        let Some(chunk) = chunks.get(&Vector3Int::new(cx, cy, cz)) else {
-            return BlockId::Air;
+    /// Очищает клетку другой части мультиблока, если там была заменяемая
+    /// жидкость/воздух (в хранилище должна остаться только клетка-якорь).
+    fn clear_replaceable_raw(&self, wx: i32, wy: i32, wz: i32) -> Option<Chunk> {
+        let cx = wx.div_euclid(Chunk::SIZE);
+        let cy = wy.div_euclid(Chunk::SIZE);
+        let cz = wz.div_euclid(Chunk::SIZE);
+        let coord = Vector3Int::new(cx, cy, cz);
+        let lx = wx - cx * Chunk::SIZE;
+        let ly = wy - cy * Chunk::SIZE;
+        let lz = wz - cz * Chunk::SIZE;
+        let updated = {
+            let mut chunks = self.chunks.lock().unwrap();
+            chunks.get_mut(&coord).and_then(|stored| {
+                let raw = stored.get_voxel(lx, ly, lz);
+                if raw != BlockId::Air && BlockClassifier::is_replaceable(raw) {
+                    stored.set_voxel(lx, ly, lz, BlockId::Air);
+                    stored.is_modified = true;
+                    Some(stored.clone())
+                } else {
+                    None
+                }
+            })
         };
-        chunk.get_voxel(wx - cx * Chunk::SIZE, wy - cy * Chunk::SIZE, wz - cz * Chunk::SIZE)
+        if updated.is_some() {
+            self.mark_neighbors_dirty_for_cell(wx, wy, wz);
+        }
+        updated
+    }
+
+    fn write_block_at(&self, wx: i32, wy: i32, wz: i32, block: BlockId, variant: u16, update_log: bool) {
+        let Some((tx, ty, tz, wblock, wvariant)) =
+            self.resolve_write_target(wx, wy, wz, block, variant)
+        else {
+            return;
+        };
+        let cx = tx.div_euclid(Chunk::SIZE);
+        let cy = ty.div_euclid(Chunk::SIZE);
+        let cz = tz.div_euclid(Chunk::SIZE);
+        let coord = Vector3Int::new(cx, cy, cz);
+
+        let _ = self.get_or_create_chunk(coord);
+        let lx = tx - cx * Chunk::SIZE;
+        let ly = ty - cy * Chunk::SIZE;
+        let lz = tz - cz * Chunk::SIZE;
+
+        let updated = {
+            let mut chunks = self.chunks.lock().unwrap();
+            chunks.get_mut(&coord).map(|stored| {
+                stored.set_voxel_with_variant(lx, ly, lz, wblock, wvariant);
+                stored.is_modified = true;
+                stored.clone()
+            })
+        };
+
+        if wblock == BlockId::Sapling {
+            self.tree_growth.lock().unwrap().add_sapling(tx, ty, tz);
+        }
+
+        if let Some(updated) = updated {
+            self.enqueue_mesh(&updated);
+        }
+
+        if multiblock::is_multiblock(wblock) {
+            let mut extra: Vec<Chunk> = Vec::new();
+            for part in multiblock::parts(wblock) {
+                if part.offset.x == 0 && part.offset.y == 0 && part.offset.z == 0 {
+                    continue;
+                }
+                let px = tx + part.offset.x;
+                let py = ty + part.offset.y;
+                let pz = tz + part.offset.z;
+                if let Some(chunk) = self.clear_replaceable_raw(px, py, pz) {
+                    extra.push(chunk);
+                }
+            }
+            for chunk in extra {
+                self.enqueue_mesh(&chunk);
+            }
+        }
+
+        self.mark_neighbors_dirty_for_cell(tx, ty, tz);
+
+        self.fire_block_changed(tx, ty, tz, wblock, wvariant, false);
+        if update_log {
+            self.update_exposed_log_tops(tx, ty, tz, wblock);
+        }
     }
 
     pub fn set_block(&self, wx: i32, wy: i32, wz: i32, block: BlockId) {
-        let cx = wx.div_euclid(Chunk::SIZE);
-        let cy = wy.div_euclid(Chunk::SIZE);
-        let cz = wz.div_euclid(Chunk::SIZE);
-        let coord = Vector3Int::new(cx, cy, cz);
-
-        let _ = self.get_or_create_chunk(coord);
-        let lx = wx - cx * Chunk::SIZE;
-        let ly = wy - cy * Chunk::SIZE;
-        let lz = wz - cz * Chunk::SIZE;
-
-        let updated = {
-            let mut chunks = self.chunks.lock().unwrap();
-            chunks.get_mut(&coord).map(|stored| {
-                stored.set_voxel(lx, ly, lz, block);
-                stored.is_modified = true;
-                stored.clone()
-            })
-        };
-
-        if block == BlockId::Sapling {
-            self.tree_growth.lock().unwrap().add_sapling(wx, wy, wz);
-        }
-
-        if let Some(updated) = updated {
-            self.enqueue_mesh(&updated);
-        }
-
-        if lx == 0 {
-            self.mark_dirty(Vector3Int::new(cx - 1, cy, cz));
-        }
-        if lx == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx + 1, cy, cz));
-        }
-        if ly == 0 {
-            self.mark_dirty(Vector3Int::new(cx, cy - 1, cz));
-        }
-        if ly == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx, cy + 1, cz));
-        }
-        if lz == 0 {
-            self.mark_dirty(Vector3Int::new(cx, cy, cz - 1));
-        }
-        if lz == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx, cy, cz + 1));
-        }
-
-        self.fire_block_changed(wx, wy, wz, block, 0, false);
-        self.update_exposed_log_tops(wx, wy, wz, block);
+        self.write_block_at(wx, wy, wz, block, 0, true);
     }
 
     pub fn set_block_with_variant(&self, wx: i32, wy: i32, wz: i32, block: BlockId, variant: u16) {
-        let cx = wx.div_euclid(Chunk::SIZE);
-        let cy = wy.div_euclid(Chunk::SIZE);
-        let cz = wz.div_euclid(Chunk::SIZE);
-        let coord = Vector3Int::new(cx, cy, cz);
-
-        let _ = self.get_or_create_chunk(coord);
-        let lx = wx - cx * Chunk::SIZE;
-        let ly = wy - cy * Chunk::SIZE;
-        let lz = wz - cz * Chunk::SIZE;
-
-        let updated = {
-            let mut chunks = self.chunks.lock().unwrap();
-            chunks.get_mut(&coord).map(|stored| {
-                stored.set_voxel_with_variant(lx, ly, lz, block, variant);
-                stored.is_modified = true;
-                stored.clone()
-            })
-        };
-
-        if block == BlockId::Sapling {
-            self.tree_growth.lock().unwrap().add_sapling(wx, wy, wz);
-        }
-
-        if let Some(updated) = updated {
-            self.enqueue_mesh(&updated);
-        }
-
-        if lx == 0 {
-            self.mark_dirty(Vector3Int::new(cx - 1, cy, cz));
-        }
-        if lx == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx + 1, cy, cz));
-        }
-        if ly == 0 {
-            self.mark_dirty(Vector3Int::new(cx, cy - 1, cz));
-        }
-        if ly == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx, cy + 1, cz));
-        }
-        if lz == 0 {
-            self.mark_dirty(Vector3Int::new(cx, cy, cz - 1));
-        }
-        if lz == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx, cy, cz + 1));
-        }
-
-        self.fire_block_changed(wx, wy, wz, block, variant, false);
+        self.write_block_at(wx, wy, wz, block, variant, false);
     }
 
     pub fn get_variant(&self, wx: i32, wy: i32, wz: i32) -> u16 {
-        let cx = wx.div_euclid(Chunk::SIZE);
-        let cy = wy.div_euclid(Chunk::SIZE);
-        let cz = wz.div_euclid(Chunk::SIZE);
-
         let chunks = self.chunks.lock().unwrap();
-        let Some(chunk) = chunks.get(&Vector3Int::new(cx, cy, cz)) else {
-            return 0;
-        };
-        chunk.get_variant(wx - cx * Chunk::SIZE, wy - cy * Chunk::SIZE, wz - cz * Chunk::SIZE)
+        let raw = raw_block_in(&chunks, wx, wy, wz);
+        if raw != BlockId::Air {
+            return multiblock::normalize_anchor_variant(raw, raw_variant_in(&chunks, wx, wy, wz));
+        }
+        match resolve_virtual_in(&chunks, wx, wy, wz) {
+            Some(part) => part.variant,
+            None => 0,
+        }
     }
 
     pub fn get_material(&self, wx: i32, wy: i32, wz: i32) -> BlockId {
-        let cx = wx.div_euclid(Chunk::SIZE);
-        let cy = wy.div_euclid(Chunk::SIZE);
-        let cz = wz.div_euclid(Chunk::SIZE);
-
         let chunks = self.chunks.lock().unwrap();
-        let Some(chunk) = chunks.get(&Vector3Int::new(cx, cy, cz)) else {
-            return BlockId::Air;
-        };
-        chunk.get_material(wx - cx * Chunk::SIZE, wy - cy * Chunk::SIZE, wz - cz * Chunk::SIZE)
+        let raw = raw_block_in(&chunks, wx, wy, wz);
+        if raw != BlockId::Air {
+            return raw_material_in(&chunks, wx, wy, wz);
+        }
+        match resolve_virtual_in(&chunks, wx, wy, wz) {
+            Some(part) => raw_material_in(&chunks, part.anchor.x, part.anchor.y, part.anchor.z),
+            None => BlockId::Air,
+        }
     }
 
     pub fn set_block_material(&self, wx: i32, wy: i32, wz: i32, material: BlockId) {
-        let cx = wx.div_euclid(Chunk::SIZE);
-        let cy = wy.div_euclid(Chunk::SIZE);
-        let cz = wz.div_euclid(Chunk::SIZE);
+        let (tx, ty, tz) = {
+            let chunks = self.chunks.lock().unwrap();
+            let raw = raw_block_in(&chunks, wx, wy, wz);
+            if raw == BlockId::Air {
+                if let Some(part) = resolve_virtual_in(&chunks, wx, wy, wz) {
+                    (part.anchor.x, part.anchor.y, part.anchor.z)
+                } else {
+                    (wx, wy, wz)
+                }
+            } else {
+                (wx, wy, wz)
+            }
+        };
+        let cx = tx.div_euclid(Chunk::SIZE);
+        let cy = ty.div_euclid(Chunk::SIZE);
+        let cz = tz.div_euclid(Chunk::SIZE);
         let coord = Vector3Int::new(cx, cy, cz);
 
         let _ = self.get_or_create_chunk(coord);
-        let lx = wx - cx * Chunk::SIZE;
-        let ly = wy - cy * Chunk::SIZE;
-        let lz = wz - cz * Chunk::SIZE;
+        let lx = tx - cx * Chunk::SIZE;
+        let ly = ty - cy * Chunk::SIZE;
+        let lz = tz - cz * Chunk::SIZE;
 
         let updated = {
             let mut chunks = self.chunks.lock().unwrap();
@@ -238,26 +378,9 @@ impl VoxelWorld {
             self.enqueue_mesh(&updated);
         }
 
-        if lx == 0 {
-            self.mark_dirty(Vector3Int::new(cx - 1, cy, cz));
-        }
-        if lx == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx + 1, cy, cz));
-        }
-        if ly == 0 {
-            self.mark_dirty(Vector3Int::new(cx, cy - 1, cz));
-        }
-        if ly == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx, cy + 1, cz));
-        }
-        if lz == 0 {
-            self.mark_dirty(Vector3Int::new(cx, cy, cz - 1));
-        }
-        if lz == Chunk::SIZE - 1 {
-            self.mark_dirty(Vector3Int::new(cx, cy, cz + 1));
-        }
+        self.mark_neighbors_dirty_for_cell(tx, ty, tz);
 
-        self.fire_block_changed(wx, wy, wz, material, 0, true);
+        self.fire_block_changed(tx, ty, tz, material, 0, true);
     }
 
     fn update_exposed_log_tops(&self, wx: i32, wy: i32, wz: i32, new_block: BlockId) {

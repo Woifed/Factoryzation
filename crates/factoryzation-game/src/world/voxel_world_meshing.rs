@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use factoryzation_common::math::Vector3Int;
-use factoryzation_common::world::{BlockId, Chunk, ChunkMesher};
+use factoryzation_common::world::{multiblock, BlockId, Chunk, ChunkMesher};
 
 use super::voxel_world_blocks::NEIGHBOR_OFFSETS;
 use super::{
@@ -269,7 +269,7 @@ impl VoxelWorld {
         // вокселей напрямую (O(1)), межчанковые границы — из уже
         // загруженных соседей (O(1) lookup). Все 6 гарантированно существуют
         // благодаря `ensure_face_neighbors_exist`.
-        let local_get = |wx: i32, wy: i32, wz: i32| -> BlockId {
+        let raw_block_at = |wx: i32, wy: i32, wz: i32| -> BlockId {
             let lx = wx - ox;
             let ly = wy - oy;
             let lz = wz - oz;
@@ -289,6 +289,43 @@ impl VoxelWorld {
                 );
             }
             BlockId::Air
+        };
+        let raw_variant_at = |wx: i32, wy: i32, wz: i32| -> u16 {
+            let lx = wx - ox;
+            let ly = wy - oy;
+            let lz = wz - oz;
+            if (0..Chunk::SIZE).contains(&lx)
+                && (0..Chunk::SIZE).contains(&ly)
+                && (0..Chunk::SIZE).contains(&lz)
+            {
+                return chunk.get_variant(lx, ly, lz);
+            }
+
+            let nc = Self::chunk_coord_from_world(wx, wy, wz);
+            if let Some(n_chunk) = self.chunks.lock().unwrap().get(&nc) {
+                return n_chunk.get_variant(
+                    wx - nc.x * Chunk::SIZE,
+                    wy - nc.y * Chunk::SIZE,
+                    wz - nc.z * Chunk::SIZE,
+                );
+            }
+            0
+        };
+        let local_get = |wx: i32, wy: i32, wz: i32| -> BlockId {
+            let raw = raw_block_at(wx, wy, wz);
+            if raw != BlockId::Air {
+                return raw;
+            }
+            match multiblock::resolve_virtual(
+                |x, y, z| raw_block_at(x, y, z),
+                |x, y, z| raw_variant_at(x, y, z),
+                wx,
+                wy,
+                wz,
+            ) {
+                Some(part) => part.block,
+                None => BlockId::Air,
+            }
         };
 
         let mut mesh = ChunkMesher::generate_mesh(chunk, &local_get, &snapshot, lod);

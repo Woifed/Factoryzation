@@ -229,19 +229,30 @@ impl Game {
         // Клиент: применяет пакет от хоста. Хост: применяет своё локальное
         // изменение (fallback для кода, который не различает направление).
         self.applying_remote_block_change = true;
-        {
+        let resolved_coord = {
             let world = self.world.as_ref().expect("world");
+            let (wx, wy, wz, variant) = resolve_block_change_target(
+                world,
+                block.x,
+                block.y,
+                block.z,
+                block.block,
+                block.variant,
+                block.is_material,
+            );
             if block.is_material {
-                world.set_block_material(block.x, block.y, block.z, block.block);
-            } else if block.variant != 0 || block.block == BlockId::Air {
-                world.set_block_with_variant(block.x, block.y, block.z, block.block, block.variant);
+                world.set_block_material(wx, wy, wz, block.block);
+            } else if variant != 0 || block.block == BlockId::Air {
+                world.set_block_with_variant(wx, wy, wz, block.block, variant);
             } else {
-                world.set_block(block.x, block.y, block.z, block.block);
+                world.set_block(wx, wy, wz, block.block);
             }
-        }
+            Vector3Int::new(wx, wy, wz)
+        };
         self.applying_remote_block_change = false;
         self.pending_blocks
             .clear(Vector3Int::new(block.x, block.y, block.z));
+        self.pending_blocks.clear(resolved_coord);
     }
 
     pub(crate) fn request_block_change(
@@ -297,12 +308,42 @@ impl Game {
         }
         {
             let world = self.world.clone().expect("world");
-            if is_material {
-                world.set_block_material(x, y, z, block);
-            } else if variant != 0 || block == BlockId::Air {
-                world.set_block_with_variant(x, y, z, block, variant);
+            let (wx, wy, wz, variant) = resolve_block_change_target(
+                &world,
+                x,
+                y,
+                z,
+                block,
+                variant,
+                is_material,
+            );
+            // Какие клетки занимал старый мультиблок (до записи) — нужен
+            // каскад кристаллов со всех его частей.
+            let old_block = if is_material {
+                BlockId::Air
             } else {
-                world.set_block(x, y, z, block);
+                world.get_block(wx, wy, wz)
+            };
+            let mut occupied_cells = vec![Vector3Int::new(wx, wy, wz)];
+            if !is_material && factoryzation_common::world::multiblock::is_multiblock(old_block) {
+                occupied_cells = factoryzation_common::world::multiblock::parts(old_block)
+                    .iter()
+                    .map(|part| {
+                        Vector3Int::new(
+                            wx + part.offset.x,
+                            wy + part.offset.y,
+                            wz + part.offset.z,
+                        )
+                    })
+                    .collect();
+            }
+
+            if is_material {
+                world.set_block_material(wx, wy, wz, block);
+            } else if variant != 0 || block == BlockId::Air {
+                world.set_block_with_variant(wx, wy, wz, block, variant);
+            } else {
+                world.set_block(wx, wy, wz, block);
             }
 
             // Обвал кристаллов, крепившихся к удалённому блоку (локальные
@@ -313,7 +354,9 @@ impl Game {
                 let spawn_drops = (!self.is_multiplayer || self.is_host)
                     && self.game_mode != GameMode::Creative;
                 let mut pending: VecDeque<Vector3Int> = VecDeque::new();
-                pending.push_back(Vector3Int::new(x, y, z));
+                for cell in occupied_cells {
+                    pending.push_back(cell);
+                }
                 while let Some(removed_cell) = pending.pop_front() {
                     let crystals = CrystalAttachment::find_supported_crystals(
                         removed_cell.x,
@@ -573,6 +616,37 @@ impl Game {
             mp.send_action(&packet);
         }
     }
+}
+
+/// Мультиблоки адресуются якорем: возвращает реальные координаты записи
+/// и нормализованный variant (без битов виртуальных частей).
+fn resolve_block_change_target(
+    world: &VoxelWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    block: BlockId,
+    variant: u16,
+    is_material: bool,
+) -> (i32, i32, i32, u16) {
+    let anchor = world.resolve_multiblock_anchor(x, y, z);
+    let mut tx = x;
+    let mut ty = y;
+    let mut tz = z;
+    if anchor.x != x || anchor.y != y || anchor.z != z {
+        let existing = world.get_block(anchor.x, anchor.y, anchor.z);
+        if is_material || block == BlockId::Air || block == existing {
+            tx = anchor.x;
+            ty = anchor.y;
+            tz = anchor.z;
+        }
+    }
+    let variant = if is_material {
+        0
+    } else {
+        factoryzation_common::world::multiblock::normalize_anchor_variant(block, variant)
+    };
+    (tx, ty, tz, variant)
 }
 
 /// C#: `CollisionSystem` константы (для record_player_history).

@@ -7,8 +7,7 @@ pub mod branch8;
 pub mod conveyor_belt;
 pub mod crystal;
 pub mod dirt;
-pub mod door_down;
-pub mod door_up;
+pub mod door;
 pub mod dustone;
 pub mod factory_block;
 pub mod frame;
@@ -79,8 +78,7 @@ pub fn all_blocks() -> Vec<BlockData> {
         root8::data(),
         root6::data(),
         root4::data(),
-        door_down::data(),
-        door_up::data(),
+        door::data(),
         frame::data(),
         lava::data(),
         small_rock6::data(),

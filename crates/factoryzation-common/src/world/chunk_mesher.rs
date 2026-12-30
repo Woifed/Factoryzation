@@ -591,6 +591,49 @@ pub fn generate_mesh(
     })
 }
 
+/// Меш одного блока в локальных координатах (от начала клетки) — для
+/// полупрозрачного превью установки мультиблоков. Для двери с variant якоря
+/// (без бита верхней части) генерируются обе половины.
+pub fn generate_block_mesh(
+    block: BlockId,
+    variant: u16,
+    get_world_block: GetWorldBlock,
+) -> ChunkMeshData {
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut inds: Vec<u32> = Vec::new();
+    if block != BlockId::Air {
+        let strategy = block::get_mesh_strategy(block).unwrap_or(CubeMeshStrategy::instance());
+        let mut uv_rects = [Vec4::ZERO; 6];
+        for f in 0..6 {
+            uv_rects[f] =
+                mesh_builder::get_uv_rect(block::get_texture_index(block, f as i32));
+        }
+        let ctx = MeshContext {
+            verts: &mut verts,
+            inds: &mut inds,
+            world_pos: Vec3::ZERO,
+            block_id: block,
+            get_world_block,
+            wx: 0,
+            wy: 0,
+            wz: 0,
+            color: block::get_color(block),
+            ao: 1.0,
+            uv_rects,
+            variant,
+            exposed_log_tops: None,
+        };
+        strategy.generate_mesh(ctx);
+    }
+    ChunkMeshData {
+        vertex_count: verts.len() as i32,
+        index_count: inds.len() as i32,
+        vertices: verts,
+        indices: inds,
+        lod_level: 0,
+    }
+}
+
 /// C#: статический класс `ChunkMesher` — обёртка над свободной функцией
 /// `generate_mesh` (та же сигнатура).
 pub struct ChunkMesher;
@@ -603,5 +646,13 @@ impl ChunkMesher {
         lod_level: i32,
     ) -> ChunkMeshData {
         generate_mesh(chunk, get_world_block, exposed_log_tops, lod_level)
+    }
+
+    pub fn generate_block_mesh(
+        block: BlockId,
+        variant: u16,
+        get_world_block: GetWorldBlock,
+    ) -> ChunkMeshData {
+        generate_block_mesh(block, variant, get_world_block)
     }
 }

@@ -1,21 +1,21 @@
 use glam::Vec3;
 
-use crate::world::atlas_config::DOOR_UP_TEX;
+use crate::world::atlas_config::DOOR_DOWN_TEX;
 use crate::world::block::{BlockData, BlockId};
 use crate::world::hitbox::DoorHitbox;
 use crate::world::strategies::door_mesh_strategy::DoorMeshStrategy;
 
 pub fn data() -> BlockData {
     let mut data = BlockData::new(
-        BlockId::DoorUp,
-        "Door Up",
+        BlockId::Door,
+        "Door",
         false,
         true,
         1.5,
         Vec3::ONE,
-        DOOR_UP_TEX,
-        DOOR_UP_TEX,
-        DOOR_UP_TEX,
+        DOOR_DOWN_TEX,
+        DOOR_DOWN_TEX,
+        DOOR_DOWN_TEX,
         true,
         1.0,
         false,

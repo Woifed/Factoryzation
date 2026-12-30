@@ -12,6 +12,7 @@ pub mod hitbox;
 pub mod lantern_hitbox;
 pub mod mesh_builder;
 pub mod mesh_strategy;
+pub mod multiblock;
 pub mod strategies;
 pub mod vertex;
 
@@ -27,6 +28,11 @@ pub use chunk_mesher::ChunkMesher;
 pub use classifier::BlockClassifier;
 pub use crystal_attachment::CrystalAttachment;
 pub use mesh_builder::{MeshBuilder, StairDirection};
+pub use multiblock::{
+    MultiblockPart, VirtualPart, all_parts_replaceable, cell_variant, intersects_box,
+    is_multiblock, normalize_anchor_variant, parts, placement_variant, resolve_virtual,
+    toggle_variant,
+};
 pub use vertex::{ChunkMeshData, Vertex};
 
 pub type GetWorldBlock<'a> = &'a dyn Fn(i32, i32, i32) -> BlockId;

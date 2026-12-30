@@ -46,9 +46,8 @@ pub fn is_tree_wood(id: BlockId) -> bool {
     is_branch_or_root(id) || is_trunk(id)
 }
 
-// TODO: Добавить Мультиблоки, чтобы не было DoorUp и DoorDown, а только один тип блока, Door.
 pub fn is_door(id: BlockId) -> bool {
-    id == BlockId::DoorDown || id == BlockId::DoorUp
+    id == BlockId::Door
 }
 
 pub fn is_fluid(id: BlockId) -> bool {

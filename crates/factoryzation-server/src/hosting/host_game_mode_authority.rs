@@ -85,7 +85,7 @@ impl HostGameModeAuthority {
                 BlockId::Sand,
                 BlockId::Glass,
                 BlockId::Water,
-                BlockId::DoorDown,
+                BlockId::Door,
             ]);
             inv.set_slot_item(0, ItemId::MP5, 1);
         }

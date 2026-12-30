@@ -141,7 +141,19 @@ impl Chunk {
         if voxel_data.len() != VOLUME as usize {
             return;
         }
-        self.voxels.clone_from_slice(voxel_data);
+        // Миграция старых сохранений: DoorUp (raw id 36) больше не существует
+        // (верхняя половина двери теперь виртуальная от якоря Door=35).
+        for (dst, &raw) in self.voxels.iter_mut().zip(voxel_data.iter()) {
+            let id = raw & BLOCK_ID_MASK;
+            if id == 36 {
+                *dst = 0;
+            } else if id == 35 {
+                // Очищаем бит верхней части, если он случайно попал в variant.
+                *dst = raw & !((crate::world::multiblock::DOOR_UPPER_BIT as u32) << VARIANT_BIT);
+            } else {
+                *dst = raw;
+            }
+        }
         self.is_dirty = true;
         self.data_version += 1;
         self.recalculate_non_air_count();

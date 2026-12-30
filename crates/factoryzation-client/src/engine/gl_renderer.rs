@@ -22,7 +22,7 @@ use factoryzation_engine::rendering::blur_renderer::BlurParams;
 use factoryzation_engine::rendering::{BlurRenderer, Frustum, ModelTextureRegistry, SceneFbo, TextureAtlas};
 
 use crate::engine::{
-    AfterimageRenderer, BlockHighlightRenderer, BulletHoles, ChatMessage, ChunkRenderer,
+    AfterimageRenderer, BlockHighlightRenderer, BlockPreviewRenderer, BulletHoles, ChatMessage, ChunkRenderer,
     CrosshairRenderer, DroppedItemBatchRenderer, EntityTrailEntry, FallingBlockRenderer,
     GrassRenderer, HudRenderer, PlayerWireframeRenderer, SunRenderer, WorldShader,
 };
@@ -161,6 +161,7 @@ pub struct GlRenderer {
     dropped_item_batch_renderer: RefCell<DroppedItemBatchRenderer>,
     crosshair_renderer: RefCell<CrosshairRenderer>,
     block_highlight_renderer: RefCell<BlockHighlightRenderer>,
+    block_preview_renderer: RefCell<BlockPreviewRenderer>,
     player_renderer: RefCell<PlayerWireframeRenderer>,
     sun_renderer: RefCell<SunRenderer>,
     afterimage_renderer: RefCell<AfterimageRenderer>,
@@ -414,6 +415,11 @@ impl GlRenderer {
         let dropped_item_batch_renderer = DroppedItemBatchRenderer::new(&device, &queue);
         let crosshair_renderer = CrosshairRenderer::new(&device, &queue, surface_format);
         let block_highlight_renderer = BlockHighlightRenderer::new(&device, &queue, surface_format);
+        let block_preview_renderer = BlockPreviewRenderer::new(
+            &device,
+            surface_format,
+            world_shader.texture_bind_group_layout(),
+        );
         let player_renderer = PlayerWireframeRenderer::new(&device, &queue, surface_format);
         let sun_renderer = SunRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         let afterimage_renderer = AfterimageRenderer::new(&device, &queue, surface_format);
@@ -483,6 +489,7 @@ impl GlRenderer {
             dropped_item_batch_renderer: RefCell::new(dropped_item_batch_renderer),
             crosshair_renderer: RefCell::new(crosshair_renderer),
             block_highlight_renderer: RefCell::new(block_highlight_renderer),
+            block_preview_renderer: RefCell::new(block_preview_renderer),
             player_renderer: RefCell::new(player_renderer),
             sun_renderer: RefCell::new(sun_renderer),
             afterimage_renderer: RefCell::new(afterimage_renderer),
@@ -574,6 +581,20 @@ impl GlRenderer {
 
     pub(crate) fn block_highlight_renderer(&self) -> RefMut<'_, BlockHighlightRenderer> {
         self.block_highlight_renderer.borrow_mut()
+    }
+
+    pub(crate) fn block_preview_renderer(&self) -> RefMut<'_, BlockPreviewRenderer> {
+        self.block_preview_renderer.borrow_mut()
+    }
+
+    pub(crate) fn upload_block_preview(&self, mesh: &ChunkMeshData, origin: Vec3) {
+        self.block_preview_renderer
+            .borrow_mut()
+            .upload(&self.queue, mesh, origin);
+    }
+
+    pub(crate) fn clear_block_preview(&self) {
+        self.block_preview_renderer.borrow_mut().clear();
     }
 
     pub(crate) fn player_renderer(&self) -> Ref<'_, PlayerWireframeRenderer> {

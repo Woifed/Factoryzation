@@ -654,9 +654,7 @@ impl Storage {
     pub fn get_all_creative_entries() -> Vec<CreativeEntry> {
         let mut entries = Vec::new();
         for id in block::get_all_block_ids() {
-            // TODO: Добавить Мультиблоки, чтобы не было DoorUp и DoorDown, а только один тип блока, Door —
-            // тогда этот фильтр станет не нужен.
-            if id != BlockId::Air && id != BlockId::DoorUp {
+            if id != BlockId::Air {
                 entries.push(CreativeEntry {
                     block: id,
                     item: ItemId::None,

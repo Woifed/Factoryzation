@@ -472,6 +472,7 @@ impl Game {
         let mut dropped_batch_guard = renderer.dropped_item_batch_renderer();
         let crosshair_guard = renderer.crosshair_renderer();
         let mut highlight_guard = renderer.block_highlight_renderer();
+        let mut preview_guard = renderer.block_preview_renderer();
         let player_guard = renderer.player_renderer();
         let afterimage_guard = renderer.afterimage_renderer();
 
@@ -617,6 +618,15 @@ impl Game {
                     );
                 }
             }
+
+            // Полупрозрачное превью устанавливаемого мультиблока.
+            preview_guard.render(
+                renderer.queue(),
+                &mut pass,
+                matrices.view,
+                matrices.projection,
+                renderer.atlas_bind_group(),
+            );
 
             // Другие игроки (мультиплеер).
             for (center, size, color) in &remote_players {

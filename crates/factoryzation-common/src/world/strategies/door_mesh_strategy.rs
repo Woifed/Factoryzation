@@ -2,12 +2,16 @@ use glam::Vec2;
 use glam::Vec3;
 use glam::Vec4;
 
+use crate::world::atlas_config::{DOOR_DOWN_TEX, DOOR_UP_TEX};
 use crate::world::mesh_builder;
 use crate::world::mesh_strategy::MeshContext;
 use crate::world::mesh_strategy::MeshStrategy;
+use crate::world::multiblock::DOOR_UPPER_BIT;
 use crate::world::vertex::Vertex;
 
-/// Дверь: полный квадратный столб с торцевой текстурой на боковых рёбрах.
+/// Дверь: мультиблок из двух половин (низ/верх). При меше якоря
+/// (variant без бита `DOOR_UPPER_BIT`) генерируются обе половины, при
+/// установленном бите — только верхняя.
 pub struct DoorMeshStrategy;
 
 static DOOR_MESH_STRATEGY: DoorMeshStrategy = DoorMeshStrategy;
@@ -20,218 +24,208 @@ impl DoorMeshStrategy {
 
 impl MeshStrategy for DoorMeshStrategy {
     fn generate_mesh(&self, ctx: MeshContext) {
-        const THICKNESS: f32 = 0.25;
+        let upper_only = ctx.variant & DOOR_UPPER_BIT != 0;
+        let variant = ctx.variant & 3;
 
-        let uv_rect = ctx.uv_rects[0];
-        let x_axis = ctx.variant & 1 == 0;
-        let open = ctx.variant & 2 != 0;
-        let effective_x_axis = x_axis != open;
+        let lower_uv = mesh_builder::get_uv_rect(DOOR_DOWN_TEX);
+        let upper_uv = mesh_builder::get_uv_rect(DOOR_UP_TEX);
 
-        let origin;
-        let size;
-
-        if effective_x_axis {
-            origin = Vec3::new(0.0, 0.0, 0.0);
-            size = Vec3::new(1.0, 1.0, THICKNESS);
+        if upper_only {
+            generate_door_half_tex(
+                ctx.verts,
+                ctx.inds,
+                ctx.world_pos + Vec3::new(0.0, 1.0, 0.0),
+                variant,
+                upper_uv,
+                ctx.color,
+                ctx.ao,
+            );
         } else {
-            origin = Vec3::new(0.0, 0.0, 0.0);
-            size = Vec3::new(THICKNESS, 1.0, 1.0);
-        }
-
-        let faces = mesh_builder::Faces::ALL;
-
-        let u_min = uv_rect.x;
-        let v_min = uv_rect.y;
-        let u_max = uv_rect.z;
-        let v_max = uv_rect.w;
-
-        let edge_uv = mesh_builder::get_uv_rect(10);
-        let edge_x_face = scale_uv(edge_uv, size.z, size.y);
-        let edge_y_face = scale_uv(edge_uv, size.x, size.z);
-        let edge_z_face = scale_uv(edge_uv, size.x, size.y);
-
-        let o = ctx.world_pos + origin;
-        let verts = ctx.verts;
-        let inds = ctx.inds;
-
-        if faces.has(mesh_builder::Faces::RIGHT) {
-            if !effective_x_axis {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(size.x, 0.0, 0.0),
-                    o + Vec3::new(size.x, size.y, 0.0),
-                    o + Vec3::new(size.x, size.y, size.z),
-                    o + Vec3::new(size.x, 0.0, size.z),
-                    Vec3::new(1.0, 0.0, 0.0),
-                    ctx.color,
-                    ctx.ao,
-                    u_min,
-                    v_min,
-                    u_max,
-                    v_max,
-                );
-            } else {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(size.x, 0.0, 0.0),
-                    o + Vec3::new(size.x, size.y, 0.0),
-                    o + Vec3::new(size.x, size.y, size.z),
-                    o + Vec3::new(size.x, 0.0, size.z),
-                    Vec3::new(1.0, 0.0, 0.0),
-                    ctx.color,
-                    ctx.ao,
-                    edge_x_face.x,
-                    edge_x_face.y,
-                    edge_x_face.z,
-                    edge_x_face.w,
-                );
-            }
-        }
-
-        if faces.has(mesh_builder::Faces::LEFT) {
-            if !effective_x_axis {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(0.0, 0.0, size.z),
-                    o + Vec3::new(0.0, size.y, size.z),
-                    o + Vec3::new(0.0, size.y, 0.0),
-                    o + Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(-1.0, 0.0, 0.0),
-                    ctx.color,
-                    ctx.ao,
-                    u_min,
-                    v_min,
-                    u_max,
-                    v_max,
-                );
-            } else {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(0.0, 0.0, size.z),
-                    o + Vec3::new(0.0, size.y, size.z),
-                    o + Vec3::new(0.0, size.y, 0.0),
-                    o + Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(-1.0, 0.0, 0.0),
-                    ctx.color,
-                    ctx.ao,
-                    edge_x_face.x,
-                    edge_x_face.y,
-                    edge_x_face.z,
-                    edge_x_face.w,
-                );
-            }
-        }
-
-        if faces.has(mesh_builder::Faces::TOP) {
-            add_quad(
-                verts,
-                inds,
-                o + Vec3::new(0.0, size.y, 0.0),
-                o + Vec3::new(0.0, size.y, size.z),
-                o + Vec3::new(size.x, size.y, size.z),
-                o + Vec3::new(size.x, size.y, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
+            generate_door_half_tex(
+                ctx.verts,
+                ctx.inds,
+                ctx.world_pos,
+                variant,
+                lower_uv,
                 ctx.color,
                 ctx.ao,
-                edge_y_face.x,
-                edge_y_face.y,
-                edge_y_face.z,
-                edge_y_face.w,
+            );
+            generate_door_half_tex(
+                ctx.verts,
+                ctx.inds,
+                ctx.world_pos + Vec3::new(0.0, 1.0, 0.0),
+                variant,
+                upper_uv,
+                ctx.color,
+                ctx.ao,
             );
         }
+    }
+}
 
-        if faces.has(mesh_builder::Faces::BOTTOM) {
+#[allow(clippy::too_many_arguments)]
+fn generate_door_half_tex(
+    verts: &mut Vec<Vertex>,
+    inds: &mut Vec<u32>,
+    base: Vec3,
+    variant: u16,
+    uv_rect: Vec4,
+    color: Vec3,
+    ao: f32,
+) {
+    const THICKNESS: f32 = 0.25;
+
+    let x_axis = variant & 1 == 0;
+    let open = variant & 2 != 0;
+    let effective_x_axis = x_axis != open;
+
+    let size = if effective_x_axis {
+        Vec3::new(1.0, 1.0, THICKNESS)
+    } else {
+        Vec3::new(THICKNESS, 1.0, 1.0)
+    };
+
+    let faces = mesh_builder::Faces::ALL;
+
+    let u_min = uv_rect.x;
+    let v_min = uv_rect.y;
+    let u_max = uv_rect.z;
+    let v_max = uv_rect.w;
+
+    let edge_uv = mesh_builder::get_uv_rect(10);
+    let edge_x_face = scale_uv(edge_uv, size.z, size.y);
+    let edge_y_face = scale_uv(edge_uv, size.x, size.z);
+    let edge_z_face = scale_uv(edge_uv, size.x, size.y);
+
+    let o = base;
+
+    if faces.has(mesh_builder::Faces::RIGHT) {
+        if !effective_x_axis {
             add_quad(
-                verts,
-                inds,
-                o + Vec3::new(0.0, 0.0, size.z),
-                o + Vec3::new(0.0, 0.0, 0.0),
+                verts, inds,
                 o + Vec3::new(size.x, 0.0, 0.0),
+                o + Vec3::new(size.x, size.y, 0.0),
+                o + Vec3::new(size.x, size.y, size.z),
                 o + Vec3::new(size.x, 0.0, size.z),
-                Vec3::new(0.0, -1.0, 0.0),
-                ctx.color,
-                ctx.ao,
-                edge_y_face.x,
-                edge_y_face.y,
-                edge_y_face.z,
-                edge_y_face.w,
+                Vec3::new(1.0, 0.0, 0.0),
+                color, ao,
+                u_min, v_min, u_max, v_max,
+            );
+        } else {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(size.x, 0.0, 0.0),
+                o + Vec3::new(size.x, size.y, 0.0),
+                o + Vec3::new(size.x, size.y, size.z),
+                o + Vec3::new(size.x, 0.0, size.z),
+                Vec3::new(1.0, 0.0, 0.0),
+                color, ao,
+                edge_x_face.x, edge_x_face.y, edge_x_face.z, edge_x_face.w,
             );
         }
+    }
 
-        if faces.has(mesh_builder::Faces::FRONT) {
-            if effective_x_axis {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(size.x, 0.0, size.z),
-                    o + Vec3::new(size.x, size.y, size.z),
-                    o + Vec3::new(0.0, size.y, size.z),
-                    o + Vec3::new(0.0, 0.0, size.z),
-                    Vec3::new(0.0, 0.0, 1.0),
-                    ctx.color,
-                    ctx.ao,
-                    u_min,
-                    v_min,
-                    u_max,
-                    v_max,
-                );
-            } else {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(size.x, 0.0, size.z),
-                    o + Vec3::new(size.x, size.y, size.z),
-                    o + Vec3::new(0.0, size.y, size.z),
-                    o + Vec3::new(0.0, 0.0, size.z),
-                    Vec3::new(0.0, 0.0, 1.0),
-                    ctx.color,
-                    ctx.ao,
-                    edge_z_face.x,
-                    edge_z_face.y,
-                    edge_z_face.z,
-                    edge_z_face.w,
-                );
-            }
+    if faces.has(mesh_builder::Faces::LEFT) {
+        if !effective_x_axis {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(0.0, 0.0, size.z),
+                o + Vec3::new(0.0, size.y, size.z),
+                o + Vec3::new(0.0, size.y, 0.0),
+                o + Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(-1.0, 0.0, 0.0),
+                color, ao,
+                u_min, v_min, u_max, v_max,
+            );
+        } else {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(0.0, 0.0, size.z),
+                o + Vec3::new(0.0, size.y, size.z),
+                o + Vec3::new(0.0, size.y, 0.0),
+                o + Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(-1.0, 0.0, 0.0),
+                color, ao,
+                edge_x_face.x, edge_x_face.y, edge_x_face.z, edge_x_face.w,
+            );
         }
+    }
 
-        if faces.has(mesh_builder::Faces::BACK) {
-            if effective_x_axis {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(0.0, 0.0, 0.0),
-                    o + Vec3::new(0.0, size.y, 0.0),
-                    o + Vec3::new(size.x, size.y, 0.0),
-                    o + Vec3::new(size.x, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, -1.0),
-                    ctx.color,
-                    ctx.ao,
-                    u_min,
-                    v_min,
-                    u_max,
-                    v_max,
-                );
-            } else {
-                add_quad(
-                    verts,
-                    inds,
-                    o + Vec3::new(0.0, 0.0, 0.0),
-                    o + Vec3::new(0.0, size.y, 0.0),
-                    o + Vec3::new(size.x, size.y, 0.0),
-                    o + Vec3::new(size.x, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, -1.0),
-                    ctx.color,
-                    ctx.ao,
-                    edge_z_face.x,
-                    edge_z_face.y,
-                    edge_z_face.z,
-                    edge_z_face.w,
-                );
-            }
+    if faces.has(mesh_builder::Faces::TOP) {
+        add_quad(
+            verts, inds,
+            o + Vec3::new(0.0, size.y, 0.0),
+            o + Vec3::new(0.0, size.y, size.z),
+            o + Vec3::new(size.x, size.y, size.z),
+            o + Vec3::new(size.x, size.y, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            color, ao,
+            edge_y_face.x, edge_y_face.y, edge_y_face.z, edge_y_face.w,
+        );
+    }
+
+    if faces.has(mesh_builder::Faces::BOTTOM) {
+        add_quad(
+            verts, inds,
+            o + Vec3::new(0.0, 0.0, size.z),
+            o + Vec3::new(0.0, 0.0, 0.0),
+            o + Vec3::new(size.x, 0.0, 0.0),
+            o + Vec3::new(size.x, 0.0, size.z),
+            Vec3::new(0.0, -1.0, 0.0),
+            color, ao,
+            edge_y_face.x, edge_y_face.y, edge_y_face.z, edge_y_face.w,
+        );
+    }
+
+    if faces.has(mesh_builder::Faces::FRONT) {
+        if effective_x_axis {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(size.x, 0.0, size.z),
+                o + Vec3::new(size.x, size.y, size.z),
+                o + Vec3::new(0.0, size.y, size.z),
+                o + Vec3::new(0.0, 0.0, size.z),
+                Vec3::new(0.0, 0.0, 1.0),
+                color, ao,
+                u_min, v_min, u_max, v_max,
+            );
+        } else {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(size.x, 0.0, size.z),
+                o + Vec3::new(size.x, size.y, size.z),
+                o + Vec3::new(0.0, size.y, size.z),
+                o + Vec3::new(0.0, 0.0, size.z),
+                Vec3::new(0.0, 0.0, 1.0),
+                color, ao,
+                edge_z_face.x, edge_z_face.y, edge_z_face.z, edge_z_face.w,
+            );
+        }
+    }
+
+    if faces.has(mesh_builder::Faces::BACK) {
+        if effective_x_axis {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(0.0, 0.0, 0.0),
+                o + Vec3::new(0.0, size.y, 0.0),
+                o + Vec3::new(size.x, size.y, 0.0),
+                o + Vec3::new(size.x, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+                color, ao,
+                u_min, v_min, u_max, v_max,
+            );
+        } else {
+            add_quad(
+                verts, inds,
+                o + Vec3::new(0.0, 0.0, 0.0),
+                o + Vec3::new(0.0, size.y, 0.0),
+                o + Vec3::new(size.x, size.y, 0.0),
+                o + Vec3::new(size.x, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+                color, ao,
+                edge_z_face.x, edge_z_face.y, edge_z_face.z, edge_z_face.w,
+            );
         }
     }
 }

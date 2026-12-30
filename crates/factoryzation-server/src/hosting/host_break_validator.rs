@@ -59,7 +59,9 @@ impl HostBreakValidator {
         let Some(hit) = world.raycast(eye.value, aim_dir, 6.0) else {
             return BreakValidation::default();
         };
-        let hit_block = hit.block;
+        // Мультиблоки хранятся якорем: ломание любой части (например,
+        // верхней половины двери) адресуется к якорю.
+        let hit_block = world.resolve_multiblock_anchor(hit.block.x, hit.block.y, hit.block.z);
 
         let player_pos = ecs.get_player_position_by_id(player_id);
         let block_center = Vec3::new(

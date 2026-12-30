@@ -18,6 +18,8 @@ pub mod game_weather;
 pub mod afterimage_renderer;
 pub mod afterimage_shader;
 pub mod block_highlight_renderer;
+pub mod block_preview_renderer;
+pub mod block_preview_shader;
 pub mod bullet_holes;
 pub mod chunk_renderer;
 pub mod crosshair_renderer;
@@ -66,6 +68,8 @@ pub use menu_ui::MenuUI;
 // --- Рендереры и шейдеры ---
 pub use afterimage_renderer::AfterimageRenderer;
 pub use block_highlight_renderer::BlockHighlightRenderer;
+pub use block_preview_renderer::BlockPreviewRenderer;
+pub use block_preview_shader::BlockPreviewShader;
 pub use bullet_holes::BulletHoles;
 pub use chunk_renderer::ChunkRenderer;
 pub use crosshair_renderer::CrosshairRenderer;

@@ -327,36 +327,20 @@ impl Game {
     pub(crate) fn break_block_with_tree_fall(&mut self, x: i32, y: i32, z: i32) {
         let world = self.world.clone().expect("world");
         let block = world.get_block(x, y, z);
+        // Мультиблоки (дверь) хранятся одним якорем: ломание любой половины
+        // отправляет один запрос Air на якорь; вся конструкция исчезает.
+        let anchor = world.resolve_multiblock_anchor(x, y, z);
+        let (x, y, z) = (anchor.x, anchor.y, anchor.z);
         if self.is_remote_client() {
-            // Клиент: предсказание. Блок (и вторая половина двери) уходит в
-            // Air немедленно; серверное эхо потом лишь подтвердит тем же Air
-            // (apply_remote_block_change идемпотентен). Falling tree / дроп —
-            // только на хосте, клиент ничего сам не спавнит.
+            // Клиент: предсказание. Блок уходит в Air немедленно; серверное
+            // эхо потом лишь подтвердит тем же Air (apply_remote_block_change
+            // идемпотентен). Falling tree / дроп — только на хосте, клиент
+            // ничего сам не спавнит.
             self.request_block_change(x, y, z, BlockId::Air, 0, false, None);
-            if BlockClassifier::is_door(block) {
-                let block_id = if block == BlockId::DoorDown {
-                    BlockId::DoorUp
-                } else {
-                    BlockId::DoorDown
-                };
-                let wy = if block == BlockId::DoorDown { y + 1 } else { y - 1 };
-                if world.get_block(x, wy, z) == block_id {
-                    self.request_block_change(x, wy, z, BlockId::Air, 0, false, None);
-                }
-            }
             return;
         }
         if BlockClassifier::is_door(block) {
             self.request_block_change(x, y, z, BlockId::Air, 0, false, None);
-            let block_id = if block == BlockId::DoorDown {
-                BlockId::DoorUp
-            } else {
-                BlockId::DoorDown
-            };
-            let wy = if block == BlockId::DoorDown { y + 1 } else { y - 1 };
-            if world.get_block(x, wy, z) == block_id {
-                self.request_block_change(x, wy, z, BlockId::Air, 0, false, None);
-            }
         } else if BlockClassifier::is_root(block) {
             self.request_block_change(x, y, z, BlockId::Air, 0, false, None);
         } else if !BlockClassifier::is_tree_wood(block) || !self.has_adjacent_roots(x, y, z) {

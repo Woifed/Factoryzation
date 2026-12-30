@@ -119,6 +119,7 @@ pub struct Game {
     pub(crate) targeted_block_id: BlockId,
     pub(crate) targeted_block_variant: u16,
     pub(crate) targeted_wireframe: Vec<Vec3>,
+    pub(crate) block_preview_key: Option<(Vector3Int, BlockId, u16)>,
 
     pub(crate) last_left_button: bool,
     pub(crate) last_right_button: bool,
@@ -330,6 +331,7 @@ impl Game {
             targeted_block_id: BlockId::Air,
             targeted_block_variant: 0,
             targeted_wireframe: Vec::new(),
+            block_preview_key: None,
             last_left_button: false,
             last_right_button: false,
             fire_cooldown: 0.0,
@@ -875,7 +877,7 @@ impl Game {
                     BlockId::Sand,
                     BlockId::Glass,
                     BlockId::Water,
-                    BlockId::DoorDown,
+                    BlockId::Door,
                 ]);
                 inventory.set_slot_item(0, ItemId::MP5, 1);
                 inventory.set_slot_item(1, ItemId::PortalGun, 1);
@@ -2040,12 +2042,15 @@ impl Game {
         if !is_paused {
             self.process_mining(frame_dt);
             self.update_targeted_block();
+            self.update_block_preview();
             self.update_weapon(frame_dt);
             self.update_combat_state(frame_dt);
             BulletHoles::update(frame_dt);
             self.update_portal_cooldown(frame_dt);
             self.check_portal_walkthrough();
             self.process_portal_teleports();
+        } else {
+            self.clear_block_preview();
         }
         self.profiler.mark("Update.MiningWeaponCombat");
 
@@ -2090,6 +2095,7 @@ impl Game {
     }
 
     pub fn dispose(&mut self) {
+        self.clear_block_preview();
         self.audio = None;
         self.ecs = None;
         self.world = None;

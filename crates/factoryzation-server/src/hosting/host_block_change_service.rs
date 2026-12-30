@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use factoryzation_common::math::Vector3Int;
 use factoryzation_common::networking::BlockChangePacket;
-use factoryzation_common::world::{BlockClassifier, BlockId, CrystalAttachment};
+use factoryzation_common::world::{multiblock, BlockClassifier, BlockId, CrystalAttachment};
 use factoryzation_game::world::VoxelWorld;
 
 use crate::networking::MultiplayerPeer;
@@ -33,19 +33,55 @@ impl HostBlockChangeService {
         block: &BlockChangePacket,
     ) -> Vec<(BlockId, Vec3, i32)> {
         let mut drops = Vec::new();
-        let (x, y, z) = (block.x, block.y, block.z);
+        let orig = (block.x, block.y, block.z);
+
+        // Мультиблоки адресуются якорем: ломание/переключение по любой части
+        // (например, верхней двери) перенаправляем на якорь.
+        let anchor = world.resolve_multiblock_anchor(block.x, block.y, block.z);
+        let mut x = block.x;
+        let mut y = block.y;
+        let mut z = block.z;
+        if anchor.x != x || anchor.y != y || anchor.z != z {
+            let existing = world.get_block(anchor.x, anchor.y, anchor.z);
+            if block.is_material || block.block == BlockId::Air || block.block == existing {
+                x = anchor.x;
+                y = anchor.y;
+                z = anchor.z;
+            }
+        }
+
+        let (x, y, z) = (x, y, z);
         let old_block = world.get_block(x, y, z);
         let old_material = world.get_material(x, y, z);
 
+        let variant = if block.is_material {
+            0
+        } else {
+            multiblock::normalize_anchor_variant(block.block, block.variant)
+        };
+
+        // Клетки, которые занимал старый мультиблок (для каскада кристаллов).
+        let mut occupied_cells = vec![Vector3Int::new(x, y, z)];
+        if !block.is_material && multiblock::is_multiblock(old_block) {
+            occupied_cells = multiblock::parts(old_block)
+                .iter()
+                .map(|part| {
+                    Vector3Int::new(x + part.offset.x, y + part.offset.y, z + part.offset.z)
+                })
+                .collect();
+        }
+
+        suppressor.suppress(orig.0, orig.1, orig.2);
         suppressor.suppress(x, y, z);
         if block.is_material {
             world.set_block_material(x, y, z, block.block);
-        } else if block.variant != 0 || block.block == BlockId::Air {
-            world.set_block_with_variant(x, y, z, block.block, block.variant);
+        } else if variant != 0 || block.block == BlockId::Air {
+            world.set_block_with_variant(x, y, z, block.block, variant);
         } else {
             world.set_block(x, y, z, block.block);
         }
         // finally-эквивалент: подавление снимается всегда.
+        suppressor.try_consume(orig.0, orig.1, orig.2);
         suppressor.try_consume(x, y, z);
 
         // Retransmit: остальные клиенты должны увидеть изменение у себя.
@@ -55,7 +91,7 @@ impl HostBlockChangeService {
             y,
             z,
             block: block.block,
-            variant: block.variant,
+            variant,
             is_material: block.is_material,
             consume_slot: block.consume_slot,
         });
@@ -68,10 +104,13 @@ impl HostBlockChangeService {
                 drops.push((old_material, center, 1));
             }
 
-            // Каскад: кристаллы, крепившиеся к удалённому блоку, обваливаются
-            // (и сами могут держать следующие кристаллы).
+            // Каскад: кристаллы, крепившиеся к удалённому блоку (и к любой
+            // части мультиблока), обваливаются (и сами могут держать
+            // следующие кристаллы).
             let mut pending: VecDeque<Vector3Int> = VecDeque::new();
-            pending.push_back(Vector3Int::new(x, y, z));
+            for cell in occupied_cells {
+                pending.push_back(cell);
+            }
             while let Some(removed_cell) = pending.pop_front() {
                 let crystals = CrystalAttachment::find_supported_crystals(
                     removed_cell.x,

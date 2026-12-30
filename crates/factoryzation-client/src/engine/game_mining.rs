@@ -6,7 +6,9 @@
 use glam::Vec3;
 
 use factoryzation_common::items::BlockId;
-use factoryzation_common::world::{BlockClassifier, BlockRegistry, Vector3Int};
+use factoryzation_common::world::{
+    multiblock, BlockClassifier, BlockRegistry, ChunkMesher, Vector3Int,
+};
 use factoryzation_game::content::GameMode;
 use factoryzation_game::ecs::CameraSyncSystem;
 use factoryzation_game::world::VoxelWorld;
@@ -79,7 +81,13 @@ impl Game {
             };
             let hit = world.raycast(ray.origin, ray.direction, ray.max_distance);
             if let Some(hit) = hit {
-                let hit_block = hit.block;
+                // Мультиблоки хранятся якорем: добыча/ломание по любой части
+                // адресуются к якорю (например, верхняя половина двери → низ).
+                let hit_block = world.resolve_multiblock_anchor(
+                    hit.block.x,
+                    hit.block.y,
+                    hit.block.z,
+                );
                 if self
                     .pending_blocks
                     .is_pending(hit_block, self.total_time)
@@ -240,36 +248,27 @@ impl Game {
         };
         let hit_block_type = world.get_block(place_hit.block.x, place_hit.block.y, place_hit.block.z);
         if BlockClassifier::is_door(hit_block_type) {
-            let variant = world.get_variant(place_hit.block.x, place_hit.block.y, place_hit.block.z);
-            let toggled_variant = variant ^ 2;
-            self.request_block_change(
+            // Дверь — единый мультиблок-якорь: переключаем открытость одной
+            // записью в якорь, обе половины открываются/закрываются вместе.
+            let anchor = world.resolve_multiblock_anchor(
                 place_hit.block.x,
                 place_hit.block.y,
                 place_hit.block.z,
+            );
+            let variant = world.get_variant(anchor.x, anchor.y, anchor.z);
+            let toggled_variant = factoryzation_common::world::toggle_variant(
+                hit_block_type,
+                variant,
+            );
+            self.request_block_change(
+                anchor.x,
+                anchor.y,
+                anchor.z,
                 hit_block_type,
                 toggled_variant,
                 false,
                 None,
             );
-            let (other_door_block, wy) = if hit_block_type == BlockId::DoorDown {
-                (BlockId::DoorUp, place_hit.block.y + 1)
-            } else {
-                (BlockId::DoorDown, place_hit.block.y - 1)
-            };
-            let adjacent_block = world.get_block(place_hit.block.x, wy, place_hit.block.z);
-            if adjacent_block == other_door_block {
-                let adjacent_variant =
-                    world.get_variant(place_hit.block.x, wy, place_hit.block.z);
-                self.request_block_change(
-                    place_hit.block.x,
-                    wy,
-                    place_hit.block.z,
-                    other_door_block,
-                    adjacent_variant ^ 2,
-                    false,
-                    None,
-                );
-            }
             return;
         }
 
@@ -319,6 +318,7 @@ impl Game {
         let place_z = place_hit.block.z + place_hit.normal.z as i32;
         let player_bounding_box = ecs.get_player_bounding_box();
         let mut would_intersect_player = false;
+        let mut variant: u16 = 0;
         if selected_block != BlockId::Air
             && self
                 .inventory
@@ -326,20 +326,14 @@ impl Game {
                 .is_some_and(|inv| inv.has_block(self.selected_slot))
         {
             let hitbox = BlockRegistry::get_hitbox(selected_block);
-            let mut variant: u16 = 0;
             match selected_block {
-                BlockId::DoorDown => {
-                    let nx = place_hit.normal.x as f32;
-                    let nz = place_hit.normal.z as f32;
-                    if nx > 0.5 || nx < -0.5 {
-                        variant = 0;
-                    } else if nz > 0.5 || nz < -0.5 {
-                        variant = 1;
-                    } else {
-                        let offset_x = place_hit.point.x - (place_hit.block.x as f32 + 0.5);
-                        let offset_z = place_hit.point.z - (place_hit.block.z as f32 + 0.5);
-                        variant = if offset_x.abs() >= offset_z.abs() { 0 } else { 1 };
-                    }
+                BlockId::Door => {
+                    variant = multiblock::placement_variant(
+                        selected_block,
+                        place_hit.normal,
+                        place_hit.point,
+                        place_hit.block,
+                    );
                 }
                 BlockId::HorizontalPlate => {
                     let ny = place_hit.normal.y as f32;
@@ -396,29 +390,25 @@ impl Game {
                 }
                 _ => {}
             }
-            let sub_boxes = hitbox.get_local_aabbs(variant);
-            let placed_center = Vec3::new(place_x as f32, place_y as f32, place_z as f32);
-            for sub_box in sub_boxes {
-                let other = VoxelWorld::aabb_from_min_max(
-                    placed_center + sub_box.min,
-                    placed_center + sub_box.max,
-                );
-                if player_bounding_box.intersects(&other) {
+            if multiblock::is_multiblock(selected_block) {
+                let origin = Vector3Int::new(place_x, place_y, place_z);
+                if multiblock::intersects_box(
+                    selected_block,
+                    variant,
+                    origin,
+                    &player_bounding_box,
+                ) {
                     would_intersect_player = true;
-                    break;
                 }
-            }
-            if !would_intersect_player && selected_block == BlockId::DoorDown {
-                let placed_center_up =
-                    Vec3::new(place_x as f32, place_y as f32 + 1.0, place_z as f32);
-                let upper_sub_boxes =
-                    BlockRegistry::get_hitbox(BlockId::DoorUp).get_local_aabbs(variant);
-                for sub_box in upper_sub_boxes {
-                    let adjacent_aabb = VoxelWorld::aabb_from_min_max(
-                        placed_center_up + sub_box.min,
-                        placed_center_up + sub_box.max,
+            } else {
+                let sub_boxes = hitbox.get_local_aabbs(variant);
+                let placed_center = Vec3::new(place_x as f32, place_y as f32, place_z as f32);
+                for sub_box in sub_boxes {
+                    let other = VoxelWorld::aabb_from_min_max(
+                        placed_center + sub_box.min,
+                        placed_center + sub_box.max,
                     );
-                    if player_bounding_box.intersects(&adjacent_aabb) {
+                    if player_bounding_box.intersects(&other) {
                         would_intersect_player = true;
                         break;
                     }
@@ -429,51 +419,32 @@ impl Game {
             .inventory
             .as_ref()
             .is_some_and(|inv| inv.has_block(self.selected_slot));
+        let place_allowed = if multiblock::is_multiblock(selected_block) {
+            let origin = Vector3Int::new(place_x, place_y, place_z);
+            multiblock::all_parts_replaceable(selected_block, origin, |x, y, z| {
+                world.get_block(x, y, z)
+            })
+        } else {
+            BlockClassifier::is_replaceable(world.get_block(place_x, place_y, place_z))
+        };
         if would_intersect_player
             || selected_block == BlockId::Air
             || !has_block
-            || !BlockClassifier::is_replaceable(world.get_block(place_x, place_y, place_z))
+            || !place_allowed
         {
             return;
         }
 
         match selected_block {
-            BlockId::DoorDown => {
-                if !BlockClassifier::is_replaceable(world.get_block(place_x, place_y + 1, place_z))
-                {
-                    return;
-                }
-                let (nx, nz) = (place_hit.normal.x as f32, place_hit.normal.z as f32);
-                let door_variant = if nx > 0.5 || nx < -0.5 {
-                    0
-                } else if nz > 0.5 || nz < -0.5 {
-                    1
-                } else {
-                    let offset_x = place_hit.point.x - (place_hit.block.x as f32 + 0.5);
-                    let offset_z = place_hit.point.z - (place_hit.block.z as f32 + 0.5);
-                    if offset_x.abs() >= offset_z.abs() {
-                        0
-                    } else {
-                        1
-                    }
-                };
+            BlockId::Door => {
                 self.request_block_change(
                     place_x,
                     place_y,
                     place_z,
-                    BlockId::DoorDown,
-                    door_variant,
+                    selected_block,
+                    variant,
                     false,
                     Some(self.selected_slot),
-                );
-                self.request_block_change(
-                    place_x,
-                    place_y + 1,
-                    place_z,
-                    BlockId::DoorUp,
-                    door_variant,
-                    false,
-                    None,
                 );
             }
             BlockId::HorizontalPlate => {
@@ -623,6 +594,99 @@ impl Game {
         }
         if let Some(inv) = self.inventory.as_mut() {
             inv.consume_block(self.selected_slot); // предсказание: сервер подтвердит или откатит снапшотом
+        }
+    }
+
+    /// Валидная цель установки мультиблока под прицелом: те же проверки,
+    /// что и у ПКМ (заменяемость всех клеток, пересечение игрока, приоритет
+    /// переключения двери/покрытия). Возвращает (позиция якоря, блок, variant).
+    pub(crate) fn compute_block_preview_target(&self) -> Option<(Vector3Int, BlockId, u16)> {
+        if !self.mouse_captured || self.ecs.is_none() || self.world.is_none() {
+            return None;
+        }
+        if self.game_mode == GameMode::Spectator || self.is_holding_weapon() {
+            return None;
+        }
+        let inv = self.inventory.as_ref()?;
+        let selected_block = inv.get_block(self.selected_slot);
+        if !multiblock::is_multiblock(selected_block) || !inv.has_block(self.selected_slot) {
+            return None;
+        }
+        let world = self.world.as_ref()?;
+        let ecs = self.ecs.as_ref()?;
+        let eye = ecs.get_player_eye_position();
+        let player_input = ecs.get_player_input();
+        let player_gravity = ecs.get_player_gravity();
+        let orientation =
+            CameraSyncSystem::get_orientation(&player_input, -player_gravity.dir);
+        let aim_dir = orientation.forward;
+        let place_hit = world.raycast(eye.value, aim_dir, 6.0)?;
+        let hit_block_type =
+            world.get_block(place_hit.block.x, place_hit.block.y, place_hit.block.z);
+        // ПКМ по двери переключает её, а не ставит новый блок.
+        if BlockClassifier::is_door(hit_block_type) {
+            return None;
+        }
+        if BlockClassifier::is_cover_target(hit_block_type) {
+            let shift_held = self.is_key_pressed(winit::keyboard::KeyCode::ShiftLeft);
+            if !shift_held && !BlockClassifier::is_cover_target(selected_block) {
+                return None;
+            }
+        }
+        let place_x = place_hit.block.x + place_hit.normal.x;
+        let place_y = place_hit.block.y + place_hit.normal.y;
+        let place_z = place_hit.block.z + place_hit.normal.z;
+        let origin = Vector3Int::new(place_x, place_y, place_z);
+        let variant = multiblock::placement_variant(
+            selected_block,
+            place_hit.normal,
+            place_hit.point,
+            place_hit.block,
+        );
+        if !multiblock::all_parts_replaceable(selected_block, origin, |x, y, z| {
+            world.get_block(x, y, z)
+        }) {
+            return None;
+        }
+        let player_bounding_box = ecs.get_player_bounding_box();
+        if multiblock::intersects_box(selected_block, variant, origin, &player_bounding_box) {
+            return None;
+        }
+        Some((origin, selected_block, variant))
+    }
+
+    pub(crate) fn update_block_preview(&mut self) {
+        let target = self.compute_block_preview_target();
+        match target {
+            None => self.clear_block_preview(),
+            Some((pos, block, variant)) => {
+                let key = (pos, block, variant);
+                if self.block_preview_key == Some(key) {
+                    return;
+                }
+                let Some(renderer) = self.renderer.clone() else {
+                    return;
+                };
+                let Some(world) = self.world.clone() else {
+                    return;
+                };
+                let get_world_block = |x: i32, y: i32, z: i32| world.get_block(x, y, z);
+                let mesh =
+                    ChunkMesher::generate_block_mesh(block, variant, &get_world_block);
+                renderer.upload_block_preview(
+                    &mesh,
+                    Vec3::new(pos.x as f32, pos.y as f32, pos.z as f32),
+                );
+                self.block_preview_key = Some(key);
+            }
+        }
+    }
+
+    pub(crate) fn clear_block_preview(&mut self) {
+        if self.block_preview_key.take().is_some() {
+            if let Some(renderer) = self.renderer.as_ref() {
+                renderer.clear_block_preview();
+            }
         }
     }
 

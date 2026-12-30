@@ -44,9 +44,8 @@ pub enum BlockId {
     Root8 = 32,
     Root6 = 33,
     Root4 = 34,
-    // TODO: Добавить Мультиблоки, чтобы не было DoorUp и DoorDown, а только один тип блока, Door.
-    DoorDown = 35,
-    DoorUp = 36,
+    #[serde(alias = "DoorDown", alias = "DoorUp")]
+    Door = 35,
     Frame = 37,
     Lava = 41,
     SmallRock6 = 42,
@@ -106,8 +105,7 @@ impl BlockId {
             32 => Some(Self::Root8),
             33 => Some(Self::Root6),
             34 => Some(Self::Root4),
-            35 => Some(Self::DoorDown),
-            36 => Some(Self::DoorUp),
+            35 | 36 => Some(Self::Door),
             37 => Some(Self::Frame),
             41 => Some(Self::Lava),
             42 => Some(Self::SmallRock6),
