@@ -23,11 +23,12 @@ impl SunRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = SunShader::new(device);
 
+        // TriangleStrip: BL, BR, TL, TR. Shared edge BR–TL.
         let quad = [
             QuadVertex { pos: [-1.0, -1.0] },
             QuadVertex { pos: [1.0, -1.0] },
-            QuadVertex { pos: [1.0, 1.0] },
             QuadVertex { pos: [-1.0, 1.0] },
+            QuadVertex { pos: [1.0, 1.0] },
         ];
         let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sun quad"),

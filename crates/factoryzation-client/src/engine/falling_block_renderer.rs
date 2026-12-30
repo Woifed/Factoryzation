@@ -388,7 +388,6 @@ impl FallingBlockRenderer {
         }
         queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&self.verts));
 
-        // C#: DrawArrays(Triangles, 0, verts/12) — по12 f32 на вершину.
         let this: &'a Self = &*self;
         shader.bind_frame(pass, &this.vertex_buf);
         pass.draw(0..(this.verts.len() / crate::engine::mesh_builder::BOX_VERTEX_FLOATS) as u32, 0..1);

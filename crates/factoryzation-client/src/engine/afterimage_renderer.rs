@@ -21,11 +21,12 @@ impl AfterimageRenderer {
         let shader = AfterimageShader::new(device);
 
         // C# TriangleFan(4) → wgpu TriangleStrip(4).
+        // TriangleStrip: BL, BR, TL, TR. Shared edge BR–TL.
         let quad = [
             QuadVertex { pos: [-1.0, -1.0] },
             QuadVertex { pos: [1.0, -1.0] },
-            QuadVertex { pos: [1.0, 1.0] },
             QuadVertex { pos: [-1.0, 1.0] },
+            QuadVertex { pos: [1.0, 1.0] },
         ];
         let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("afterimage quad"),

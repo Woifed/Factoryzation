@@ -189,6 +189,11 @@ impl DroppedItemBatchRenderer {
                         bot_u[1],
                         bot_v[1],
                     );
+                    if crystal_pass {
+                        for vertex in self.verts[start_count..].chunks_exact_mut(BOX_VERTEX_FLOATS) {
+                            vertex[12..14].fill(-1.0);
+                        }
+                    }
                     bake_model_matrix(&mut self.verts, start_count, model);
                 }
             }

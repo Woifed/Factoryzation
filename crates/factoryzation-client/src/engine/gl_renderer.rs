@@ -145,7 +145,6 @@ pub struct GlRenderer {
     queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: RefCell<wgpu::SurfaceConfiguration>,
-    surface_depth: RefCell<wgpu::Texture>,
     surface_format: wgpu::TextureFormat,
 
     clear_color: RefCell<[f64; 4]>,
@@ -294,23 +293,6 @@ impl GlRenderer {
         })
     }
 
-    fn create_surface_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("surface depth"),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-    }
-
     /// C#: `Initialize(GL gl)`. В wgpu создаёт instance/surface/device и
     /// все под-рендереры.
     pub fn new(window: Arc<Window>) -> Result<Self, String> {
@@ -440,7 +422,7 @@ impl GlRenderer {
             source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
         });
         let blur_renderer = BlurRenderer::new(&device, surface_format, &blur_module);
-        let scene_fbo = SceneFbo::new(&device, 1, 1);
+        let scene_fbo = SceneFbo::new(&device, init_width as i32, init_height as i32);
         let grass_renderer = GrassRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         let mut atlas = TextureAtlas::new();
         let hud_renderer = HudRenderer::new(&device, &queue, surface_format);
@@ -483,14 +465,11 @@ impl GlRenderer {
 
         hud_renderer.initialize(&atlas, &*crystal_texture);
 
-        let surface_depth = Self::create_surface_depth(&device, init_width, init_height);
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config: RefCell::new(surface_config),
-            surface_depth: RefCell::new(surface_depth),
             surface_format,
             clear_color: RefCell::new([0.0, 0.0, 0.0, 1.0]),
             world_shader,
@@ -625,8 +604,9 @@ impl GlRenderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = self
-            .surface_depth
+            .scene_fbo
             .borrow()
+            .depth_texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
         let encoder = self
             .device
@@ -707,22 +687,14 @@ impl GlRenderer {
     pub fn resize(&self, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
-        let mut size_changed = false;
         {
             let mut config = self.surface_config.borrow_mut();
             if config.width != w || config.height != h {
                 config.width = w;
                 config.height = h;
                 self.surface.configure(&self.device, &config);
-                size_changed = true;
             }
         }
-        if size_changed {
-            *self.surface_depth.borrow_mut() = Self::create_surface_depth(&self.device, w, h);
-        }
-        // SceneFbo инициализируется в `new` размером 1x1 и должен быть
-        // приведён к размеру окна даже если surface config уже совпадает
-        // (первый вызов resize идёт с тем же размером, что и в new).
         self.scene_fbo
             .borrow_mut()
             .initialize(&self.device, w as i32, h as i32);

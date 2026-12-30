@@ -1,13 +1,13 @@
 use glam::Mat4;
 
-/// Вершинный формат простых боксов: pos(3) + normal(3) + color(4) + uv(2)
-/// = 12 f32 (аналог вершинного потока `MeshBuilder` из C#).
-pub const BOX_VERTEX_FLOATS: usize = 12;
+/// World pipeline: position, normal, color, AO, UV, UV2.
+pub const BOX_VERTEX_FLOATS: usize = 14;
+const _: () = assert!(BOX_VERTEX_FLOATS * 4 == factoryzation_common::world::vertex::STRIDE as usize);
 
 #[inline]
 fn push(verts: &mut Vec<f32>, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) {
     verts.extend_from_slice(&[
-        p[0], p[1], p[2], n[0], n[1], n[2], 1.0, 1.0, 1.0, 1.0, uv[0], uv[1],
+        p[0], p[1], p[2], n[0], n[1], n[2], 1.0, 1.0, 1.0, 1.0, uv[0], uv[1], 0.0, 0.0,
     ]);
 }
 
@@ -38,19 +38,19 @@ pub fn append_box_verts(
 
     // Верх (+Y)
     push(verts, [x0, y1, z0], [0.0, 1.0, 0.0], [top_u_min, top_v_min]);
+    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [top_u_max, top_v_max]);
     push(verts, [x1, y1, z0], [0.0, 1.0, 0.0], [top_u_max, top_v_min]);
-    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [top_u_max, top_v_max]);
     push(verts, [x0, y1, z0], [0.0, 1.0, 0.0], [top_u_min, top_v_min]);
-    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [top_u_max, top_v_max]);
     push(verts, [x0, y1, z1], [0.0, 1.0, 0.0], [top_u_min, top_v_max]);
+    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [top_u_max, top_v_max]);
 
     // Низ (-Y)
     push(verts, [x0, y0, z0], [0.0, -1.0, 0.0], [bot_u_min, bot_v_min]);
-    push(verts, [x1, y0, z1], [0.0, -1.0, 0.0], [bot_u_max, bot_v_max]);
     push(verts, [x1, y0, z0], [0.0, -1.0, 0.0], [bot_u_max, bot_v_min]);
-    push(verts, [x0, y0, z0], [0.0, -1.0, 0.0], [bot_u_min, bot_v_min]);
-    push(verts, [x0, y0, z1], [0.0, -1.0, 0.0], [bot_u_min, bot_v_max]);
     push(verts, [x1, y0, z1], [0.0, -1.0, 0.0], [bot_u_max, bot_v_max]);
+    push(verts, [x0, y0, z0], [0.0, -1.0, 0.0], [bot_u_min, bot_v_min]);
+    push(verts, [x1, y0, z1], [0.0, -1.0, 0.0], [bot_u_max, bot_v_max]);
+    push(verts, [x0, y0, z1], [0.0, -1.0, 0.0], [bot_u_min, bot_v_max]);
 
     // +Z
     push(verts, [x0, y0, z1], [0.0, 0.0, 1.0], [side_u_min, side_v_max]);
@@ -109,18 +109,18 @@ pub fn append_box_verts_tiled(
 
     // Верх (+Y) / низ (-Y): UV по XZ.
     push(verts, [x0, y1, z0], [0.0, 1.0, 0.0], [ux(x0), vz(z0)]);
+    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [ux(x1), vz(z1)]);
     push(verts, [x1, y1, z0], [0.0, 1.0, 0.0], [ux(x1), vz(z0)]);
-    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [ux(x1), vz(z1)]);
     push(verts, [x0, y1, z0], [0.0, 1.0, 0.0], [ux(x0), vz(z0)]);
-    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [ux(x1), vz(z1)]);
     push(verts, [x0, y1, z1], [0.0, 1.0, 0.0], [ux(x0), vz(z1)]);
+    push(verts, [x1, y1, z1], [0.0, 1.0, 0.0], [ux(x1), vz(z1)]);
 
     push(verts, [x0, y0, z0], [0.0, -1.0, 0.0], [ux(x0), vz(z0)]);
-    push(verts, [x1, y0, z1], [0.0, -1.0, 0.0], [ux(x1), vz(z1)]);
     push(verts, [x1, y0, z0], [0.0, -1.0, 0.0], [ux(x1), vz(z0)]);
-    push(verts, [x0, y0, z0], [0.0, -1.0, 0.0], [ux(x0), vz(z0)]);
-    push(verts, [x0, y0, z1], [0.0, -1.0, 0.0], [ux(x0), vz(z1)]);
     push(verts, [x1, y0, z1], [0.0, -1.0, 0.0], [ux(x1), vz(z1)]);
+    push(verts, [x0, y0, z0], [0.0, -1.0, 0.0], [ux(x0), vz(z0)]);
+    push(verts, [x1, y0, z1], [0.0, -1.0, 0.0], [ux(x1), vz(z1)]);
+    push(verts, [x0, y0, z1], [0.0, -1.0, 0.0], [ux(x0), vz(z1)]);
 
     // ±Z: UV по XY.
     push(verts, [x0, y0, z1], [0.0, 0.0, 1.0], [ux(x0), vy(y0)]);
