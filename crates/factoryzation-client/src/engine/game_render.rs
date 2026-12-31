@@ -636,13 +636,42 @@ impl Game {
                 aspect_ratio,
             );
 
-            // Трассеры, порталы, оружие.
+            // Трассеры и порталы.
             if let Some(tracer) = tracer_opt.as_deref_mut() {
                 tracer.render(&mut pass, view_proj);
             }
             if let Some(portal) = portal_opt.as_deref_mut() {
                 portal.render(&mut pass, view_proj);
             }
+        }
+
+        // Оружие рисуется отдельным pass'ом с очисткой depth-буфера (как
+        // glClear(DepthBufferBit) перед оружием в C#), чтобы мир не перекрывал
+        // модель от первого лица.
+        {
+            let mut pass = frame
+                .encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("weapon pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &frame.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &frame.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
             if let Some(weapon) = weapon_opt.as_deref_mut() {
                 weapon.render(&mut pass, matrices.projection);
             }

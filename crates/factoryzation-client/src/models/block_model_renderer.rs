@@ -14,6 +14,7 @@ use super::abstractions::IMeshBuilder;
 use super::bb_mesh_builder::BbMeshBuilder;
 use super::bb_model_loader::BbModelLoader;
 use super::model_cache::ModelCache;
+use super::model_texture::register_model_texture;
 
 use factoryzation_engine::rendering::ModelTextureRegistry;
 
@@ -508,29 +509,7 @@ impl BlockModelRenderer {
         }
         let center = (min + max) * 0.5;
 
-        let mut texture_name = model.name.clone();
-        if model.has_external_texture {
-            if let Some(file_path) = &model.texture_file_path {
-                if !file_path.is_empty() {
-                    texture_name = file_path.clone();
-                    self.texture_registry.register_texture(
-                        &texture_name,
-                        file_path,
-                        model.texture_width.max(0) as u32,
-                        model.texture_height.max(0) as u32,
-                    );
-                }
-            }
-        } else if let Some(data) = &model.texture_data {
-            if !data.is_empty() {
-                self.texture_registry.register_texture_data(
-                    &texture_name,
-                    data.clone(),
-                    model.texture_width.max(0) as u32,
-                    model.texture_height.max(0) as u32,
-                );
-            }
-        }
+        let texture_name = register_model_texture(&self.texture_registry, &model);
 
         self.block_texture_names.insert(block_id, texture_name.clone());
         self.model_info.insert(

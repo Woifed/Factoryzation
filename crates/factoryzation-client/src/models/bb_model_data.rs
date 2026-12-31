@@ -16,6 +16,34 @@ pub struct BbModelData {
     pub bones: Vec<BbBone>,
     pub root_group_uuids: Vec<String>,
     pub animations: HashMap<String, BbAnimationData>,
+    /// Имена анимаций в порядке из JSON (как `Dictionary` в C# сохраняет
+    /// порядок вставки). Нужен для детерминированного `FindAnimation`.
+    pub animation_order: Vec<String>,
+}
+
+impl BbModelData {
+    /// Имена анимаций в порядке вставки; для вручную собранных моделей без
+    /// `animation_order` — отсортированный список ключей.
+    pub fn ordered_animation_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::with_capacity(self.animations.len());
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for name in &self.animation_order {
+            if self.animations.contains_key(name) && seen.insert(name.as_str()) {
+                names.push(name.as_str());
+            }
+        }
+        if names.len() < self.animations.len() {
+            let mut rest: Vec<&str> = self
+                .animations
+                .keys()
+                .map(|s| s.as_str())
+                .filter(|name| !seen.contains(name))
+                .collect();
+            rest.sort_unstable();
+            names.extend(rest);
+        }
+        names
+    }
 }
 
 /// Кубический элемент модели.

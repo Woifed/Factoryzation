@@ -19,6 +19,7 @@ const WALL_RUN_FOV_BUFFER_DURATION: f32 = 1.0;
 const WALL_RUN_TILT_DEGREES: f32 = 12.0;
 const TILT_SMOOTH_IN: f32 = 8.0;
 const TILT_SMOOTH_OUT: f32 = 5.0;
+const AIM_FOV_MULTIPLIER: f32 = 0.8;
 
 /// Р‘Р°Р·РѕРІС‹Р№ FOV (Р°С‚РѕРјР°СЂРЅРѕ, С‚.Рє. РјРµРЅСЏРµС‚СЃСЏ РёР· РЅР°СЃС‚СЂРѕРµРє/UI).
 static BASE_FOV_BITS: AtomicU32 = AtomicU32::new(70f32.to_bits());
@@ -107,6 +108,8 @@ pub fn update(world: &mut archetypes::World, dt: f32, aspect_ratio: f32) {
             base_fov() + WALL_RUN_FOV_BOOST
         } else if parkour.is_sprinting {
             base_fov() + SPRINT_FOV_BOOST
+        } else if aim_active() {
+            base_fov() * AIM_FOV_MULTIPLIER
         } else {
             base_fov()
         };

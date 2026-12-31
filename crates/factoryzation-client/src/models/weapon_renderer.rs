@@ -15,6 +15,7 @@ use super::bb_skeletal_animator::BbSkeletalAnimator;
 use super::block_model_renderer::{ItemPipeline, ModelUniform};
 use super::model_cache::ModelCache;
 use super::model_offset::ModelOffset;
+use super::model_texture::register_model_texture;
 
 use factoryzation_engine::rendering::ModelTextureRegistry;
 
@@ -141,29 +142,7 @@ impl WeaponRenderer {
 
         let anim_player = BbAnimationPlayer::from_arc(Arc::clone(&model));
 
-        let mut texture_name = model.name.clone();
-        if model.has_external_texture {
-            if let Some(file_path) = &model.texture_file_path {
-                if !file_path.is_empty() {
-                    texture_name = file_path.clone();
-                    self.texture_registry.register_texture(
-                        &texture_name,
-                        file_path,
-                        model.texture_width.max(0) as u32,
-                        model.texture_height.max(0) as u32,
-                    );
-                }
-            }
-        } else if let Some(data) = &model.texture_data {
-            if !data.is_empty() {
-                self.texture_registry.register_texture_data(
-                    &texture_name,
-                    data.clone(),
-                    model.texture_width.max(0) as u32,
-                    model.texture_height.max(0) as u32,
-                );
-            }
-        }
+        let texture_name = register_model_texture(&self.texture_registry, &model);
 
         self.weapon_texture_names.insert(item_id, texture_name.clone());
         self.upload_mesh(item_id, &mesh);
@@ -442,7 +421,14 @@ impl WeaponRenderer {
             && !self.is_taking
             && !self.is_hiding
         {
-            play_rest(model, player, self.is_aiming, self.is_shooting, self.is_reloading, self.is_inspecting);
+            play_rest(
+                model,
+                player,
+                self.is_aiming,
+                self.is_shooting,
+                self.is_reloading,
+                self.is_inspecting,
+            );
         }
     }
 
@@ -669,23 +655,24 @@ impl WeaponRenderer {
 }
 
 fn find_idle_animation(model: &BbModelData) -> Option<String> {
-    for name in model.animations.keys() {
+    let names = model.ordered_animation_names();
+    for &name in &names {
         if name.contains("idle") && !name.contains("shoot") && !name.contains("reload") {
-            return Some(name.clone());
+            return Some(name.to_string());
         }
     }
-    model.animations.keys().next().cloned()
+    names.first().map(|name| (*name).to_string())
 }
 
 fn find_animation(model: &BbModelData, keyword: &str) -> Option<String> {
     let mut contains_match: Option<String> = None;
-    for name in model.animations.keys() {
+    for name in model.ordered_animation_names() {
         let norm = normalize_animation_name(name);
         if norm == keyword {
-            return Some(name.clone());
+            return Some(name.to_string());
         }
         if contains_match.is_none() && norm.contains(keyword) {
-            contains_match = Some(name.clone());
+            contains_match = Some(name.to_string());
         }
     }
     contains_match
@@ -715,5 +702,66 @@ fn play_rest(
         if let Some(idle) = find_idle_animation(model) {
             player.play(&idle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_mp5() -> BbModelData {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../legacy-csharp/src/Factoryzation.Client/Models/mp5_bb.bbmodel");
+        let json = std::fs::read_to_string(&path).expect("read mp5");
+        BbModelLoader::parse_json(&json, -1)
+    }
+
+    #[test]
+    fn mp5_shoot_animation_selection_is_deterministic() {
+        let model = load_mp5();
+
+        // C# Dictionary enumerates in insertion order: idle_shoot is declared
+        // before aim_shoot, so a normal (non-aimed) shot must pick idle_shoot.
+        // Rust HashMap iteration order used to pick aim_shoot ~randomly, which
+        // visibly moved the weapon to the aimed/left pose when firing.
+        for _ in 0..32 {
+            let shoot = find_animation(&model, "shoot").expect("shoot animation");
+            assert_eq!(normalize_animation_name(&shoot), "idle_shoot", "got {shoot}");
+
+            let aim_shoot = find_animation(&model, "aim_shoot").expect("aim_shoot animation");
+            assert_eq!(normalize_animation_name(&aim_shoot), "aim_shoot");
+
+            let aim = find_animation(&model, "aim").expect("aim animation");
+            assert_eq!(normalize_animation_name(&aim), "aim");
+
+            let idle = find_idle_animation(&model).expect("idle animation");
+            assert_eq!(normalize_animation_name(&idle), "idle");
+        }
+    }
+
+    #[test]
+    fn animation_order_falls_back_to_sorted_names_for_manual_models() {
+        let mut animations = HashMap::new();
+        for name in ["z.aim_shoot", "a.idle_shoot"] {
+            animations.insert(
+                name.to_string(),
+                super::super::bb_model_data::BbAnimationData {
+                    name: name.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+        let model = BbModelData {
+            animations,
+            ..Default::default()
+        };
+        // Без animation_order порядок детерминированный (сортировка), а не
+        // случайный порядок HashMap.
+        let names = model.ordered_animation_names();
+        assert_eq!(names, vec!["a.idle_shoot", "z.aim_shoot"]);
+        assert_eq!(
+            find_animation(&model, "shoot").as_deref(),
+            Some("a.idle_shoot")
+        );
     }
 }

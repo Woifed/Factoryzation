@@ -11,6 +11,7 @@ pub mod block_model_renderer;
 pub mod dropped_item_renderer;
 pub mod model_cache;
 pub mod model_offset;
+pub mod model_texture;
 pub mod portal_renderer;
 pub mod tracer_renderer;
 pub mod weapon_renderer;

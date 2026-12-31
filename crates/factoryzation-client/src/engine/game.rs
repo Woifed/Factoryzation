@@ -884,9 +884,9 @@ impl Game {
         self.open_scroll_offset = 0;
 
         if let Some(weapon) = self.weapon_renderer.as_mut() {
-            weapon.load_weapon(ItemId::MP5, "Models/mp5_bb.bbmodel", 0);
-            weapon.load_weapon(ItemId::Spear, "Models/Spear.bbmodel", 0);
-            weapon.load_weapon(ItemId::PortalGun, "Models/Spear.bbmodel", 0);
+            weapon.load_weapon(ItemId::MP5, "Models/mp5_bb.bbmodel", -1);
+            weapon.load_weapon(ItemId::Spear, "Models/Spear.bbmodel", -1);
+            weapon.load_weapon(ItemId::PortalGun, "Models/Spear.bbmodel", -1);
             weapon.set_weapon_offset(
                 ItemId::MP5,
                 crate::models::ModelOffset {

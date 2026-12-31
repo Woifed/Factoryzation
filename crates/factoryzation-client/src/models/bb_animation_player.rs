@@ -519,3 +519,163 @@ fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
         + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
         + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kf(time: f32, interp: &str, value: Vec3) -> BbKeyframe {
+        BbKeyframe {
+            channel: "position".to_string(),
+            time,
+            interpolation: interp.to_string(),
+            value: Some(value),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn evaluate_channel_linear_and_step() {
+        let linear = vec![kf(0.0, "linear", Vec3::ZERO), kf(1.0, "linear", Vec3::splat(10.0))];
+        assert_eq!(evaluate_channel(&linear, 0.5), Vec3::splat(5.0));
+
+        let step = vec![kf(0.0, "step", Vec3::ZERO), kf(1.0, "step", Vec3::splat(10.0))];
+        assert_eq!(evaluate_channel(&step, 0.5), Vec3::ZERO);
+        assert_eq!(evaluate_channel(&step, 1.0), Vec3::splat(10.0));
+    }
+
+    #[test]
+    fn evaluate_channel_bezier_and_catmullrom() {
+        let mut bez_prev = kf(0.0, "bezier", Vec3::ZERO);
+        bez_prev.bezier_right_time = Vec3::splat(1.0 / 3.0);
+        bez_prev.bezier_right = Vec3::splat(10.0 / 3.0);
+        let mut bez_next = kf(1.0, "linear", Vec3::splat(10.0));
+        bez_next.bezier_left_time = Vec3::splat(2.0 / 3.0);
+        bez_next.bezier_left = Vec3::splat(-10.0 / 3.0);
+        let bezier = vec![bez_prev, bez_next];
+        let at_half = evaluate_channel(&bezier, 0.5);
+        assert!((at_half - Vec3::splat(5.0)).length() < 1e-2, "got {at_half:?}");
+
+        let catmull = vec![
+            kf(0.0, "catmullrom", Vec3::ZERO),
+            kf(1.0, "catmullrom", Vec3::splat(10.0)),
+            kf(2.0, "catmullrom", Vec3::splat(20.0)),
+            kf(3.0, "catmullrom", Vec3::splat(30.0)),
+        ];
+        let at_mid = evaluate_channel(&catmull, 1.5);
+        assert!((at_mid - Vec3::splat(15.0)).length() < 1e-4, "got {at_mid:?}");
+    }
+
+    #[test]
+    fn bone_world_transforms_follow_csharp_matrix_semantics() {
+        use super::super::bb_model_data::BbAnimatorData;
+
+        let root = BbBone {
+            uuid: "root".into(),
+            name: "root".into(),
+            children_uuids: vec!["child".into()],
+            ..Default::default()
+        };
+        let child = BbBone {
+            uuid: "child".into(),
+            name: "child".into(),
+            origin: Vec3::new(16.0, 0.0, 0.0),
+            parent_uuid: Some("root".into()),
+            ..Default::default()
+        };
+
+        let mut animators = HashMap::new();
+        animators.insert(
+            "root".to_string(),
+            BbAnimatorData {
+                name: "root".into(),
+                type_: "bone".into(),
+                keyframes: vec![
+                    kf_with_channel("rotation", 0.0, "linear", Vec3::ZERO),
+                    kf_with_channel("rotation", 1.0, "linear", Vec3::new(0.0, 90.0, 0.0)),
+                ],
+            },
+        );
+        animators.insert(
+            "child".to_string(),
+            BbAnimatorData {
+                name: "child".into(),
+                type_: "bone".into(),
+                keyframes: vec![
+                    kf_with_channel("position", 0.0, "step", Vec3::ZERO),
+                    kf_with_channel("position", 1.0, "step", Vec3::new(0.0, 16.0, 0.0)),
+                ],
+            },
+        );
+        let mut animations = HashMap::new();
+        animations.insert(
+            "test".to_string(),
+            BbAnimationData {
+                name: "test".into(),
+                length: 2.0,
+                loop_mode: "loop".into(),
+                animators,
+                ..Default::default()
+            },
+        );
+        let model = BbModelData {
+            bones: vec![root, child],
+            animations,
+            animation_order: vec!["test".into()],
+            ..Default::default()
+        };
+
+        let mut player = BbAnimationPlayer::new(model);
+        // Rest pose: child bone origin is (16,0,0) model units = (1,0,0).
+        let rest_child = player.animated_world_transforms["child"];
+        assert!((rest_child.transform_point3(Vec3::ZERO) - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-5);
+
+        player.play("test");
+        player.update(1.0);
+
+        // Root: rotation Y 90 deg (column-vector glam) maps +X -> -Z.
+        let root_world = player.animated_world_transforms["root"];
+        assert!((root_world.transform_point3(Vec3::X) - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+
+        // Child local translation = bone origin (1,0,0) + animation position
+        // (0,16,0)/16 = (1,1,0), then parent rotation Y 90 deg applies:
+        // (0,0,0) -> (1,1,0) -> (0,1,-1).
+        let child_world = player.animated_world_transforms["child"];
+        let p = child_world.transform_point3(Vec3::ZERO);
+        assert!((p - Vec3::new(0.0, 1.0, -1.0)).length() < 1e-5, "got {p:?}");
+        let p = child_world.transform_point3(Vec3::Z);
+        assert!((p - Vec3::new(1.0, 1.0, -1.0)).length() < 1e-5, "got {p:?}");
+    }
+
+    fn kf_with_channel(channel: &str, time: f32, interp: &str, value: Vec3) -> BbKeyframe {
+        BbKeyframe {
+            channel: channel.to_string(),
+            time,
+            interpolation: interp.to_string(),
+            value: Some(value),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn animation_hold_mode_clamps_time() {
+        let mut animations = HashMap::new();
+        animations.insert(
+            "hold".to_string(),
+            BbAnimationData {
+                name: "hold".to_string(),
+                length: 1.0,
+                loop_mode: "hold".to_string(),
+                ..Default::default()
+            },
+        );
+        let model = BbModelData {
+            animations,
+            ..Default::default()
+        };
+        let mut player = BbAnimationPlayer::new(model);
+        player.play("hold");
+        player.update(2.5);
+        assert_eq!(player.time(), 1.0);
+    }
+}

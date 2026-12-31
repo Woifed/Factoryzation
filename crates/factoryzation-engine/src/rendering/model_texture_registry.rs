@@ -48,6 +48,11 @@ impl ModelTextureRegistry {
         }
     }
 
+    /// Возвращает зарегистрированные метаданные текстуры (для диагностики/тестов).
+    pub fn texture_info(&self, name: &str) -> Option<ModelTextureInfo> {
+        self.infos.borrow().get(&normalize(name)).cloned()
+    }
+
     /// Регистрирует внешнюю текстуру по пути к файлу.
     pub fn register_texture(&self, name: &str, file_path: &str, width: u32, height: u32) {
         let key = normalize(name);
@@ -101,14 +106,9 @@ impl ModelTextureRegistry {
         }
         let info = self.infos.borrow().get(&key).cloned();
         let loaded = match info {
-            Some(info) if info.is_external_file => {
-                let path = info.file_path.unwrap_or_default();
-                self.load_from_file(device, queue, &path)
-            }
-            Some(info) => {
-                let data = info.embedded_data.unwrap_or_default();
-                self.load_from_data(device, queue, &data)
-            }
+            Some(info) => self
+                .load_from_info(device, queue, &info)
+                .unwrap_or_else(|| self.create_fallback(device, queue)),
             None => self.create_fallback(device, queue),
         };
         let view = loaded.view.clone();
@@ -137,32 +137,46 @@ impl ModelTextureRegistry {
             return Some(t.view.clone());
         }
         let info = self.infos.borrow().get(&key)?.clone();
-        let loaded = if info.is_external_file {
-            let path = info.file_path.unwrap_or_default();
-            self.load_from_file(device, queue, &path)
-        } else {
-            let data = info.embedded_data.unwrap_or_default();
-            self.load_from_data(device, queue, &data)
-        };
-        let view = loaded.view.clone();
+        let loaded = self
+            .load_from_info(device, queue, &info)
+            .unwrap_or_else(|| self.create_fallback(device, queue));
         Some(self.textures.borrow_mut().entry(key).or_insert(loaded).view.clone())
     }
 
-    fn load_from_file(&self, device: &Device, queue: &Queue, file_path: &str) -> LoadedTexture {
-        let full_path = ResourceLocator::resolve(file_path);
-        let png = std::fs::read(&full_path)
-            .unwrap_or_else(|e| panic!("ModelTextureRegistry: cannot read {:?}: {e}", full_path));
+    /// Загружает текстуру по метаданным: сначала пробует внешний файл (если
+    /// он задан и реально существует), затем встроенные PNG-данные, затем
+    /// возвращает `None` (вызывающий код подставит fallback).
+    fn load_from_info(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        info: &ModelTextureInfo,
+    ) -> Option<LoadedTexture> {
+        if let Some(path) = info.file_path.as_deref() {
+            if !path.is_empty() {
+                if let Some(loaded) = self.load_from_file(device, queue, path) {
+                    return Some(loaded);
+                }
+            }
+        }
+        if let Some(data) = info.embedded_data.as_deref() {
+            if !data.is_empty() {
+                if let Some(loaded) = self.upload_rgba(device, queue, data) {
+                    return Some(loaded);
+                }
+            }
+        }
+        None
+    }
+
+    fn load_from_file(&self, device: &Device, queue: &Queue, file_path: &str) -> Option<LoadedTexture> {
+        let full_path = ResourceLocator::try_resolve(file_path)?;
+        let png = std::fs::read(&full_path).ok()?;
         self.upload_rgba(device, queue, &png)
     }
 
-    fn load_from_data(&self, device: &Device, queue: &Queue, png_data: &[u8]) -> LoadedTexture {
-        self.upload_rgba(device, queue, png_data)
-    }
-
-    fn upload_rgba(&self, device: &Device, queue: &Queue, png_data: &[u8]) -> LoadedTexture {
-        let image = image::load_from_memory(png_data)
-            .expect("ModelTextureRegistry: failed to decode image")
-            .to_rgba8();
+    fn upload_rgba(&self, device: &Device, queue: &Queue, png_data: &[u8]) -> Option<LoadedTexture> {
+        let image = image::load_from_memory(png_data).ok()?.to_rgba8();
         let (width, height) = image.dimensions();
 
         let texture = device.create_texture(&TextureDescriptor {
@@ -201,7 +215,7 @@ impl ModelTextureRegistry {
         );
 
         let view = Arc::new(texture.create_view(&Default::default()));
-        LoadedTexture { texture, view }
+        Some(LoadedTexture { texture, view })
     }
 
     fn create_fallback(&self, device: &Device, queue: &Queue) -> LoadedTexture {

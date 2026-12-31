@@ -17,20 +17,10 @@ impl BbModelLoader {
     pub fn new() -> Self {
         Self
     }
-}
 
-impl Default for BbModelLoader {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl IModelLoader for BbModelLoader {
-    fn load_with_root_group(&self, path: &str, root_group_index: i32) -> BbModelData {
-        let full_path: PathBuf = factoryzation_engine::ResourceLocator::resolve(path);
-        let json = std::fs::read_to_string(&full_path)
-            .unwrap_or_else(|e| panic!("read {:?}: {e}", full_path));
-        let root: Value = serde_json::from_str(&json).expect("parse bbmodel json");
+    /// Разбирает уже прочитанный JSON bbmodel (без обращения к диску).
+    pub fn parse_json(json: &str, root_group_index: i32) -> BbModelData {
+        let root: Value = serde_json::from_str(json).expect("parse bbmodel json");
 
         let mut model = BbModelData {
             name: as_str(root.get("name"), "").to_string(),
@@ -82,6 +72,21 @@ impl IModelLoader for BbModelLoader {
         parse_animations(&root, &mut model, &bone_uuid_to_index);
 
         model
+    }
+}
+
+impl Default for BbModelLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IModelLoader for BbModelLoader {
+    fn load_with_root_group(&self, path: &str, root_group_index: i32) -> BbModelData {
+        let full_path: PathBuf = factoryzation_engine::ResourceLocator::resolve(path);
+        let json = std::fs::read_to_string(&full_path)
+            .unwrap_or_else(|e| panic!("read {:?}: {e}", full_path));
+        Self::parse_json(&json, root_group_index)
     }
 }
 
@@ -227,7 +232,11 @@ fn parse_animations(root: &Value, model: &mut BbModelData, bone_uuid_to_index: &
     };
     for anim in animations {
         if let Some(a) = parse_animation(anim, bone_uuid_to_index) {
-            model.animations.insert(a.name.clone(), a);
+            let name = a.name.clone();
+            model.animations.insert(name.clone(), a);
+            if !model.animation_order.contains(&name) {
+                model.animation_order.push(name);
+            }
         }
     }
 }
