@@ -1,7 +1,7 @@
 #![allow(dead_code, unused_variables, clippy::too_many_arguments)]
-// Перенос `Engine/Game.Input.cs` — обработчики ввода. В winit события
-// приходят в event-loop (см. `Game::run`), состояние клавиш хранится в
-// `keys_down`/`mouse_buttons_down`.
+// Обработчики ввода winit. Пока WebView-оверлей видим (меню, пауза, настройки,
+// инвентарь), ввод идёт в React; winit остаётся fallback для геймплея и
+// системных клавиш (F9/F11), когда оверлей скрыт.
 
 use glam::Vec2;
 
@@ -19,8 +19,8 @@ impl Game {
     pub(crate) fn on_key_down(&mut self, key: KeyCode) {
         self.keys_down.insert(key);
 
-        if self.menu.is_some() {
-            self.game_state = self.menu.as_ref().unwrap().state;
+        if let Some(menu) = self.menu.as_ref() {
+            self.game_state = menu.state;
         }
         if key == KeyCode::F9 {
             if self.profiler.enabled() {
@@ -31,74 +31,19 @@ impl Game {
                 println!("[Profiler] enabled.");
             }
         }
+        if key == KeyCode::F11 {
+            self.toggle_fullscreen();
+            return;
+        }
+        if self.ui_visible() {
+            if key == KeyCode::Escape {
+                crate::engine::ui_actions::handle_escape(self);
+            }
+            return;
+        }
         if self.game_state != GameState::Playing {
-            if key == KeyCode::Escape
-                && self.game_state == GameState::WorldSelect
-                && self.menu.is_some()
-                && self.menu.as_mut().unwrap().cancel_pending_delete()
-            {
-                // Окно подтверждения удаления закрыто — остаёмся на экране
-                // выбора мира.
-            } else if key == KeyCode::Escape
-                && matches!(
-                    self.game_state,
-                    GameState::CreateWorld | GameState::WorldSelect | GameState::MultiplayerConnect
-                )
-            {
-                self.game_state = GameState::MainMenu;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::MainMenu;
-                }
-            }
-            if key == KeyCode::Escape && self.game_state == GameState::Settings {
-                self.game_state = GameState::Paused;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::Paused;
-                }
-            }
-            if key == KeyCode::Escape && self.game_state == GameState::Paused {
-                self.game_state = GameState::Playing;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::Playing;
-                }
-                self.capture_mouse();
-            }
-            if self.game_state == GameState::MultiplayerConnect
-                && self.menu.is_some()
-                && key == KeyCode::Backspace
-            {
-                let menu = self.menu.as_mut().unwrap();
-                if menu.connect_ip_focused && !menu.connect_ip.is_empty() {
-                    menu.connect_ip.pop();
-                } else if menu.connect_port_focused && !menu.connect_port.is_empty() {
-                    menu.connect_port.pop();
-                }
-            }
-            if self.game_state == GameState::CreateWorld
-                && self.menu.is_some()
-                && self.menu.as_ref().unwrap().seed_focused
-            {
-                let menu = self.menu.as_mut().unwrap();
-                if key == KeyCode::Backspace && !menu.seed_input.is_empty() {
-                    menu.seed_input.pop();
-                    menu.apply_seed_input();
-                } else if key == KeyCode::Enter || key == KeyCode::NumpadEnter {
-                    menu.apply_seed_input();
-                    menu.seed_focused = false;
-                }
-            }
-            if self.game_state == GameState::CreateWorld
-                && self.menu.is_some()
-                && self.menu.as_ref().unwrap().name_focused
-            {
-                let menu = self.menu.as_mut().unwrap();
-                if key == KeyCode::Backspace && !menu.name_input.is_empty() {
-                    menu.name_input.pop();
-                } else if key == KeyCode::Enter || key == KeyCode::NumpadEnter {
-                    menu.apply_name_input();
-                    menu.name_input = menu.world_name.clone();
-                    menu.name_focused = false;
-                }
+            if key == KeyCode::Escape {
+                crate::engine::ui_actions::handle_escape(self);
             }
             return;
         }
@@ -204,42 +149,14 @@ impl Game {
             }
             return;
         }
+        if key == KeyCode::Escape {
+            crate::engine::ui_actions::handle_escape(self);
+            return;
+        }
 
         match key {
-            KeyCode::Escape => {
-                if self.inventory_open {
-                    self.cancel_drag();
-                    if let Some(inv) = self.inventory.as_mut() {
-                        inv.drop_held();
-                    }
-                    self.inventory_open = false;
-                    self.capture_mouse();
-                } else if self.game_state == GameState::Paused {
-                    self.game_state = GameState::Playing;
-                    if let Some(menu) = self.menu.as_mut() {
-                        menu.state = GameState::Playing;
-                    }
-                    self.capture_mouse();
-                } else {
-                    self.game_state = GameState::Paused;
-                    if let Some(menu) = self.menu.as_mut() {
-                        menu.state = GameState::Paused;
-                    }
-                    self.release_mouse();
-                }
-                return;
-            }
             KeyCode::KeyE => {
-                self.inventory_open = !self.inventory_open;
-                if self.inventory_open {
-                    self.release_mouse();
-                    return;
-                }
-                self.cancel_drag();
-                if let Some(inv) = self.inventory.as_mut() {
-                    inv.drop_held();
-                }
-                self.capture_mouse();
+                self.toggle_inventory();
                 return;
             }
             KeyCode::KeyQ => {
@@ -247,9 +164,6 @@ impl Game {
                 return;
             }
             _ => {}
-        }
-        if self.inventory_open {
-            return;
         }
         if key == KeyCode::F1 {
             self.mouse_captured = !self.mouse_captured;
@@ -259,16 +173,11 @@ impl Game {
                 self.release_mouse();
             }
         }
-        if key == KeyCode::F11 {
-            self.toggle_fullscreen();
-        }
         match key {
             KeyCode::F3 => {
                 if self.is_key_pressed(KeyCode::KeyV) {
                     // F3+V (wireframe) доступно только в креативе.
-                    if self.game_mode != GameMode::Creative {
-                        // break
-                    } else {
+                    if self.game_mode == GameMode::Creative {
                         self.wireframe_mode = !self.wireframe_mode;
                         let mode = self.wireframe_mode;
                         if let Some(r) = self.renderer.as_ref() {
@@ -334,6 +243,9 @@ impl Game {
     }
 
     pub(crate) fn on_key_char(&mut self, c: char) {
+        if self.ui_visible() {
+            return;
+        }
         if self.game_state == GameState::Playing && self.chat.is_open() {
             if self.chat_suppress_next_char {
                 self.chat_suppress_next_char = false;
@@ -343,33 +255,6 @@ impl Game {
                 self.chat_history_index = -1;
                 self.chat_player_typing = true;
             }
-        } else if self.game_state == GameState::MultiplayerConnect && self.menu.is_some() {
-            if c >= ' ' {
-                let menu = self.menu.as_mut().unwrap();
-                if menu.connect_ip_focused {
-                    menu.connect_ip.push(c);
-                } else if menu.connect_port_focused {
-                    menu.connect_port.push(c);
-                }
-            }
-        } else if self.game_state == GameState::CreateWorld
-            && self.menu.is_some()
-            && self.menu.as_ref().unwrap().seed_focused
-        {
-            if (c.is_ascii_digit() || c == '-') && self.menu.as_ref().unwrap().seed_input.len() < 12
-            {
-                let menu = self.menu.as_mut().unwrap();
-                menu.seed_input.push(c);
-                menu.apply_seed_input();
-            }
-        } else if self.game_state == GameState::CreateWorld
-            && self.menu.is_some()
-            && self.menu.as_ref().unwrap().name_focused
-        {
-            if c >= ' ' && self.menu.as_ref().unwrap().name_input.len() < 24 {
-                let menu = self.menu.as_mut().unwrap();
-                menu.name_input.push(c);
-            }
         }
     }
 
@@ -377,229 +262,22 @@ impl Game {
 
     pub(crate) fn on_mouse_down(&mut self, button: winit::event::MouseButton) {
         self.mouse_buttons_down.insert(button);
-        if self.menu.is_some() {
-            self.game_state = self.menu.as_ref().unwrap().state;
+        if let Some(menu) = self.menu.as_ref() {
+            self.game_state = menu.state;
         }
-        if self.game_state != GameState::Playing {
-            if button != winit::event::MouseButton::Left {
-                return;
-            }
-            let position = self.last_mouse_pos;
-            let (win_w, win_h) = self.window_size();
-            if let Some(menu) = self.menu.as_mut() {
-                menu.handle_mouse_down(position.x, position.y, win_w, win_h);
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().quit_requested {
-                self.quit_requested = true;
-                return;
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().start_game_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.start_game_requested = false;
-                }
-                let seed = self
-                    .menu
-                    .as_ref()
-                    .and_then(|m| m.start_game_seed)
-                    .unwrap_or(42);
-                let mode = self.menu.as_ref().map(|m| m.selected_game_mode);
-                if let Some(mode) = mode {
-                    self.start_game(seed, mode);
-                }
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().load_save_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.load_save_requested = false;
-                }
-                let save_name = self
-                    .menu
-                    .as_ref()
-                    .and_then(|m| m.load_save_name.clone())
-                    .unwrap_or_default();
-                self.load_game(&save_name);
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().multiplayer_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.multiplayer_requested = false;
-                }
-                let ip = self
-                    .menu
-                    .as_ref()
-                    .map(|m| m.connect_ip.clone())
-                    .unwrap_or_default();
-                let port_text = self
-                    .menu
-                    .as_ref()
-                    .map(|m| m.connect_port.clone())
-                    .unwrap_or_default();
-                let port = Self::parse_port(&port_text);
-                self.start_multiplayer(false, &ip, port);
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().host_game_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.host_game_requested = false;
-                }
-                let ip = self
-                    .menu
-                    .as_ref()
-                    .map(|m| m.connect_ip.clone())
-                    .unwrap_or_default();
-                let port_text = self
-                    .menu
-                    .as_ref()
-                    .map(|m| m.connect_port.clone())
-                    .unwrap_or_default();
-                let port = Self::parse_port(&port_text);
-                self.start_multiplayer(true, &ip, port);
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().resume_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.resume_requested = false;
-                }
-                self.game_state = GameState::Playing;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::Playing;
-                }
-                self.capture_mouse();
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().return_to_main_menu_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.return_to_main_menu_requested = false;
-                }
-                self.save_game();
-                if let Some(audio) = self.audio.as_mut() {
-                    audio.stop_playlist();
-                }
-                self.game_state = GameState::MainMenu;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::MainMenu;
-                }
-                self.release_mouse();
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().settings_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.settings_requested = false;
-                }
-                self.game_state = GameState::Settings;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::Settings;
-                }
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().settings_back_requested {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.settings_back_requested = false;
-                }
-                self.game_state = GameState::Paused;
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.state = GameState::Paused;
-                }
-            }
-            if self.menu.is_some() && self.menu.as_ref().unwrap().settings_changed {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.settings_changed = false;
-                }
-                let settings = self.menu.as_ref().map(|m| m.settings.clone());
-                if let Some(settings) = settings {
-                    self.apply_settings(settings);
-                }
-            }
-        } else if self.inventory_open && button == winit::event::MouseButton::Left {
-            let mouse_pos = self.last_mouse_pos;
-            let (win_w, win_h) = self.window_size();
-            let last_click_started_empty_handed = self
-                .inventory
-                .as_ref()
-                .is_some_and(|inv| !inv.has_held_item());
-            let is_double_click = self.last_inventory_click_time >= 0.0
-                && self.total_time - self.last_inventory_click_time <= 0.25
-                && self.last_click_started_empty_handed;
-            self.last_inventory_click_time = self.total_time;
-            self.last_click_started_empty_handed = last_click_started_empty_handed;
-
-            if is_double_click
-                && self
-                    .inventory
-                    .as_ref()
-                    .is_some_and(|inv| inv.has_held_item())
-            {
-                if let Some(inv) = self.inventory.as_mut() {
-                    inv.gather_held();
-                    if let Some(mut storage) = self.open_storage.clone() {
-                        inv.gather_from_other(&mut storage);
-                        self.open_storage = Some(storage);
-                    }
-                }
-            } else if self
-                .inventory
-                .as_ref()
-                .is_some_and(|inv| inv.has_held_item())
-            {
-                let slot_info =
-                    self.try_get_inventory_slot_at(mouse_pos.x, mouse_pos.y, win_w, win_h);
-                if let Some((storage, slot)) = slot_info {
-                    let (held_block, held_item) = self
-                        .inventory
-                        .as_ref()
-                        .map(|inv| (inv.held_block(), inv.held_item()))
-                        .unwrap_or((Default::default(), Default::default()));
-                    if storage.can_accept(slot, held_block, held_item) {
-                        self.is_dragging = true;
-                        self.drag_storage = Some(storage);
-                        self.drag_slots.clear();
-                        self.drag_slots.push(slot);
-                        return;
-                    }
-                }
-                // Нет цели для перетаскивания — обычный клик.
-                self.handle_inventory_click(
-                    mouse_pos.x,
-                    mouse_pos.y,
-                    win_w,
-                    win_h,
-                    false,
-                    is_double_click,
-                );
-            } else {
-                self.handle_inventory_click(
-                    mouse_pos.x,
-                    mouse_pos.y,
-                    win_w,
-                    win_h,
-                    false,
-                    is_double_click,
-                );
-            }
-        } else if self.inventory_open && button == winit::event::MouseButton::Right {
-            let mouse_pos = self.last_mouse_pos;
-            let (win_w, win_h) = self.window_size();
-            self.handle_inventory_click(mouse_pos.x, mouse_pos.y, win_w, win_h, true, false);
-        }
+        // Когда WebView показан, клики обрабатывает React.
     }
 
     pub(crate) fn on_mouse_up(&mut self, button: winit::event::MouseButton) {
         self.mouse_buttons_down.remove(&button);
-        if self.menu.is_some() {
-            self.game_state = self.menu.as_ref().unwrap().state;
-        }
-        if self.game_state != GameState::Playing {
-            if let Some(menu) = self.menu.as_mut() {
-                menu.handle_mouse_up();
-            }
-        } else if self.is_dragging
-            && button == winit::event::MouseButton::Left
-            && self.inventory.is_some()
-            && self.drag_storage.is_some()
-        {
-            self.finalize_drag();
-        }
     }
 
     /// Сырое смещение мыши (winit `DeviceEvent::MouseMotion`, Windows WM_INPUT).
     pub(crate) fn on_raw_mouse_motion(&mut self, dx: f32, dy: f32) {
-        if self.menu.is_some() {
-            self.game_state = self.menu.as_ref().unwrap().state;
+        if let Some(menu) = self.menu.as_ref() {
+            self.game_state = menu.state;
         }
-        if self.game_state != GameState::Playing || !self.mouse_captured {
+        if self.ui_visible() || self.game_state != GameState::Playing || !self.mouse_captured {
             return;
         }
         let sens = self.game_settings.mouse_sensitivity;
@@ -609,88 +287,23 @@ impl Game {
     }
 
     pub(crate) fn on_mouse_move(&mut self, x: f32, y: f32) {
-        let position = Vec2::new(x, y);
-        if self.menu.is_some() {
-            self.game_state = self.menu.as_ref().unwrap().state;
-        }
-        if self.game_state != GameState::Playing {
-            self.last_mouse_pos = position;
-            return;
-        }
-        // При захвате мыши поворот камеры идёт от raw input
-        // (`on_raw_mouse_motion`), а не от CursorMoved, иначе на Windows
-        // (Locked = курсор в 1px) поворот дублируется/дёргается.
-        self.last_mouse_pos = position;
-        if self.is_dragging && self.drag_storage.is_some() {
-            let has_held = self
-                .inventory
-                .as_ref()
-                .is_some_and(|inv| inv.has_held_item());
-            if has_held {
-                let (win_w, win_h) = self.window_size();
-                if let Some((storage, slot)) =
-                    self.try_get_inventory_slot_at(position.x, position.y, win_w, win_h)
-                {
-                    // C#: ссылочное сравнение `storage == _dragStorage` —
-                    // здесь сравнение по id (Storage клонируется).
-                    let same_storage = self
-                        .drag_storage
-                        .as_ref()
-                        .is_some_and(|drag| drag.id() == storage.id());
-                    let drag_accepts = self.drag_storage.as_ref().is_some_and(|drag| {
-                        let (held_block, held_item) = self
-                            .inventory
-                            .as_ref()
-                            .map(|inv| (inv.held_block(), inv.held_item()))
-                            .unwrap_or((Default::default(), Default::default()));
-                        drag.can_accept(slot, held_block, held_item)
-                    });
-                    if same_storage && drag_accepts && !self.drag_slots.contains(&slot) {
-                        self.drag_slots.push(slot);
-                    }
-                }
-            }
-        }
+        self.last_mouse_pos = Vec2::new(x, y);
     }
 
     pub(crate) fn on_mouse_scroll(&mut self, scroll_y: f32) {
-        if self.menu.is_some() {
-            self.game_state = self.menu.as_ref().unwrap().state;
+        if self.ui_visible() {
+            return;
+        }
+        if let Some(menu) = self.menu.as_ref() {
+            self.game_state = menu.state;
         }
         if self.game_state != GameState::Playing {
-            if let Some(menu) = self.menu.as_mut() {
-                menu.handle_scroll(scroll_y);
-            }
             return;
         }
         if self.chat.is_open() {
             return;
         }
-        if self.inventory_open && self.open_storage.is_some() {
-            let scroll_step = if scroll_y > 0.0 {
-                -1
-            } else if scroll_y < 0.0 {
-                1
-            } else {
-                0
-            };
-            self.open_scroll_offset += scroll_step;
-            if self.open_scroll_offset < 0 {
-                self.open_scroll_offset = 0;
-            }
-        } else {
-            let slot_step = if scroll_y > 0.0 {
-                1
-            } else if scroll_y < 0.0 {
-                -1
-            } else {
-                0
-            };
-            if slot_step != 0 {
-                let size = Game::HOTBAR_SIZE as i32;
-                self.selected_slot = ((self.selected_slot - slot_step) % size + size) % size;
-            }
-        }
+        self.inventory_scroll(scroll_y);
     }
 
     // ===================== Окно/настройки =====================
@@ -704,6 +317,8 @@ impl Game {
                 None
             });
         }
+        self.game_settings.fullscreen = self.is_fullscreen;
+        self.game_settings.save();
         self.update_viewport();
     }
 
@@ -765,6 +380,9 @@ impl Game {
 
     pub(crate) fn on_resize(&mut self, width: u32, height: u32) {
         self.update_viewport();
+        if let Some(bridge) = self.ui_bridge.as_ref() {
+            bridge.resize(width, height);
+        }
     }
 
     fn update_viewport(&mut self) {
@@ -774,6 +392,9 @@ impl Game {
         }
         if let Some(r) = self.renderer.as_ref() {
             r.resize(size_w, size_h);
+        }
+        if let Some(bridge) = self.ui_bridge.as_ref() {
+            bridge.resize(size_w, size_h);
         }
     }
 

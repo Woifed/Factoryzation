@@ -4,17 +4,27 @@ pub struct ResourceLocator;
 
 impl ResourceLocator {
     pub fn try_resolve(relative_path: &str) -> Option<PathBuf> {
-        let base = base_directory()?;
-
-        let candidate = base.join(relative_path);
-        if candidate.is_file() {
-            return Some(candidate);
+        // 1. Рядом с exe (dist-папка / dist-rust).
+        // 2. dist-rust в корне проекта — чтобы `target/release/factoryzation-client.exe`
+        //    запускался напрямую без копирования ассетов.
+        // 3. Старый fallback на каталог проекта и текущую рабочую директорию.
+        let mut roots = Vec::new();
+        if let Some(base) = base_directory() {
+            roots.push(base.clone());
+            roots.push(base.join("../../dist-rust"));
+            roots.push(base.join("../../../dist-rust"));
+            roots.push(base.join("../../.."));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd.clone());
+            roots.push(cwd.join("dist-rust"));
         }
 
-        let project_dir = base.join("../../..");
-        let candidate = project_dir.join(relative_path);
-        if candidate.is_file() {
-            return Some(candidate);
+        for root in roots {
+            let candidate = root.join(relative_path);
+            if candidate.exists() {
+                return Some(candidate);
+            }
         }
 
         None

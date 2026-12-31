@@ -355,6 +355,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         self.font.line_height_units(scale)
     }
 
+    /// Точная ширина строки по метрикам шрифта (для позиционирования текста).
+    pub fn measure_text(&self, text: &str, scale: f32) -> f32 {
+        self.font.measure(text, scale)
+    }
+
     /// Аналог `DrawText(...)`: глифы шрифта превращаются в текстовые вершины.
     pub fn draw_text(
         &mut self,

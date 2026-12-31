@@ -355,15 +355,19 @@ impl Game {
     }
 
     pub(crate) fn handle_drop_key(&mut self) {
+        let drop_all = self.is_key_pressed(winit::keyboard::KeyCode::ControlLeft)
+            || self.is_key_pressed(winit::keyboard::KeyCode::ControlRight);
+        self.handle_drop_key_with(drop_all);
+    }
+
+    pub(crate) fn handle_drop_key_with(&mut self, drop_all: bool) {
         if self.inventory.is_none() || self.ecs.is_none() {
             return;
         }
-        let drop_all = self.is_key_pressed(winit::keyboard::KeyCode::ControlLeft)
-            || self.is_key_pressed(winit::keyboard::KeyCode::ControlRight);
         if self.inventory_open {
-            let (win_w, win_h) = self.window_size();
-            let slot_info =
-                self.try_get_inventory_slot_at(self.last_mouse_pos.x, self.last_mouse_pos.y, win_w, win_h);
+            let slot_info = self.hover_slot.and_then(|(target, slot)| {
+                self.storage_for_target(target).map(|s| (s, slot))
+            });
             if let Some((mut storage, slot)) = slot_info {
                 if storage.has_content(slot) {
                     let slot_count = storage.get_count(slot);

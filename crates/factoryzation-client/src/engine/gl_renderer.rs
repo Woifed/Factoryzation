@@ -551,6 +551,21 @@ impl GlRenderer {
         self.atlas.borrow().rows() as i32
     }
 
+    /// PNG-кодия атласа + метаданные тайлов для WebView-UI.
+    pub fn atlas_png(&self) -> Option<(Vec<u8>, u32, u32, u32)> {
+        let atlas = self.atlas.borrow();
+        let w = atlas.width();
+        let h = atlas.height();
+        let data = atlas.rgba_data();
+        if w == 0 || h == 0 || data.len() < (w * h * 4) as usize {
+            return None;
+        }
+        let img = image::RgbaImage::from_raw(w, h, data.to_vec())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some((png.into_inner(), atlas.tile_size(), atlas.columns(), atlas.rows()))
+    }
+
     pub(crate) fn world_shader(&self) -> &WorldShader {
         &self.world_shader
     }

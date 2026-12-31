@@ -7,6 +7,14 @@ use glam::Vec3;
 use super::HudRenderer;
 use crate::engine::ChatMessage;
 
+/// Байтовое смещение в `text` для курсора, заданного индексом символа (не байта).
+fn byte_index_at_char(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map(|(byte_idx, _)| byte_idx)
+        .unwrap_or(text.len())
+}
+
 impl HudRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn render_chat(
@@ -57,54 +65,46 @@ impl HudRenderer {
         if let Some(text) = self.text.borrow_mut().as_mut() {
             text.draw_quad(panel_x, panel_bottom, panel_w, panel_h, 0.0, 0.0, 0.0, 0.5);
 
-            for (k, entry) in visible.iter().enumerate() {
+            // Новые сообщения — снизу, старые уходят вверх.
+            for (k, entry) in visible.iter().rev().enumerate() {
                 let y = base_y + (sug_count + 1 + k) as f32 * (line_h + line_gap);
                 text.draw_text(&entry.0, x, y, px, entry.1.x, entry.1.y, entry.1.z);
             }
 
+            let cursor_char = cursor_pos.min(input.chars().count());
+            let byte_pos = byte_index_at_char(input, cursor_char);
+
             if open {
                 let blink = ((current_time * 2.0) as i32) % 2 == 0;
-                let cursor_pos = cursor_pos.min(input.len());
-                let before = &input[..cursor_pos];
-                let after = if cursor_pos < input.len() {
-                    &input[cursor_pos..]
-                } else {
-                    ""
-                };
+                let before = &input[..byte_pos];
+                let after = &input[byte_pos..];
                 let prefix = format!("> {before}");
-                let prefix_w = crate::engine::text_helper::measure_width(&prefix, px);
+                let prefix_w = text.measure_text(&prefix, px);
+                let cursor_w = text.measure_text("_", px);
                 if blink {
                     text.draw_text(&format!("{prefix}_"), x, base_y, px, 1.0, 1.0, 1.0);
-                    if !after.is_empty() {
-                        let after_w = crate::engine::text_helper::measure_width("_", px);
-                        text.draw_text(after, x + prefix_w + after_w, base_y, px, 1.0, 1.0, 1.0);
-                    }
                 } else {
                     text.draw_text(&prefix, x, base_y, px, 1.0, 1.0, 1.0);
-                    if !after.is_empty() {
-                        text.draw_text(
-                            &format!(" {after}"),
-                            x + prefix_w,
-                            base_y,
-                            px,
-                            1.0,
-                            1.0,
-                            1.0,
-                        );
-                    }
+                }
+                if !after.is_empty() {
+                    // Позиция после курсора не зависит от мигания и не добавляет
+                    // лишний пробел между «до» и «после».
+                    text.draw_text(after, x + prefix_w + cursor_w, base_y, px, 1.0, 1.0, 1.0);
                 }
             }
 
             if sug_count > 0 {
                 let row_h = line_h + line_gap;
-                let caret_x =
-                    x + crate::engine::text_helper::measure_width(&format!("> {}", &input[..cursor_pos.min(input.len())]), px);
+                let caret_x = x
+                    + text.measure_text(
+                        &format!("> {}", &input[..byte_pos]),
+                        px,
+                    );
                 let mut max_label_w = 0.0f32;
                 let mut disp: Vec<String> = Vec::with_capacity(sug_count);
                 for name in suggestions {
                     let name = name.strip_prefix('/').unwrap_or(name).to_string();
-                    max_label_w = max_label_w
-                        .max(crate::engine::text_helper::measure_width(&name, px));
+                    max_label_w = max_label_w.max(text.measure_text(&name, px));
                     disp.push(name);
                 }
                 let sug_w = (max_label_w + 0.02).min(0.6);

@@ -36,6 +36,7 @@ use factoryzation_server::networking::{MultiplayerPeer, ServerStateDeltaHistory}
 use crate::engine::{
     BlockHighlightRenderer, BlockModelRenderer, BulletHoles, DroppedItemRenderer, GlRenderer,
     MenuUI, PortalRenderer, RainRenderer, SkyMath, TracerRenderer, WeaponRenderer, WeatherManager,
+    ui_actions, ui_bridge::{AtlasPngShared, UiBridge},
 };
 
 use winit::application::ApplicationHandler;
@@ -89,6 +90,20 @@ pub struct Game {
 
     pub(crate) renderer: Option<Arc<GlRenderer>>,
     pub(crate) menu: Option<MenuUI>,
+
+    // --- WebView/React UI ---
+    pub(crate) ui_bridge: Option<UiBridge>,
+    pub(crate) ui_meta: Option<serde_json::Value>,
+    pub(crate) atlas_png_shared: AtlasPngShared,
+    pub(crate) preview_cache: Option<(String, String)>,
+    pub(crate) last_ui_snapshot: Option<String>,
+    pub(crate) ui_ready: bool,
+    pub(crate) ui_meta_sent: bool,
+    pub(crate) ui_dirty: bool,
+    pub(crate) ui_tick: u32,
+    pub(crate) last_ui_state: Option<(GameState, bool, bool, i32)>,
+    /// Время последней обработки Escape (для дедупликации событий winit и WebView).
+    pub(crate) last_escape_action_time: f32,
 
     pub(crate) profiler: Arc<Profiler>,
     pub(crate) gpu_profiler: Option<Arc<GpuProfiler>>,
@@ -174,6 +189,8 @@ pub struct Game {
     pub(crate) is_dragging: bool,
     pub(crate) drag_storage: Option<Storage>,
     pub(crate) drag_slots: Vec<i32>,
+    /// Слот под курсором в React (для клавиши Q).
+    pub(crate) hover_slot: Option<(crate::engine::game_inventory::StorageTarget, i32)>,
 
     pub(crate) game_mode: GameMode,
     pub(crate) chat: Chat,
@@ -311,6 +328,17 @@ impl Game {
             quit_requested: false,
             renderer: None,
             menu: None,
+            ui_bridge: None,
+            ui_meta: None,
+            atlas_png_shared: Arc::new(Mutex::new(None)),
+            preview_cache: None,
+            last_ui_snapshot: None,
+            ui_ready: false,
+            ui_meta_sent: false,
+            ui_dirty: true,
+            ui_tick: 0,
+            last_ui_state: None,
+            last_escape_action_time: -10.0,
             profiler: Profiler::new(),
             gpu_profiler: None,
             render_frame_open: false,
@@ -373,6 +401,7 @@ impl Game {
             is_dragging: false,
             drag_storage: None,
             drag_slots: Vec::new(),
+            hover_slot: None,
             game_mode: GameMode::Survival,
             chat: Chat::new(),
             chat_suppress_next_char: false,
@@ -644,13 +673,26 @@ impl Game {
         }
 
         let mut menu = MenuUI::new();
-        menu.initialize(
-            renderer.device(),
-            renderer.queue(),
-            renderer.surface_format(),
-        );
         menu.settings = self.game_settings.clone();
+        menu.refresh_saved_worlds();
         self.menu = Some(menu);
+        self.ui_meta = Some(ui_actions::build_ui_meta(&renderer).json);
+        let (size_w, size_h) = self.window_size();
+        if let Some((png, _, _, _)) = renderer.atlas_png() {
+            if let Ok(mut guard) = self.atlas_png_shared.lock() {
+                *guard = Some(png);
+            }
+        }
+        match UiBridge::new(
+            window,
+            self.atlas_png_shared.clone(),
+            size_w,
+            size_h,
+            true,
+        ) {
+            Ok(bridge) => self.ui_bridge = Some(bridge),
+            Err(e) => eprintln!("[Game] WebView init failed: {e}"),
+        }
         self.spray_patterns = Some(SprayPatternSet::load());
 
         let mut audio = AudioManager::new();
@@ -1187,6 +1229,8 @@ impl Game {
         if let Some(mp) = self.multiplayer.as_mut() {
             mp.update();
         }
+        // WebView IPC → игровая логика → обновление React-снапшота.
+        ui_actions::sync_ui(self);
         let frame_dt = (dt as f32).min(Self::MAX_DELTA_TIME);
         if self.is_multiplayer && self.multiplayer.is_some() {
             if let (Some(mp), Some(menu)) = (self.multiplayer.as_ref(), self.menu.as_mut()) {
@@ -2107,6 +2151,12 @@ impl Game {
         self.block_model_renderer = None;
         self.portal_renderer = None;
         self.menu = None;
+        self.ui_bridge = None;
+        self.last_ui_snapshot = None;
+        self.ui_ready = false;
+        self.ui_meta_sent = false;
+        self.ui_dirty = true;
+        self.preview_cache = None;
     }
 
     // ===================== Р вЂ™РЎРѓР С—Р С•Р СР С•Р С–Р В°РЎвЂљР ВµР В»РЎРЉР Р…РЎвЂ№Р Вµ =====================
@@ -2117,6 +2167,15 @@ impl Game {
 
     pub(crate) fn is_key_pressed(&self, code: KeyCode) -> bool {
         self.keys_down.contains(&code)
+    }
+
+    /// WebView-оверлей сейчас перехватывает ввод (меню, инвентарь, чат).
+    /// В игровом HUD-режиме WebView видим, но ввод остаётся за winit.
+    pub(crate) fn ui_visible(&self) -> bool {
+        self.ui_bridge.is_some()
+            && (self.game_state != GameState::Playing
+                || self.inventory_open
+                || self.chat.is_open())
     }
 
     /// Р вЂќРЎР‚Р ВµР Р…Р В°Р В¶ РЎвЂЎР В°РЎвЂљР С•Р Р† (Р Р†РЎвЂ№Р В·РЎвЂ№Р Р†Р В°Р ВµРЎвЂљРЎРѓРЎРЏ Р С‘ Р С‘Р В· Р С•Р В¶Р С‘Р Т‘Р В°Р Р…Р С‘РЎРЏ Р СР С‘РЎР‚Р В°, Р С‘ Р С‘Р В· Р С•РЎРѓР Р…Р С•Р Р†Р Р…Р С•Р С–Р С• РЎвЂ Р С‘Р С”Р В»Р В°).
@@ -2181,12 +2240,18 @@ impl ApplicationHandler for GameApp {
         if self.game.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title("Factoryzation")
             .with_inner_size(LogicalSize::new(
                 Game::DEFAULT_WINDOW_WIDTH,
                 Game::DEFAULT_WINDOW_HEIGHT,
-            ));
+            ))
+            .with_transparent(true);
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_clip_children(false);
+        }
         let attrs = if self.game.is_fullscreen {
             attrs.with_fullscreen(Some(Fullscreen::Borderless(None)))
         } else {
@@ -2260,8 +2325,24 @@ impl ApplicationHandler for GameApp {
                 let dt = self.game.last_frame_dt;
                 self.game.on_render(dt);
             }
-            WindowEvent::Focused(false) | WindowEvent::Occluded(true) => {
+            WindowEvent::Occluded(true) => {
                 self.game.handle_minimized_throttle(true);
+            }
+            WindowEvent::Occluded(false) => {
+                self.game.handle_minimized_throttle(false);
+            }
+            WindowEvent::Focused(false) => {
+                // WebView-оверлей (инвентарь/меню) забирает фокус у дочернего
+                // окна, но игра продолжает работать на фоне. Троттлим только
+                // при реальной свёрнутости окна, а не при потере фокуса.
+                let minimized = self
+                    .game
+                    .window
+                    .as_ref()
+                    .is_some_and(|w| w.is_minimized() == Some(true));
+                if minimized {
+                    self.game.handle_minimized_throttle(true);
+                }
             }
             WindowEvent::Focused(true) => {
                 self.game.handle_minimized_throttle(false);

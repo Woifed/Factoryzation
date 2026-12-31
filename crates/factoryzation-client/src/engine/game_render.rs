@@ -13,7 +13,7 @@ use factoryzation_common::ecs::components::{
 };
 use factoryzation_common::items::{BlockId, ItemId};
 use factoryzation_common::world::{BlockClassifier, Chunk};
-use factoryzation_game::content::{ChatCommands, GameMode, GameState};
+use factoryzation_game::content::{GameMode, GameState};
 use factoryzation_game::ecs::CameraSyncSystem;
 
 use crate::engine::{EntityTrailEntry, SkyMath};
@@ -44,25 +44,9 @@ impl Game {
             && self.game_state != GameState::Paused
             && self.game_state != GameState::Settings
         {
-            // Меню-экраны: мир не рисуем, только интерфейс.
+            // Меню-экраны отрисовываются React в WebView; here только чистый фон.
             if let Some(mut frame) = renderer.begin_frame() {
                 renderer.clear_surface(&mut frame);
-                let menu_opt = self.menu.as_mut();
-                if let Some(menu) = menu_opt {
-                    let text = menu.text.clone();
-                    if let Some(text) = text {
-                        text.clear();
-                        menu.render(self.total_time);
-                        text.flush(
-                            renderer.device(),
-                            renderer.queue(),
-                            &mut frame.encoder,
-                            &frame.view,
-                        );
-                    } else {
-                        menu.render(self.total_time);
-                    }
-                }
                 renderer.finish_frame(frame);
             }
             return;
@@ -669,52 +653,11 @@ impl Game {
         }
 
         // ===================== HUD =====================
-        let (mut mining_time, mut mining_progress) = (0.0f32, 0.0f32);
-        if let (Some(t), true) = (self.mining_target, self.world.is_some()) {
-            mining_time = if self.game_mode != GameMode::Creative {
-                world.get_block_mining_time(
-                    t.x,
-                    t.y,
-                    t.z,
-                    ecs.get_player_tool_speed_multiplier(),
-                )
-            } else {
-                0.01
-            };
-            mining_progress = self.mining_progress;
-        }
-
+        // Хотбар, чат и полоса добычи рендерятся React в WebView.
         if let Some(gpu) = gpu_opt.as_ref() {
             gpu.begin(&mut frame.encoder, "Gpu.Hud");
         }
         renderer.hud_clear();
-        {
-            let (win_w, win_h) = self.window_size();
-            let hotbar_blocks = self
-                .inventory
-                .as_ref()
-                .map(|inv| inv.get_hotbar_blocks())
-                .unwrap_or_else(|| vec![BlockId::Air; Self::HOTBAR_SIZE as usize]);
-            let hotbar_counts = self.inventory.as_ref().map(|inv| inv.get_hotbar_counts());
-            let hotbar_items = self.inventory.as_ref().map(|inv| inv.get_hotbar_items());
-            let (mouse_x, mouse_y) = if self.inventory_open {
-                (self.last_mouse_pos.x, self.last_mouse_pos.y)
-            } else {
-                (-1.0, -1.0)
-            };
-            renderer.render_hotbar(
-                &hotbar_blocks,
-                self.selected_slot,
-                mining_progress,
-                mining_time,
-                hotbar_counts.as_deref(),
-                hotbar_items.as_deref(),
-                mouse_x,
-                mouse_y,
-                win_w,
-                win_h,
-            );
-        }
         self.profiler.mark_render("Render.Hud");
         if in_fluid && !in_lava {
             renderer.render_water_overlay(Self::WATER_OVERLAY_ALPHA);
@@ -723,51 +666,7 @@ impl Game {
             renderer.render_death_vignette(0.55);
         }
 
-        if self.inventory_open && self.inventory.is_some() {
-            // Распределение перетаскивания по нескольким слотам: держимое
-            // делится поровну, остаток уходит в последние слоты.
-            let mut drag_counts: Option<HashMap<i32, i32>> = None;
-            if self.is_dragging && self.drag_storage.is_some() {
-                let inv = self.inventory.as_ref().unwrap();
-                if inv.has_held_item() && self.drag_slots.len() > 1 {
-                    let held_count = inv.held_count();
-                    let count = self.drag_slots.len() as i32;
-                    let per_slot = held_count / count;
-                    let remainder = held_count % count;
-                    let mut map = HashMap::with_capacity(count as usize);
-                    for (i, &slot) in self.drag_slots.iter().enumerate() {
-                        let slot_count = if per_slot == 0 {
-                            if (i as i32) < held_count {
-                                1
-                            } else {
-                                0
-                            }
-                        } else {
-                            per_slot + if (i as i32) >= count - remainder { 1 } else { 0 }
-                        };
-                        map.insert(slot, slot_count);
-                    }
-                    drag_counts = Some(map);
-                }
-            }
-            let inv = self.inventory.as_ref().unwrap();
-            let (win_w, win_h) = self.window_size();
-            renderer.render_inventory(
-                inv.grid(),
-                self.open_storage.as_ref(),
-                self.total_time,
-                self.open_scroll_offset,
-                inv.held_block(),
-                inv.held_item(),
-                inv.held_count(),
-                self.last_mouse_pos.x,
-                self.last_mouse_pos.y,
-                win_w,
-                win_h,
-                self.drag_storage.as_ref(),
-                drag_counts.as_ref(),
-            );
-        }
+        // Инвентарь и меню-оверлеи теперь рендерятся React в WebView.
 
         if self.show_fps {
             renderer.render_fps(
@@ -779,48 +678,8 @@ impl Game {
             );
         }
 
-        let chat_input = self.chat.input();
-        let suggestions: Vec<String> = if self.chat.is_open() && chat_input.starts_with('/') {
-            ChatCommands::get_suggestions(&chat_input)
-        } else {
-            Vec::new()
-        };
-        let selected_index = if !suggestions.is_empty() {
-            self.chat_suggestion_index
-                .clamp(0, suggestions.len() as i32 - 1) as usize
-        } else {
-            0
-        };
-        renderer.render_chat(
-            self.chat.messages(),
-            self.chat.is_open(),
-            &chat_input,
-            self.total_time,
-            self.chat.cursor_pos(),
-            &suggestions,
-            selected_index,
-        );
-
         renderer.hud_flush(&mut frame);
 
-        if self.game_state == GameState::Paused || self.game_state == GameState::Settings {
-            if let Some(menu) = self.menu.as_mut() {
-                let text = menu.text.clone();
-                if let Some(text) = text {
-                    text.clear();
-                    menu.render(self.total_time);
-                    text.flush(
-                        renderer.device(),
-                        renderer.queue(),
-                        &mut frame.encoder,
-                        &frame.view,
-                    );
-                } else {
-                    menu.render(self.total_time);
-                }
-            }
-            self.profiler.mark_render("Render.MenuOverlay");
-        }
         if let Some(gpu) = gpu_opt.as_ref() {
             gpu.end(&mut frame.encoder);
         }

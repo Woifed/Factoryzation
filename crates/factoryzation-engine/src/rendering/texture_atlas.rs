@@ -20,6 +20,10 @@ pub struct TextureAtlas {
     tile_size: u32,
     columns: u32,
     rows: u32,
+    /// Сырые RGBA-данные атласа (для UI/иконок в WebView).
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
 }
 
 impl Default for TextureAtlas {
@@ -36,6 +40,9 @@ impl TextureAtlas {
             tile_size: 0,
             columns: 0,
             rows: 0,
+            data: Vec::new(),
+            width: 0,
+            height: 0,
         }
     }
 
@@ -158,6 +165,22 @@ impl TextureAtlas {
 
         self.texture_view = Some(texture.create_view(&Default::default()));
         self.texture = Some(texture);
+        self.data = atlas_data;
+        self.width = atlas_width;
+        self.height = atlas_height;
+    }
+
+    /// Сырые RGBA-данные атласа (width * height * 4).
+    pub fn rgba_data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
     }
 
     pub fn texture_view(&self) -> Option<&TextureView> {
@@ -200,6 +223,9 @@ impl TextureAtlas {
         self.tile_size = 0;
         self.columns = 0;
         self.rows = 0;
+        self.data.clear();
+        self.width = 0;
+        self.height = 0;
     }
 }
 

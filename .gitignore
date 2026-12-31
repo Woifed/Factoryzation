@@ -14,3 +14,5 @@ ANIMATION_DEBUG_LOG.md
 *.wav
 legacy-csharp/src/Factoryzation.Client/Sounds/
 *.log
+
+ui/node_modules/

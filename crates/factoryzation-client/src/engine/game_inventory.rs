@@ -1,218 +1,220 @@
 #![allow(dead_code, unused_variables, clippy::too_many_arguments)]
-// Перенос `Engine/Game.Inventory.cs` — клики по слотам инвентаря/контейнера,
-// hit-test слотов в NDC и финализация drag&drop.
+// Логика инвентаря для slot-based UI (React/WebView). Hit-test слотов
+// выполняется в браузере; Rust получает хранилище (`player` / `open`) и индекс
+// слота, сохраняя двойной клик, drag&drop и серверные операции.
 
-use factoryzation_common::items::{InventoryActionPacket, InventoryOpType, Storage, StorageKind};
+use factoryzation_common::items::{InventoryActionPacket, Storage, StorageKind};
 
 use super::Game;
 
-/// Размеры слотов инвентаря в NDC (C#: константы в хит-тесте).
-const SLOT_SIZE: f32 = 0.08;
-const SLOT_GAP: f32 = 0.006;
-
-fn slot_height() -> f32 {
-    SLOT_SIZE * 8.0 / 5.0
+/// Какое хранилище адресует действие из React.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StorageTarget {
+    Player,
+    Open,
 }
 
-fn grid_left() -> f32 {
-    let grid_width = 9.0 * SLOT_SIZE + 8.0 * SLOT_GAP;
-    (0.0 - grid_width) / 2.0
+impl StorageTarget {
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "player" => Some(Self::Player),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Player => "player",
+            Self::Open => "open",
+        }
+    }
 }
 
 impl Game {
-    pub(crate) fn handle_inventory_click(
-        &mut self,
-        mouse_x: f32,
-        mouse_y: f32,
-        screen_w: u32,
-        screen_h: u32,
-        right_click: bool,
-        double_click: bool,
-    ) {
-        if self.inventory.is_none() {
-            return;
+    /// Копия storage по целевому идентификатору из IPC.
+    pub(crate) fn storage_for_target(&self, target: StorageTarget) -> Option<Storage> {
+        match target {
+            StorageTarget::Player => self.inventory.as_ref().map(|inv| inv.grid().clone()),
+            StorageTarget::Open => self.open_storage.clone(),
         }
-        if double_click
+    }
+
+    pub(crate) fn toggle_inventory(&mut self) {
+        if self.inventory_open {
+            self.close_inventory();
+        } else {
+            self.inventory_open = true;
+            self.cancel_drag();
+            self.last_inventory_click_time = -1.0;
+            self.last_click_started_empty_handed = false;
+            self.release_mouse();
+        }
+    }
+
+    pub(crate) fn close_inventory(&mut self) {
+        self.cancel_drag();
+        if let Some(inv) = self.inventory.as_mut() {
+            inv.drop_held();
+        }
+        self.inventory_open = false;
+        self.last_inventory_click_time = -1.0;
+        self.last_click_started_empty_handed = false;
+        self.hover_slot = None;
+        self.capture_mouse();
+    }
+
+    /// Клик (ЛКМ/ПКМ) по слоту из React.
+    pub(crate) fn handle_inventory_slot_down(
+        &mut self,
+        target: StorageTarget,
+        slot: i32,
+        right_click: bool,
+    ) {
+        let Some(inv) = self.inventory.as_ref() else {
+            return;
+        };
+        if !right_click {
+            let started_empty = !inv.has_held_item();
+            let is_double_click = self.last_inventory_click_time >= 0.0
+                && self.total_time - self.last_inventory_click_time
+                    <= Self::DOUBLE_CLICK_THRESHOLD
+                && self.last_click_started_empty_handed;
+            self.last_inventory_click_time = self.total_time;
+            self.last_click_started_empty_handed = started_empty;
+
+            if is_double_click && inv.has_held_item() {
+                if let Some(inv) = self.inventory.as_mut() {
+                    inv.gather_held();
+                }
+                if let Some(mut storage) = self.open_storage.clone() {
+                    if let Some(inv) = self.inventory.as_mut() {
+                        inv.gather_from_other(&mut storage);
+                    }
+                    self.open_storage = Some(storage);
+                }
+                // Предсказание + операция серверу: снапшот подтвердит/откатит.
+                self.send_inventory_op(InventoryActionPacket::gather());
+                return;
+            }
+        }
+
+        // ЛКМ с предметом в руке над принимающим слотом начинает drag.
+        if !right_click
             && self
                 .inventory
                 .as_ref()
                 .is_some_and(|inv| inv.has_held_item())
         {
-            if let Some(inv) = self.inventory.as_mut() {
-                inv.gather_held();
+            let Some(storage) = self.storage_for_target(target) else {
+                return;
+            };
+            let (held_block, held_item) = self
+                .inventory
+                .as_ref()
+                .map(|inv| (inv.held_block(), inv.held_item()))
+                .unwrap_or_default();
+            if storage.can_accept(slot, held_block, held_item) {
+                self.is_dragging = true;
+                self.drag_storage = Some(storage);
+                self.drag_slots.clear();
+                self.drag_slots.push(slot);
+                return;
             }
-            if let Some(mut storage) = self.open_storage.clone() {
+        }
+
+        self.click_slot_on_storage(target, slot, right_click);
+    }
+
+    /// Одиночный клик по слоту (без drag).
+    fn click_slot_on_storage(&mut self, target: StorageTarget, slot: i32, right_click: bool) {
+        match target {
+            StorageTarget::Player => {
                 if let Some(inv) = self.inventory.as_mut() {
-                    inv.gather_from_other(&mut storage);
-                }
-                self.open_storage = Some(storage);
-            }
-            // Предсказание + операция серверу: снапшот подтвердит/откатит.
-            self.send_inventory_op(InventoryActionPacket::gather());
-            return;
-        }
-
-        let ndc_x = mouse_x / screen_w as f32 * 2.0 - 1.0;
-        let ndc_y = 1.0 - mouse_y / screen_h as f32 * 2.0;
-        let slot_size = SLOT_SIZE;
-        let slot_h = slot_height();
-        let gap = SLOT_GAP;
-        let grid_left = grid_left();
-
-        if let Some(mut open_storage) = self.open_storage.clone() {
-            if open_storage.kind() == StorageKind::Creative {
-                let open_top = 0.6 + self.open_scroll_offset as f32 * (slot_h + gap);
-                for i in 0..open_storage.size() {
-                    if !open_storage.has_content(i) {
-                        continue;
+                    if right_click {
+                        inv.pick_up_slot_right(slot);
+                    } else {
+                        inv.pick_up_slot(slot);
                     }
-                    let col = i % 9;
-                    let row = i / 9;
-                    let slot_x = grid_left + col as f32 * (slot_size + gap);
-                    let slot_y = open_top - row as f32 * (slot_h + gap);
-                    if !(slot_y < -1.1)
-                        && !(slot_y > 0.9)
-                        && ndc_x >= slot_x
-                        && ndc_x <= slot_x + slot_size
-                        && ndc_y >= slot_y
-                        && ndc_y <= slot_y + slot_h
+                }
+                // Клик по своей сетке: сервер исполняет ту же TakeFromSlot
+                // на авторитетной копии.
+                self.send_inventory_op(InventoryActionPacket::click_slot(slot as u8, right_click));
+            }
+            StorageTarget::Open => {
+                let Some(mut open_storage) = self.open_storage.clone() else {
+                    return;
+                };
+                if open_storage.kind() == StorageKind::Creative {
+                    if self
+                        .inventory
+                        .as_ref()
+                        .is_some_and(|inv| inv.has_held_item())
                     {
-                        if self
-                            .inventory
-                            .as_ref()
-                            .is_some_and(|inv| inv.has_held_item())
-                        {
-                            if let Some(inv) = self.inventory.as_mut() {
-                                inv.clear_held();
-                            }
-                            self.send_inventory_op(InventoryActionPacket::clear_held());
-                        } else {
-                            if let Some(inv) = self.inventory.as_mut() {
-                                inv.take_from_storage(&mut open_storage, i, right_click);
-                            }
-                            self.open_storage = Some(open_storage);
-                            // Сервер исполняет ту же операцию по индексу
-                            // детерминированного каталога креатива.
-                            self.send_inventory_op(InventoryActionPacket::take_creative(
-                                i as u8,
-                                right_click,
-                            ));
+                        if let Some(inv) = self.inventory.as_mut() {
+                            inv.clear_held();
                         }
-                        return;
-                    }
-                }
-            } else {
-                let container_top = 0.6;
-                for j in 0..open_storage.rows() {
-                    for k in 0..9 {
-                        let slot = ((open_storage.rows() - 1 - j) * 9 + k) as i32;
-                        let slot_x = grid_left + k as f32 * (slot_size + gap);
-                        let slot_y = container_top - j as f32 * (slot_h + gap);
-                        if ndc_x >= slot_x
-                            && ndc_x <= slot_x + slot_size
-                            && ndc_y >= slot_y
-                            && ndc_y <= slot_y + slot_h
-                        {
-                            if let Some(inv) = self.inventory.as_mut() {
-                                inv.take_from_storage(&mut open_storage, slot as usize, right_click);
-                            }
-                            self.open_storage = Some(open_storage);
-                            self.send_inventory_op(InventoryActionPacket::click_slot(
-                                slot as u8,
-                                right_click,
-                            ));
-                            return;
+                        self.send_inventory_op(InventoryActionPacket::clear_held());
+                    } else {
+                        if let Some(inv) = self.inventory.as_mut() {
+                            inv.take_from_storage(&mut open_storage, slot as usize, right_click);
                         }
+                        self.open_storage = Some(open_storage);
+                        // Сервер исполняет операцию по индексу детерминированного
+                        // каталога креатива.
+                        self.send_inventory_op(InventoryActionPacket::take_creative(
+                            slot as u8,
+                            right_click,
+                        ));
                     }
-                }
-            }
-        }
-
-        let inv_top = -0.448;
-        for l in 0..4 {
-            for m in 0..9 {
-                let slot2 = ((3 - l) * 9 + m) as i32;
-                let slot_x = grid_left + m as f32 * (slot_size + gap);
-                let slot_y = inv_top - l as f32 * (slot_h + gap);
-                if ndc_x >= slot_x
-                    && ndc_x <= slot_x + slot_size
-                    && ndc_y >= slot_y
-                    && ndc_y <= slot_y + slot_h
-                {
+                } else {
                     if let Some(inv) = self.inventory.as_mut() {
-                        if right_click {
-                            inv.pick_up_slot_right(slot2);
-                        } else {
-                            inv.pick_up_slot(slot2);
-                        }
+                        inv.take_from_storage(&mut open_storage, slot as usize, right_click);
                     }
-                    // Клик по своей сетке: сервер исполняет ту же
-                    // TakeFromSlot на авторитетной копии (взять/положить/
-                    // обменять — метод сам разбирается по состоянию руки).
+                    self.open_storage = Some(open_storage);
                     self.send_inventory_op(InventoryActionPacket::click_slot(
-                        slot2 as u8,
+                        slot as u8,
                         right_click,
                     ));
-                    return;
                 }
             }
         }
     }
 
-    /// Hit-test слота под мышью. Успех → хранилище (своя сетка или
-    /// открытый контейнер) и индекс слота.
-    pub(crate) fn try_get_inventory_slot_at(
-        &self,
-        mouse_x: f32,
-        mouse_y: f32,
-        screen_w: u32,
-        screen_h: u32,
-    ) -> Option<(Storage, i32)> {
-        let ndc_x = mouse_x / screen_w as f32 * 2.0 - 1.0;
-        let ndc_y = 1.0 - mouse_y / screen_h as f32 * 2.0;
-        let slot_size = SLOT_SIZE;
-        let slot_h = slot_height();
-        let gap = SLOT_GAP;
-        let grid_left = grid_left();
-
-        if let Some(open_storage) = self.open_storage.as_ref() {
-            if !open_storage.is_read_only() {
-                let container_top = 0.6;
-                for i in 0..open_storage.rows() {
-                    for j in 0..9 {
-                        let candidate_slot = ((open_storage.rows() - 1 - i) * 9 + j) as i32;
-                        let slot_x = grid_left + j as f32 * (slot_size + gap);
-                        let slot_y = container_top - i as f32 * (slot_h + gap);
-                        if ndc_x >= slot_x
-                            && ndc_x <= slot_x + slot_size
-                            && ndc_y >= slot_y
-                            && ndc_y <= slot_y + slot_h
-                        {
-                            return Some((open_storage.clone(), candidate_slot));
-                        }
-                    }
-                }
-            }
+    /// Mouseenter слота во время drag: добавить слот, если то же хранилище и
+    /// оно принимает держимый предмет.
+    pub(crate) fn inventory_drag_enter(&mut self, target: StorageTarget, slot: i32) {
+        if !self.is_dragging || self.drag_storage.is_none() {
+            return;
         }
-        let inv = self.inventory.as_ref()?;
-        let inv_top = -0.448;
-        for k in 0..4 {
-            for l in 0..9 {
-                let candidate_slot = ((3 - k) * 9 + l) as i32;
-                let slot_x = grid_left + l as f32 * (slot_size + gap);
-                let slot_y = inv_top - k as f32 * (slot_h + gap);
-                if ndc_x >= slot_x
-                    && ndc_x <= slot_x + slot_size
-                    && ndc_y >= slot_y
-                    && ndc_y <= slot_y + slot_h
-                {
-                    return Some((inv.grid().clone(), candidate_slot));
-                }
-            }
+        if !self
+            .inventory
+            .as_ref()
+            .is_some_and(|inv| inv.has_held_item())
+        {
+            return;
         }
-        None
+        let Some(storage) = self.storage_for_target(target) else {
+            return;
+        };
+        let same_storage = self
+            .drag_storage
+            .as_ref()
+            .is_some_and(|drag| drag.id() == storage.id());
+        let accepts = self.drag_storage.as_ref().is_some_and(|drag| {
+            let (held_block, held_item) = self
+                .inventory
+                .as_ref()
+                .map(|inv| (inv.held_block(), inv.held_item()))
+                .unwrap_or_default();
+            drag.can_accept(slot, held_block, held_item)
+        });
+        if same_storage && accepts && !self.drag_slots.contains(&slot) {
+            self.drag_slots.push(slot);
+        }
     }
 
+    /// Завершение drag при отпускании ЛКМ.
     pub(crate) fn finalize_drag(&mut self) {
         if self.inventory.is_none() || self.drag_storage.is_none() {
             return;
@@ -239,8 +241,10 @@ impl Game {
             for (i, &slot) in drag_slots.iter().enumerate() {
                 let slot_count = if per_slot != 0 {
                     per_slot + if i as i32 >= count as i32 - remainder { 1 } else { 0 }
+                } else if (i as i32) < held_count {
+                    1
                 } else {
-                    if (i as i32) < held_count as i32 { 1 } else { 0 }
+                    0
                 };
                 if slot_count > 0 {
                     if let Some(inv) = self.inventory.as_mut() {
@@ -264,5 +268,32 @@ impl Game {
         self.is_dragging = false;
         self.drag_storage = None;
         self.drag_slots.clear();
+    }
+
+    /// Скролл: при открытом контейнере — прокрутка креатива, иначе хотбар.
+    /// `scroll_y > 0` означает прокрутку вверх (как в winit).
+    pub(crate) fn inventory_scroll(&mut self, scroll_y: f32) {
+        if self.inventory_open && self.open_storage.is_some() {
+            let scroll_step = if scroll_y > 0.0 {
+                -1
+            } else if scroll_y < 0.0 {
+                1
+            } else {
+                0
+            };
+            self.open_scroll_offset = (self.open_scroll_offset + scroll_step).max(0);
+        } else {
+            let slot_step = if scroll_y > 0.0 {
+                1
+            } else if scroll_y < 0.0 {
+                -1
+            } else {
+                0
+            };
+            if slot_step != 0 {
+                let size = Game::HOTBAR_SIZE as i32;
+                self.selected_slot = ((self.selected_slot - slot_step) % size + size) % size;
+            }
+        }
     }
 }
