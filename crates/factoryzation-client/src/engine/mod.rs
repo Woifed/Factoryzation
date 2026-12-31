@@ -52,6 +52,7 @@ pub mod menu_ui;
 pub mod spray_editor;
 pub mod ui_actions;
 pub mod ui_bridge;
+pub mod ui_state;
 
 // ============ Реэкспорт в `crate::engine::*` ============
 

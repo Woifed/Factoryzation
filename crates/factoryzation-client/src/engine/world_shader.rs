@@ -409,7 +409,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color = apply_bullet_holes(color, in.frag_world_pos, normal);
     }
 
-    let view_pos = (u.view * vec4<f32>(in.frag_world_pos, 1.0)).xyz;
     let dist = length(in.frag_world_pos - u.camera_pos);
     let k = 4.5 / max(u.atmosphere_distance, 1.0);
     var atmosphere_factor = 1.0 - exp(-pow(dist * k, 2.0));
@@ -482,7 +481,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let wave_pattern = fbm5(water_uv * 1.5 + vec2<f32>(u.time * 0.12));
         water_color = mix(water_color, water_color * 1.25, wave_pattern * 0.2);
 
-        let view_dir = normalize(-view_pos);
+        // Light direction, wave normal and the eye vector must all use world space.
+        let view_dir = normalize(u.camera_pos - in.frag_world_pos);
         var fresnel = pow(1.0 - max(dot(view_dir, wave_normal), 0.0), 4.0);
         fresnel = clamp(fresnel, 0.0, 1.0);
         let sky_reflection = mix(u.atmosphere_color * 1.1, u.atmosphere_color * 1.3, fresnel);
@@ -493,9 +493,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let spec_wide = pow(max(dot(wave_normal, half_dir), 0.0), 32.0) * 0.2;
         let spec_glitter = pow(max(dot(wave_normal, half_dir), 0.0), 256.0)
                          * step(0.96, noise21(water_uv * 15.0 + vec2<f32>(u.time)));
-        _ = spec_sharp;
-        _ = spec_wide;
-        _ = spec_glitter;
 
         let face_x = fract(in.frag_world_pos.x);
         let face_z = fract(in.frag_world_pos.z);

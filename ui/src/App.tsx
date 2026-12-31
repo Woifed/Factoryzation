@@ -55,6 +55,9 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Автоповтор удерживаемой клавиши не должен превращаться в поток
+      // переключений состояний (пауза/инвентарь/чат).
+      if (e.repeat) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         send({ type: 'escape' });
@@ -66,7 +69,11 @@ export function App() {
         return;
       }
       const inInput = e.target instanceof HTMLInputElement;
-      if (!inInput && (e.key === 'e' || e.key === 'E' || e.key === 'у' || e.key === 'У')) {
+      if (
+        !inInput &&
+        !state?.hud?.chat.open &&
+        (e.key === 'e' || e.key === 'E' || e.key === 'у' || e.key === 'У')
+      ) {
         if (state?.screen === 'Playing') {
           e.preventDefault();
           send({ type: 'inv_toggle' });
@@ -75,7 +82,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [state?.screen]);
+  }, [state?.screen, state?.hud?.chat.open]);
 
   if (!state || !state.meta) return null;
 

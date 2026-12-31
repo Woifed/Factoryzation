@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 
 use factoryzation_common::items::{ItemId, ItemRegistry, Storage, StorageKind};
 use factoryzation_common::world::BlockRegistry;
-use factoryzation_game::content::{ChatCommands, GameMode, GameSettings, GameState};
+use factoryzation_game::content::{ChatCommands, GameMode, GameSettings};
 
 use crate::engine::game_inventory::StorageTarget;
+use crate::engine::ui_state::{UiAction, UiMode};
 use crate::engine::menu_ui::{
     SLIDER_MAX_CAVE, SLIDER_MAX_FREQ, SLIDER_MAX_HEIGHT, SLIDER_MAX_LACUNARITY,
     SLIDER_MAX_OCTAVES, SLIDER_MAX_PERSISTENCE, SLIDER_MAX_SEA_LEVEL, SLIDER_MIN_CAVE,
@@ -150,11 +151,12 @@ fn encode_preview_png(p: &WorldPreview) -> Option<String> {
 /// только по запросу страницы (`ui_ready`) или при первом показе, чтобы не
 /// гонять его через evaluate_script каждый кадр.
 pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
-    let state = format!("{:?}", game.game_state);
+    let mode = game.ui_mode();
+    let state = format!("{:?}", mode.screen_game_state());
 
     let mut snapshot = json!({
         "screen": state,
-        "inventory_open": game.inventory_open,
+        "inventory_open": mode.inventory_open(),
     });
     if include_meta {
         snapshot["meta"] = game.ui_meta.clone().unwrap_or(Value::Null);
@@ -169,7 +171,7 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
             "status": menu.world_list_status,
         });
         let mut preview_url: Option<String> = None;
-        if game.game_state == GameState::CreateWorld {
+        if mode == UiMode::CreateWorld {
             menu.preview.regenerate_if_needed();
             let key = preview_key(&menu.preview);
             let refresh = game
@@ -267,7 +269,7 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
         None => Vec::new(),
     };
 
-    let chat_open = game.chat.is_open();
+    let chat_open = mode == UiMode::Chat;
     let chat_input = game.chat.input();
     let suggestions: Vec<String> = if chat_open && chat_input.starts_with('/') {
         ChatCommands::get_suggestions(&chat_input)
@@ -363,13 +365,6 @@ fn bool_field(v: &Value, key: &str) -> Option<bool> {
     v.get(key).and_then(|x| x.as_bool())
 }
 
-pub(crate) fn set_menu_state(game: &mut Game, state: GameState) {
-    game.game_state = state;
-    if let Some(menu) = game.menu.as_mut() {
-        menu.state = state;
-    }
-}
-
 /// Общая обработка Escape: и из React (IPC), и из winit-ввода, чтобы клавиша
 /// работала даже если WebView не получил фокус клавиатуры.
 pub(crate) fn handle_escape(game: &mut Game) {
@@ -380,36 +375,18 @@ pub(crate) fn handle_escape(game: &mut Game) {
         return;
     }
     game.last_escape_action_time = now;
-    if game.inventory_open {
-        game.close_inventory();
-        return;
-    }
-    if game.chat.is_open() {
-        game.chat.close();
-        game.chat_history_index = -1;
-        game.capture_mouse();
-        return;
-    }
-    if let Some(menu) = game.menu.as_mut() {
-        if menu.cancel_pending_delete() {
-            return;
+
+    // Открытый диалог подтверждения удаления перехватывает Escape.
+    if game.ui_mode() == UiMode::WorldSelect {
+        if let Some(menu) = game.menu.as_mut() {
+            if menu.cancel_pending_delete() {
+                game.ui_dirty = true;
+                return;
+            }
         }
     }
-    match game.game_state {
-        GameState::CreateWorld | GameState::WorldSelect | GameState::MultiplayerConnect => {
-            set_menu_state(game, GameState::MainMenu);
-        }
-        GameState::Settings => set_menu_state(game, GameState::Paused),
-        GameState::Paused => {
-            set_menu_state(game, GameState::Playing);
-            game.capture_mouse();
-        }
-        GameState::Playing => {
-            set_menu_state(game, GameState::Paused);
-            game.release_mouse();
-        }
-        _ => {}
-    }
+
+    game.send_ui_action(UiAction::Escape);
 }
 
 /// Разобрать и исполнить все накопленные IPC-действия от React.
@@ -433,6 +410,7 @@ pub fn process_ui(game: &mut Game) {
 }
 
 fn apply_action(game: &mut Game, kind: &str, a: &Value) {
+    let mode = game.ui_mode();
     match kind {
         // React сообщает, что страница загружена и готова принимать состояние.
         "ui_ready" => {
@@ -444,71 +422,110 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
         // ===================== Общие переходы =====================
         "escape" => handle_escape(game),
         "play" | "open_world_select" => {
-            if let Some(menu) = game.menu.as_mut() {
-                menu.refresh_saved_worlds();
+            if mode == UiMode::MainMenu {
+                if let Some(menu) = game.menu.as_mut() {
+                    menu.refresh_saved_worlds();
+                }
+                game.send_ui_action(UiAction::Play);
             }
-            set_menu_state(game, GameState::WorldSelect);
         }
-        "open_create_world" => set_menu_state(game, GameState::CreateWorld),
-        "open_multiplayer" => set_menu_state(game, GameState::MultiplayerConnect),
+        "open_create_world" => {
+            if mode == UiMode::WorldSelect {
+                game.send_ui_action(UiAction::OpenCreateWorld);
+            }
+        }
+        "open_multiplayer" => {
+            if mode == UiMode::MainMenu {
+                game.send_ui_action(UiAction::OpenMultiplayer);
+            }
+        }
         "back" => {
-            if game.game_state == GameState::Settings {
-                set_menu_state(game, GameState::Paused);
-            } else {
-                set_menu_state(game, GameState::MainMenu);
+            if matches!(
+                mode,
+                UiMode::WorldSelect
+                    | UiMode::CreateWorld
+                    | UiMode::MultiplayerConnect
+                    | UiMode::Settings
+            ) {
+                game.send_ui_action(UiAction::Back);
             }
         }
         "quit" => game.quit_requested = true,
         "resume" => {
-            set_menu_state(game, GameState::Playing);
-            game.capture_mouse();
+            if mode == UiMode::Paused {
+                game.send_ui_action(UiAction::Resume);
+            }
         }
         "exit_to_menu" => {
-            game.save_game();
-            if let Some(audio) = game.audio.as_mut() {
-                audio.stop_playlist();
+            if matches!(mode, UiMode::Paused | UiMode::Settings) {
+                game.save_game();
+                if let Some(audio) = game.audio.as_mut() {
+                    audio.stop_playlist();
+                }
+                game.send_ui_action(UiAction::ExitToMenu);
             }
-            set_menu_state(game, GameState::MainMenu);
-            game.release_mouse();
         }
-        "open_settings" => set_menu_state(game, GameState::Settings),
+        "open_settings" => {
+            if mode == UiMode::Paused {
+                game.send_ui_action(UiAction::OpenSettings);
+            }
+        }
         "toggle_fullscreen" => game.toggle_fullscreen(),
 
         // ===================== Выбор мира =====================
         "select_world" => {
-            if let Some(name) = str_field(a, "name") {
-                game.load_game(name);
+            if mode == UiMode::WorldSelect {
+                let delete_pending = game
+                    .menu
+                    .as_ref()
+                    .and_then(|m| m.confirm_delete_world.as_ref())
+                    .is_some();
+                if !delete_pending {
+                    if let Some(name) = str_field(a, "name") {
+                        game.load_game(name);
+                    }
+                }
             }
         }
         "delete_ask" => {
-            if let Some(name) = str_field(a, "name") {
-                if let Some(menu) = game.menu.as_mut() {
-                    menu.confirm_delete_world = Some(name.to_string());
+            if mode == UiMode::WorldSelect {
+                if let Some(name) = str_field(a, "name") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        menu.confirm_delete_world = Some(name.to_string());
+                    }
                 }
             }
         }
         "delete_cancel" => {
-            if let Some(menu) = game.menu.as_mut() {
-                menu.cancel_pending_delete();
+            if mode == UiMode::WorldSelect {
+                if let Some(menu) = game.menu.as_mut() {
+                    menu.cancel_pending_delete();
+                }
             }
         }
         "delete_confirm" => {
-            if let Some(menu) = game.menu.as_mut() {
-                menu.confirm_delete_world();
+            if mode == UiMode::WorldSelect {
+                if let Some(menu) = game.menu.as_mut() {
+                    menu.confirm_delete_world();
+                }
             }
         }
         "refresh_worlds" => {
-            if let Some(menu) = game.menu.as_mut() {
-                menu.refresh_saved_worlds();
+            if mode == UiMode::WorldSelect {
+                if let Some(menu) = game.menu.as_mut() {
+                    menu.refresh_saved_worlds();
+                }
             }
         }
         "world_scroll" => {
-            if let Some(delta) = f32_field(a, "delta") {
-                if let Some(menu) = game.menu.as_mut() {
-                    if menu.confirm_delete_world.is_none() {
-                        let max = (menu.saved_world_names.len() as i32 - 10).max(0);
-                        menu.world_list_scroll =
-                            (menu.world_list_scroll - delta.signum() as i32).clamp(0, max);
+            if mode == UiMode::WorldSelect {
+                if let Some(delta) = f32_field(a, "delta") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        if menu.confirm_delete_world.is_none() {
+                            let max = (menu.saved_world_names.len() as i32 - 10).max(0);
+                            menu.world_list_scroll =
+                                (menu.world_list_scroll - delta.signum() as i32).clamp(0, max);
+                        }
                     }
                 }
             }
@@ -516,96 +533,117 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
 
         // ===================== Создание мира =====================
         "set_name" => {
-            if let Some(value) = str_field(a, "value") {
-                if let Some(menu) = game.menu.as_mut() {
-                    let filtered: String = value.chars().take(24).collect();
-                    menu.name_input = filtered;
-                    menu.apply_name_input();
+            if mode == UiMode::CreateWorld {
+                if let Some(value) = str_field(a, "value") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        let filtered: String = value.chars().take(24).collect();
+                        menu.name_input = filtered;
+                        menu.apply_name_input();
+                    }
                 }
             }
         }
         "set_seed" => {
-            if let Some(value) = str_field(a, "value") {
-                if let Some(menu) = game.menu.as_mut() {
-                    let filtered: String = value
-                        .chars()
-                        .filter(|c| c.is_ascii_digit() || *c == '-')
-                        .take(12)
-                        .collect();
-                    menu.seed_input = filtered;
-                    menu.apply_seed_input();
+            if mode == UiMode::CreateWorld {
+                if let Some(value) = str_field(a, "value") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        let filtered: String = value
+                            .chars()
+                            .filter(|c| c.is_ascii_digit() || *c == '-')
+                            .take(12)
+                            .collect();
+                        menu.seed_input = filtered;
+                        menu.apply_seed_input();
+                    }
                 }
             }
         }
         "random_seed" => {
-            if let Some(menu) = game.menu.as_mut() {
-                menu.randomize_seed();
+            if mode == UiMode::CreateWorld {
+                if let Some(menu) = game.menu.as_mut() {
+                    menu.randomize_seed();
+                }
             }
         }
         "set_mode" => {
-            if let Some(mode) = str_field(a, "mode") {
-                if let Some(menu) = game.menu.as_mut() {
-                    menu.selected_game_mode = match mode {
-                        "Creative" => GameMode::Creative,
-                        _ => GameMode::Survival,
-                    };
+            if mode == UiMode::CreateWorld {
+                if let Some(mode_str) = str_field(a, "mode") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        menu.selected_game_mode = match mode_str {
+                            "Creative" => GameMode::Creative,
+                            _ => GameMode::Survival,
+                        };
+                    }
                 }
             }
         }
         "slider" => {
-            if let (Some(index), Some(value)) = (i32_field(a, "index"), f32_field(a, "value")) {
-                if let Some(menu) = game.menu.as_mut() {
-                    menu.apply_slider_value(index as usize, value);
+            if mode == UiMode::CreateWorld {
+                if let (Some(index), Some(value)) = (i32_field(a, "index"), f32_field(a, "value")) {
+                    if let Some(menu) = game.menu.as_mut() {
+                        menu.apply_slider_value(index as usize, value);
+                    }
                 }
             }
         }
         "create_world" => {
-            let seed = game.menu.as_ref().map(|m| m.world_seed).unwrap_or(42);
-            let mode = game
-                .menu
-                .as_ref()
-                .map(|m| m.selected_game_mode)
-                .unwrap_or(GameMode::Survival);
-            game.start_game(seed, mode);
+            if mode == UiMode::CreateWorld {
+                let seed = game.menu.as_ref().map(|m| m.world_seed).unwrap_or(42);
+                let game_mode = game
+                    .menu
+                    .as_ref()
+                    .map(|m| m.selected_game_mode)
+                    .unwrap_or(GameMode::Survival);
+                game.start_game(seed, game_mode);
+            }
         }
 
         // ===================== Мультиплеер =====================
         "set_ip" => {
-            if let Some(value) = str_field(a, "value") {
-                if let Some(menu) = game.menu.as_mut() {
-                    menu.connect_ip = value.chars().take(64).collect();
+            if mode == UiMode::MultiplayerConnect {
+                if let Some(value) = str_field(a, "value") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        menu.connect_ip = value.chars().take(64).collect();
+                    }
                 }
             }
         }
         "set_port" => {
-            if let Some(value) = str_field(a, "value") {
-                if let Some(menu) = game.menu.as_mut() {
-                    menu.connect_port = value
-                        .chars()
-                        .filter(|c| c.is_ascii_digit())
-                        .take(5)
-                        .collect();
+            if mode == UiMode::MultiplayerConnect {
+                if let Some(value) = str_field(a, "value") {
+                    if let Some(menu) = game.menu.as_mut() {
+                        menu.connect_port = value
+                            .chars()
+                            .filter(|c| c.is_ascii_digit())
+                            .take(5)
+                            .collect();
+                    }
                 }
             }
         }
         "connect" | "host" => {
-            let ip = game
-                .menu
-                .as_ref()
-                .map(|m| m.connect_ip.clone())
-                .unwrap_or_else(|| "127.0.0.1".to_string());
-            let port_text = game
-                .menu
-                .as_ref()
-                .map(|m| m.connect_port.clone())
-                .unwrap_or_else(|| "7777".to_string());
-            let port = port_text.trim().parse::<u16>().unwrap_or(25565);
-            let host = kind == "host";
-            game.start_multiplayer(host, &ip, port);
+            if mode == UiMode::MultiplayerConnect {
+                let ip = game
+                    .menu
+                    .as_ref()
+                    .map(|m| m.connect_ip.clone())
+                    .unwrap_or_else(|| "127.0.0.1".to_string());
+                let port_text = game
+                    .menu
+                    .as_ref()
+                    .map(|m| m.connect_port.clone())
+                    .unwrap_or_else(|| "7777".to_string());
+                let port = port_text.trim().parse::<u16>().unwrap_or(25565);
+                let host = kind == "host";
+                game.start_multiplayer(host, &ip, port);
+            }
         }
 
         // ===================== Настройки =====================
         "settings_set" => {
+            if mode != UiMode::Settings {
+                return;
+            }
             if let Some(key) = str_field(a, "key") {
                 let mut settings = game.game_settings.clone();
                 match key {
@@ -661,56 +699,82 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
             }
         }
         "settings_defaults" => {
-            let mut settings = GameSettings::default();
-            settings.fullscreen = game.is_fullscreen;
-            game.apply_settings(settings.clone());
-            if let Some(menu) = game.menu.as_mut() {
-                menu.settings = settings;
+            if mode == UiMode::Settings {
+                let mut settings = GameSettings::default();
+                settings.fullscreen = game.is_fullscreen;
+                game.apply_settings(settings.clone());
+                if let Some(menu) = game.menu.as_mut() {
+                    menu.settings = settings;
+                }
             }
         }
 
         // ===================== Инвентарь =====================
-        "inv_toggle" => game.toggle_inventory(),
-        "inv_close" => game.close_inventory(),
+        "inv_toggle" => {
+            if matches!(mode, UiMode::Playing | UiMode::Inventory) {
+                game.send_ui_action(UiAction::ToggleInventory);
+            }
+        }
+        "inv_close" => {
+            if mode == UiMode::Inventory {
+                game.send_ui_action(UiAction::CloseInventory);
+            }
+        }
         "inv_slot_down" => {
-            if let (Some(storage), Some(slot), Some(right)) = (
-                str_field(a, "storage").and_then(StorageTarget::from_str),
-                i32_field(a, "slot"),
-                bool_field(a, "right"),
-            ) {
-                game.handle_inventory_slot_down(storage, slot, right);
+            if mode == UiMode::Inventory {
+                if let (Some(storage), Some(slot), Some(right)) = (
+                    str_field(a, "storage").and_then(StorageTarget::from_str),
+                    i32_field(a, "slot"),
+                    bool_field(a, "right"),
+                ) {
+                    game.handle_inventory_slot_down(storage, slot, right);
+                }
             }
         }
         "inv_slot_enter" => {
-            if let (Some(storage), Some(slot)) = (
-                str_field(a, "storage").and_then(StorageTarget::from_str),
-                i32_field(a, "slot"),
-            ) {
-                game.inventory_drag_enter(storage, slot);
+            if mode == UiMode::Inventory {
+                if let (Some(storage), Some(slot)) = (
+                    str_field(a, "storage").and_then(StorageTarget::from_str),
+                    i32_field(a, "slot"),
+                ) {
+                    game.inventory_drag_enter(storage, slot);
+                }
             }
         }
-        "inv_mouse_up" => game.finalize_drag(),
+        "inv_mouse_up" => {
+            if mode == UiMode::Inventory {
+                game.finalize_drag();
+            }
+        }
         "inv_hover" => {
-            game.hover_slot = str_field(a, "storage")
-                .and_then(StorageTarget::from_str)
-                .zip(i32_field(a, "slot"));
+            if mode == UiMode::Inventory {
+                game.hover_slot = str_field(a, "storage")
+                    .and_then(StorageTarget::from_str)
+                    .zip(i32_field(a, "slot"));
+            }
         }
         "inv_scroll" => {
-            if let Some(delta) = f32_field(a, "delta") {
-                game.inventory_scroll(delta);
+            if mode == UiMode::Inventory {
+                if let Some(delta) = f32_field(a, "delta") {
+                    game.inventory_scroll(delta);
+                }
             }
         }
         "inv_drop" => {
-            game.handle_drop_key_with(bool_field(a, "all").unwrap_or(false));
+            if mode == UiMode::Inventory {
+                game.handle_drop_key_with(bool_field(a, "all").unwrap_or(false));
+            }
         }
         "select_slot" => {
-            if let Some(slot) = i32_field(a, "slot") {
-                if (0..Game::HOTBAR_SIZE as i32).contains(&slot) {
-                    game.selected_slot = slot;
-                    game.ui_dirty = true;
-                    // В HUD-режиме клик по слоту не должен забирать фокус у winit.
-                    if let Some(bridge) = game.ui_bridge.as_ref() {
-                        bridge.focus_parent();
+            if mode == UiMode::Playing {
+                if let Some(slot) = i32_field(a, "slot") {
+                    if (0..Game::HOTBAR_SIZE as i32).contains(&slot) {
+                        game.selected_slot = slot;
+                        game.ui_dirty = true;
+                        // В HUD-режиме клик по слоту не должен забирать фокус у winit.
+                        if let Some(bridge) = game.ui_bridge.as_ref() {
+                            bridge.focus_parent();
+                        }
                     }
                 }
             }
@@ -718,8 +782,8 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
 
         // ===================== Чат (React-ввод) =====================
         "chat_input" => {
-            if let Some(value) = str_field(a, "value") {
-                if game.chat.is_open() {
+            if mode == UiMode::Chat {
+                if let Some(value) = str_field(a, "value") {
                     game.chat.set_input(value);
                     game.chat_suggestion_index = 0;
                     game.chat_history_index = -1;
@@ -729,12 +793,12 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
             }
         }
         "chat_submit" => {
-            if let Some(value) = str_field(a, "value") {
-                game.chat.set_input(value);
-            }
-            if game.chat.is_open() {
+            if mode == UiMode::Chat {
+                if let Some(value) = str_field(a, "value") {
+                    game.chat.set_input(value);
+                }
                 let submitted_text = game.chat.submit();
-                game.capture_mouse();
+                game.send_ui_action(UiAction::CloseChat);
                 if !submitted_text.trim().is_empty() {
                     game.add_chat_history(&submitted_text);
                     game.execute_chat_command(&submitted_text);
@@ -745,22 +809,29 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
             }
         }
         "chat_close" => {
-            if game.chat.is_open() {
-                game.chat.close();
-                game.chat_history_index = -1;
-                game.chat_player_typing = false;
-                game.capture_mouse();
-                game.ui_dirty = true;
+            if mode == UiMode::Chat {
+                game.send_ui_action(UiAction::CloseChat);
             }
         }
         "chat_tab" => {
-            if game.chat.is_open() {
+            if mode == UiMode::Chat {
                 game.insert_selected_suggestion();
                 game.ui_dirty = true;
             }
         }
+        "chat_pick_suggestion" => {
+            if mode == UiMode::Chat {
+                if let Some(index) = i32_field(a, "index") {
+                    if index >= 0 {
+                        game.chat_suggestion_index = index;
+                        game.insert_selected_suggestion();
+                        game.ui_dirty = true;
+                    }
+                }
+            }
+        }
         "chat_arrow" => {
-            if game.chat.is_open() {
+            if mode == UiMode::Chat {
                 let dir = i32_field(a, "direction").unwrap_or(0);
                 if dir < 0 {
                     chat_history_or_suggestion_step(game, -1);
@@ -772,32 +843,46 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
         }
 
         // ===================== Ввод из HUD (F1: свободный курсор) =====================
-        "game_mouse_down" | "game_mouse_up" => {
-            let button = match i32_field(a, "button").unwrap_or(0) {
-                0 => winit::event::MouseButton::Left,
-                1 => winit::event::MouseButton::Middle,
-                2 => winit::event::MouseButton::Right,
-                _ => winit::event::MouseButton::Other(0),
-            };
-            if let Some(bridge) = game.ui_bridge.as_ref() {
-                bridge.focus_parent();
-            }
-            if kind == "game_mouse_down" {
+        "game_mouse_down" => {
+            if mode == UiMode::Playing {
+                let button = parse_mouse_button(a);
+                if let Some(bridge) = game.ui_bridge.as_ref() {
+                    bridge.focus_parent();
+                }
                 game.on_mouse_down(button);
-            } else {
-                game.on_mouse_up(button);
             }
         }
+        "game_mouse_up" => {
+            // Снятие кнопки безопасно в любом режиме — очищает залипания.
+            let button = parse_mouse_button(a);
+            if mode == UiMode::Playing {
+                if let Some(bridge) = game.ui_bridge.as_ref() {
+                    bridge.focus_parent();
+                }
+            }
+            game.on_mouse_up(button);
+        }
         "game_scroll" => {
-            if let Some(delta) = f32_field(a, "delta") {
-                game.on_mouse_scroll(delta);
+            if mode == UiMode::Playing {
+                if let Some(delta) = f32_field(a, "delta") {
+                    game.on_mouse_scroll(delta);
+                }
             }
         }
         _ => {}
     }
 }
 
-fn chat_history_or_suggestion_step(game: &mut Game, dir: i32) {
+fn parse_mouse_button(a: &Value) -> winit::event::MouseButton {
+    match i32_field(a, "button").unwrap_or(0) {
+        0 => winit::event::MouseButton::Left,
+        1 => winit::event::MouseButton::Middle,
+        2 => winit::event::MouseButton::Right,
+        _ => winit::event::MouseButton::Other(0),
+    }
+}
+
+pub(crate) fn chat_history_or_suggestion_step(game: &mut Game, dir: i32) {
     if !game.chat_player_typing {
         if dir < 0 {
             if !game.chat_history.is_empty() {
@@ -846,8 +931,8 @@ pub fn sync_ui(game: &mut Game) {
 
     // WebView видим всегда: в меню/инвентаре/чате — на всё окно и с фокусом,
     // в геймплее — нижняя полоса HUD (хотбар/чат), ввод остаётся у winit.
-    let interactive =
-        game.game_state != GameState::Playing || game.inventory_open || game.chat.is_open();
+    let mode = game.ui_mode();
+    let interactive = mode.is_interactive();
     let (win_w, win_h) = game.window_size();
     let was_interactive = game.ui_bridge.as_ref().unwrap().is_interactive();
     {
@@ -875,17 +960,12 @@ pub fn sync_ui(game: &mut Game) {
 
     // Смена экрана/инвентаря/чата/слота из winit-ввода должна попасть в UI
     // немедленно, не дожидаясь поллинг-тиков.
-    let state_key = (
-        game.game_state,
-        game.inventory_open,
-        game.chat.is_open(),
-        game.selected_slot,
-    );
+    let state_key = (game.ui_mode(), game.selected_slot);
     if game.last_ui_state != Some(state_key) {
         game.last_ui_state = Some(state_key);
         game.ui_dirty = true;
     }
-    if game.game_state == GameState::Playing && game.mining_target.is_some() {
+    if game.ui_mode() == UiMode::Playing && game.mining_target.is_some() {
         // Полоса добычи анимируется каждый кадр.
         game.ui_dirty = true;
     }

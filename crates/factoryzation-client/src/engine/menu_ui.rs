@@ -4,14 +4,12 @@
 // (см. `ui_bridge.rs` и каталог `ui/`), а этот модуль хранит авторитетное
 // состояние и игровую логику экранов.
 
-use factoryzation_game::content::{GameMode, GameSettings, GameState, WorldSaveManager};
+use factoryzation_game::content::{GameMode, GameSettings, WorldSaveManager};
 
 use crate::engine::WorldPreview;
 
 /// `MenuUI` — состояние экранов меню и превью мира.
 pub struct MenuUI {
-    pub state: GameState,
-
     pub world_name: String,
     pub world_seed: i32,
     pub seed_input: String,
@@ -60,7 +58,6 @@ pub const SLIDER_MAX_SEA_LEVEL: f32 = 64.0;
 impl MenuUI {
     pub fn new() -> Self {
         Self {
-            state: GameState::MainMenu,
             world_name: "New World".to_string(),
             world_seed: 42,
             seed_input: "42".to_string(),

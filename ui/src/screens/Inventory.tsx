@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { send } from '../ipc';
-import { SlotIcon, slotName } from '../icons';
+import { slotName } from '../icons';
+import { SlotBox, SlotTooltip, slotVars } from '../slot';
 import type { InventoryView, SlotStack, StorageTarget, UiMeta } from '../types';
 
 function Slot({
@@ -24,24 +25,21 @@ function Slot({
   hovered: boolean;
   onHover: (h: { storage: StorageTarget; slot: number } | null) => void;
 }) {
-  const isDragTarget = view.dragging && view.drag_slots.includes(slot);
-  const name = slotName(stack, meta);
-  const displayCount = dragCount ?? stack.count;
+  const isDragStorage = view.dragging && view.drag_storage === target;
+  const isDragTarget = isDragStorage && view.drag_slots.includes(slot);
+  const isHotbarSlot = target === 'player' && slot < 9;
+  const selected = isHotbarSlot && slot === view.selected_slot;
 
   return (
-    <div
-      className={`relative flex items-center justify-center border select-none ${
-        isDragTarget
-          ? 'border-red-400/90 bg-red-500/25'
-          : hovered
-            ? 'border-sky-300/80'
-            : 'border-slate-500/40'
-      }`}
-      style={{
-        width: 'var(--slot)',
-        height: 'var(--slot)',
-        background: tint ?? 'rgba(56, 56, 72, 0.9)',
-      }}
+    <SlotBox
+      stack={stack}
+      meta={meta}
+      selected={selected}
+      hovered={hovered}
+      dragTarget={isDragTarget}
+      tint={tint}
+      displayCount={isDragStorage ? dragCount : undefined}
+      dataHotbarSlot={isHotbarSlot ? slot : undefined}
       onPointerDown={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -54,15 +52,7 @@ function Slot({
       }}
       onPointerLeave={() => onHover(null)}
       onContextMenu={(e) => e.preventDefault()}
-      title={name ?? undefined}
-    >
-      <SlotIcon stack={stack} meta={meta} size={Math.round(38)} />
-      {displayCount > 1 && (
-        <span className="absolute bottom-0 right-0.5 text-[11px] font-bold text-white drop-shadow-[0_1px_2px_#000]">
-          {displayCount}
-        </span>
-      )}
-    </div>
+    />
   );
 }
 
@@ -87,26 +77,23 @@ function CursorOverlay({
 
   return (
     <>
-      {hoverName && (
-        <div
-          className="fixed z-30 px-2 py-1 bg-slate-950/90 border border-slate-500/60 text-slate-100 text-xs font-mono pointer-events-none"
-          style={{ left: cursor.x + 16, top: cursor.y - 28 }}
-        >
-          {hoverName}
-        </div>
-      )}
+      {hoverName && <SlotTooltip name={hoverName} x={cursor.x} y={cursor.y} />}
 
       {(held.block !== 0 || held.item !== 0) && (
         <div
           className="fixed z-40 pointer-events-none"
-          style={{ left: cursor.x - 20, top: cursor.y - 20 }}
+          style={{
+            left: cursor.x,
+            top: cursor.y,
+            transform: 'translate(-50%, -50%)',
+          }}
         >
-          <SlotIcon stack={held} meta={meta} size={40} />
-          {held.count > 1 && (
-            <span className="absolute bottom-0 right-0 text-[11px] font-bold text-white drop-shadow-[0_1px_2px_#000]">
-              {held.count}
-            </span>
-          )}
+          <SlotBox
+            stack={held}
+            meta={meta}
+            tint="transparent"
+            style={{ border: 'none' }}
+          />
         </div>
       )}
     </>
@@ -119,6 +106,7 @@ export function Inventory({ view, meta }: { view: InventoryView; meta: UiMeta })
   useEffect(() => {
     const onUp = () => send({ type: 'inv_mouse_up' });
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (e.key === 'q' || e.key === 'Q' || e.key === 'й' || e.key === 'Й') {
         send({ type: 'inv_drop', all: e.ctrlKey });
       }
@@ -164,12 +152,7 @@ export function Inventory({ view, meta }: { view: InventoryView; meta: UiMeta })
   return (
     <div
       className="w-full h-full relative overflow-hidden select-none bg-black/45"
-      style={
-        {
-          '--slot': 'clamp(34px, 4vw, 56px)',
-          '--gap': 'calc(var(--slot) * 0.075)',
-        } as React.CSSProperties
-      }
+      style={slotVars}
       onWheel={(e) => {
         e.preventDefault();
         send({ type: 'inv_scroll', delta: -e.deltaY / 40 });
@@ -250,11 +233,14 @@ export function Inventory({ view, meta }: { view: InventoryView; meta: UiMeta })
         </div>
       )}
 
-      {/* Сетка игрока: 9×4, нижний ряд — хотбар (слоты 0..8) */}
+      {/* Сетка игрока: 9×4, нижний ряд — хотбар (слоты 0..8).
+          Нижний ряд привязан к той же позиции, что и HUD-хотбар
+          (нижняя граница -0.85 NDC == 7.5% высоты экрана), поэтому при
+          открытии инвентаря слоты не смещаются. */}
       <div
         className="absolute left-1/2 -translate-x-1/2 grid grid-cols-9"
         style={{
-          top: '72.4%',
+          bottom: 'calc(7.5% - var(--gap) - 1px)',
           gap: 'var(--gap)',
           background: 'rgba(38, 38, 51, 0.85)',
           padding: 'var(--gap)',
@@ -273,7 +259,7 @@ export function Inventory({ view, meta }: { view: InventoryView; meta: UiMeta })
                 stack={stack}
                 meta={meta}
                 view={view}
-                tint={slot < 9 ? 'rgba(46, 64, 89, 0.92)' : undefined}
+                tint={undefined}
                 hovered={hover?.storage === 'player' && hover.slot === slot}
                 onHover={setHover}
                 dragCount={dragCounts.get(slot)}

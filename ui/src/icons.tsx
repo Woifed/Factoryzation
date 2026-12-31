@@ -140,7 +140,9 @@ function TileFace({ face, meta }: { face: Face; meta: UiMeta }) {
   );
 }
 
-function BlockIcon({ block, meta, size }: { block: BlockMeta; meta: UiMeta; size: number }) {
+type IconSize = number | string;
+
+function BlockIcon({ block, meta, size }: { block: BlockMeta; meta: UiMeta; size: IconSize }) {
   const topTex = block.top_tex >= 0 ? block.top_tex : 0;
   const sideTex = block.side_tex >= 0 ? block.side_tex : topTex;
   const faces = blockBoxes(block).flatMap((box) => boxFaces(box, topTex, sideTex));
@@ -159,7 +161,7 @@ function BlockIcon({ block, meta, size }: { block: BlockMeta; meta: UiMeta; size
   );
 }
 
-function ItemIcon({ icon, size }: { icon: string; size: number }) {
+function ItemIcon({ icon, size }: { icon: string; size: IconSize }) {
   if (icon === 'MP5') {
     return (
       <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
@@ -208,7 +210,7 @@ export function SlotIcon({
 }: {
   stack: SlotStack;
   meta: UiMeta;
-  size?: number;
+  size?: IconSize;
 }) {
   if (stack.block === 0 && stack.item === 0) return null;
 

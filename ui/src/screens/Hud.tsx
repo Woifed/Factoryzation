@@ -1,17 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { send } from '../ipc';
-import { SlotIcon, slotName } from '../icons';
+import { slotName } from '../icons';
+import { SlotBox, SlotTooltip, slotVars } from '../slot';
 import type { HudView, SlotStack, UiMeta, Viewport } from '../types';
 
-// Геометрия повторяет старый Rust-рендер HUD в NDC-координатах
-// (x ∈ [-1, 1] слева направо, y ∈ [-1, 1] снизу вверх).
-const SLOT_W = 0.08;
-const SLOT_GAP = 0.006;
-const SLOT_H = (SLOT_W * 8) / 5;
+// Нижняя граница хотбара в NDC-координатах (переводится в пиксели экрана).
 const HOTBAR_COUNT = 9;
-const HOTBAR_TOTAL_W = HOTBAR_COUNT * SLOT_W + (HOTBAR_COUNT - 1) * SLOT_GAP;
-const HOTBAR_START_X = -HOTBAR_TOTAL_W / 2;
 const HOTBAR_START_Y = -0.85;
 
 const CHAT_PX = 0.006;
@@ -65,90 +59,22 @@ function makeCoords(viewport: Viewport): CoordMap {
   };
 }
 
-interface HotbarSlotProps {
-  index: number;
-  stack: SlotStack;
-  selected: boolean;
-  meta: UiMeta;
-  coords: CoordMap;
-  onSelect: (slot: number) => void;
-  onHover: (slot: number | null) => void;
-}
-
-const HotbarSlot = memo(function HotbarSlot({
-  index,
-  stack,
-  selected,
-  meta,
-  coords,
-  onSelect,
-  onHover,
-}: HotbarSlotProps) {
-  const sx = HOTBAR_START_X + index * (SLOT_W + SLOT_GAP);
-  const widthPx = coords.w(SLOT_W);
-  const heightPx = coords.h(SLOT_H);
-  const iconSize = Math.max(16, Math.min(widthPx, heightPx) * 0.72);
-  const hasContent = stack.block !== 0 || stack.item !== 0;
-
-  const style: CSSProperties = {
-    position: 'absolute',
-    left: coords.x(sx),
-    bottom: coords.yb(HOTBAR_START_Y),
-    width: widthPx,
-    height: heightPx,
-    background: selected ? 'rgba(230, 230, 230, 0.9)' : 'rgba(51, 51, 51, 0.7)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    userSelect: 'none',
-    cursor: 'pointer',
-  };
-
-  return (
-    <div
-      style={style}
-      data-hotbar-slot={index}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onSelect(index);
-      }}
-      onPointerEnter={() => onHover(index)}
-      onPointerLeave={() => onHover(null)}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {hasContent && <SlotIcon stack={stack} meta={meta} size={Math.round(iconSize)} />}
-      {stack.count > 1 && (
-        <span
-          style={{
-            position: 'absolute',
-            right: widthPx * 0.05,
-            bottom: heightPx * 0.02,
-            fontSize: Math.max(10, heightPx * 0.2),
-            lineHeight: 1,
-            fontWeight: 700,
-            color: '#fff',
-            textShadow: '0 1px 2px #000',
-            pointerEvents: 'none',
-          }}
-        >
-          {stack.count}
-        </span>
-      )}
-    </div>
-  );
-});
-
 function Hotbar({
   view,
   meta,
   coords,
+  interactive,
 }: {
   view: HudView['hotbar'];
   meta: UiMeta;
   coords: CoordMap;
+  interactive: boolean;
 }) {
-  const [hovered, setHovered] = useState<number | null>(null);
+  const [hovered, setHovered] = useState<{
+    slot: number;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const slots = useMemo(() => {
     const out: SlotStack[] = [];
@@ -162,81 +88,86 @@ function Hotbar({
     send({ type: 'select_slot', slot });
   };
 
-  const hoveredStack = hovered != null ? slots[hovered] : null;
+  const hoveredStack = hovered ? slots[hovered.slot] : null;
   const hoveredName = hoveredStack ? slotName(hoveredStack, meta) : null;
-  const hoveredX =
-    hovered != null
-      ? HOTBAR_START_X + hovered * (SLOT_W + SLOT_GAP) + SLOT_W / 2
-      : 0;
 
   const showBar = view.mining_time > 0 && view.mining_progress > 0;
   const fill = showBar ? Math.min(1, view.mining_progress / view.mining_time) : 0;
   const barW = 0.12;
   const barH = 0.008;
-  const barX = -barW / 2;
-  const barY = HOTBAR_START_Y + SLOT_H + 0.02;
 
   return (
     <>
-      {slots.map((stack, i) => (
-        <HotbarSlot
-          key={i}
-          index={i}
-          stack={stack}
-          selected={i === view.selected_slot}
-          meta={meta}
-          coords={coords}
-          onSelect={handleSelect}
-          onHover={setHovered}
-        />
-      ))}
-
-      {hoveredName && (
-        <div
-          style={{
-            position: 'absolute',
-            left: coords.x(hoveredX),
-            bottom: coords.yb(HOTBAR_START_Y + SLOT_H) + 6,
-            transform: 'translateX(-50%)',
-            padding: '2px 6px',
-            background: 'rgba(20, 20, 31, 0.92)',
-            color: '#fff',
-            fontSize: Math.max(11, coords.h(0.016)),
-            lineHeight: 1.2,
-            whiteSpace: 'nowrap',
-            pointerEvents: 'none',
-            zIndex: 10,
-          }}
-        >
-          {hoveredName}
-        </div>
-      )}
-
-      {showBar && (
-        <>
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          bottom: coords.yb(HOTBAR_START_Y),
+          transform: 'translateX(-50%)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 8,
+        }}
+      >
+        {showBar && (
           <div
             style={{
-              position: 'absolute',
-              left: coords.x(barX),
-              bottom: coords.yb(barY),
+              position: 'relative',
               width: coords.w(barW),
               height: Math.max(2, coords.h(barH)),
               background: 'rgba(25, 25, 25, 0.8)',
               pointerEvents: 'none',
             }}
-          />
-          <div
-            style={{
-              position: 'absolute',
-              left: coords.x(barX),
-              bottom: coords.yb(barY),
-              width: coords.w(barW) * fill,
-              height: Math.max(2, coords.h(barH)),
-              background: 'rgb(230, 76, 26)',
-              pointerEvents: 'none',
-            }}
-          />
-        </>
+          >
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: `${fill * 100}%`,
+                background: 'rgb(230, 76, 26)',
+              }}
+            />
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 'var(--gap)' }}>
+          {slots.map((stack, i) => (
+            <SlotBox
+              key={i}
+              stack={stack}
+              meta={meta}
+              selected={i === view.selected_slot}
+              hovered={hovered?.slot === i}
+              interactive={interactive}
+              dataHotbarSlot={i}
+              onPointerDown={(e) => {
+                if (!interactive) return;
+                e.preventDefault();
+                e.stopPropagation();
+                handleSelect(i);
+              }}
+              onPointerEnter={(e) => {
+                if (!interactive) return;
+                setHovered({ slot: i, x: e.clientX, y: e.clientY });
+              }}
+              onPointerMove={(e) => {
+                if (!interactive) return;
+                setHovered({ slot: i, x: e.clientX, y: e.clientY });
+              }}
+              onPointerLeave={() =>
+                setHovered((cur) => (cur?.slot === i ? null : cur))
+              }
+              onContextMenu={(e) => e.preventDefault()}
+            />
+          ))}
+        </div>
+      </div>
+
+      {interactive && hovered && hoveredName && (
+        <SlotTooltip name={hoveredName} x={hovered.x} y={hovered.y} />
       )}
     </>
   );
@@ -251,6 +182,7 @@ function Chat({
 }) {
   const open = view.open;
   const [draft, setDraft] = useState(view.input);
+  const [hoveredSuggestion, setHoveredSuggestion] = useState<number | null>(null);
   const lastSentRef = useRef(view.input);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -272,10 +204,18 @@ function Chat({
       });
     } else {
       inputRef.current?.blur();
+      lastSentRef.current = '';
+      setDraft('');
     }
     // Реагируем только на открытие/закрытие чата.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Сбрасываем hover при изменении списка подсказок или закрытии чата.
+  const sugKey = view.suggestions.join('\n');
+  useEffect(() => {
+    setHoveredSuggestion(null);
+  }, [sugKey, open]);
 
   if (!open && view.messages.length === 0) return null;
   if (!open) {
@@ -287,12 +227,27 @@ function Chat({
   const visibleMessages = view.messages.slice(-maxLines);
   const suggestions = open ? view.suggestions : [];
   const sugCount = suggestions.length;
-  const totalLines = visibleMessages.length + sugCount + (open ? 1 : 0);
+  const totalLines = visibleMessages.length + (open ? 1 : 0);
   if (totalLines === 0) return null;
 
-  const panelH = totalLines * CHAT_ROW_H + 0.02 + CHAT_ROW_H;
-  const fontSize = Math.max(10, coords.h(CHAT_LINE_H) * 1.05);
-  const lineBoxH = coords.h(CHAT_LINE_H);
+  // Считаем вертикальную раскладку в пикселях от фактического размера шрифта:
+  // при маленьком окне min-размер шрифта больше NDC-строки, и старые
+  // NDC-константы перестают вмещать текст в панель.
+  const fontPx = Math.max(10, coords.h(CHAT_LINE_H) * 1.05);
+  const rowStepPx = Math.max(coords.h(CHAT_ROW_H), fontPx * 1.3);
+  const padYPx = Math.max(2, fontPx * 0.25);
+  const baseBottomPx = coords.yb(CHAT_BASE_Y);
+
+  const panelLeftPx = coords.x(CHAT_PANEL_X);
+  const panelRightPx = coords.x(CHAT_PANEL_X + CHAT_PANEL_W);
+  const panelWidthPx = coords.w(CHAT_PANEL_W);
+  const textLeftPx = coords.x(CHAT_X);
+  const messageMaxW = Math.max(0, panelRightPx - textLeftPx - coords.w(0.01));
+
+  const panelBottomPx = baseBottomPx - padYPx;
+  const panelTopPx =
+    baseBottomPx + visibleMessages.length * rowStepPx + fontPx + padYPx;
+  const panelH = panelTopPx - panelBottomPx;
 
   // Позиции подсказок (как в старом рендере: над строкой ввода у курсора).
   let sugBox: {
@@ -300,36 +255,42 @@ function Chat({
     bottom: number;
     width: number;
     height: number;
-    rows: { label: string; color: string; bottom: number }[];
+    padX: number;
+    padY: number;
+    rowStep: number;
+    rows: { label: string; color: string }[];
   } | null = null;
   if (sugCount > 0) {
-    const caretX = CHAT_X + measureNdc(`> ${view.input}`, CHAT_PX);
     const labels = suggestions.map((name) => name.replace(/^\//, ''));
-    let maxLabelW = 0;
+    let maxChars = 0;
     for (const label of labels) {
-      maxLabelW = Math.max(maxLabelW, measureNdc(label, CHAT_PX));
+      maxChars = Math.max(maxChars, Array.from(label).length);
     }
-    const sugW = Math.min(maxLabelW + 0.02, 0.6);
-    let sugX = Math.min(caretX, 0.64 - sugW);
-    if (sugX < -0.97) sugX = -0.97;
-
-    const bottomAnchor = CHAT_BASE_Y + CHAT_ROW_H + CHAT_LINE_H * 0.5;
-    const anchors = labels.map(
-      (_, s) => bottomAnchor + (sugCount - 1 - s) * CHAT_ROW_H,
-    );
-    const padY = 0.006;
-    const boxTop = anchors[0] + padY;
-    const boxBottom = anchors[sugCount - 1] - CHAT_LINE_H - padY;
-    const sugH = boxTop - boxBottom;
+    // Ширина моноширинного символа ~0.62em — с запасом, чтобы текст не
+    // выходил за правый край плашки.
+    const maxLabelW = maxChars * fontPx * 0.62;
+    const padX = Math.max(4, fontPx * 0.45);
+    const padY = Math.max(2, fontPx * 0.2);
+    const maxBoxW = Math.max(fontPx * 4, coords.w(0.6));
+    const width = Math.min(maxLabelW + padX * 2, maxBoxW);
+    const caretX =
+      textLeftPx + (Array.from(view.input).length + 2) * fontPx * 0.61;
+    let left = Math.min(caretX, panelRightPx - width);
+    if (left < panelLeftPx + coords.w(0.01)) {
+      left = panelLeftPx + coords.w(0.01);
+    }
+    const bottom = baseBottomPx + rowStepPx;
     sugBox = {
-      left: coords.x(sugX),
-      bottom: coords.yb(boxBottom),
-      width: coords.w(sugW),
-      height: coords.h(sugH),
+      left,
+      bottom,
+      width,
+      height: sugCount * rowStepPx + padY * 2,
+      padX,
+      padY,
+      rowStep: rowStepPx,
       rows: labels.map((label, s) => ({
         label,
         color: s === view.selected_index ? 'rgb(255, 255, 153)' : 'rgb(179, 217, 255)',
-        bottom: anchors[s],
       })),
     };
   }
@@ -339,10 +300,10 @@ function Chat({
       <div
         style={{
           position: 'absolute',
-          left: coords.x(CHAT_PANEL_X),
-          bottom: coords.yb(CHAT_PANEL_BOTTOM),
-          width: coords.w(CHAT_PANEL_W),
-          height: coords.h(panelH),
+          left: panelLeftPx,
+          bottom: panelBottomPx,
+          width: panelWidthPx,
+          height: panelH,
           background: 'rgba(0, 0, 0, 0.5)',
           pointerEvents: 'none',
         }}
@@ -351,18 +312,22 @@ function Chat({
         .map((m, idx) => ({ m, k: visibleMessages.length - 1 - idx }))
         .reverse()
         .map(({ m, k }) => {
-          const y = CHAT_BASE_Y + (sugCount + 1 + k) * CHAT_ROW_H;
+          const y = baseBottomPx + (1 + k) * rowStepPx;
           return (
             <div
               key={`${k}-${m.time}`}
               style={{
                 position: 'absolute',
-                left: coords.x(CHAT_X),
-                bottom: coords.yb(y),
-                fontSize,
+                left: textLeftPx,
+                bottom: y,
+                width: messageMaxW,
+                fontSize: fontPx,
                 lineHeight: 1,
+                height: fontPx,
                 color: ndcColor(m.color),
-                whiteSpace: 'pre',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
                 pointerEvents: 'none',
               }}
             >
@@ -382,25 +347,55 @@ function Chat({
               height: sugBox.height,
               background: 'rgba(13, 26, 46, 0.85)',
               pointerEvents: 'none',
+              zIndex: 6,
             }}
           />
-          {sugBox.rows.map((row, i) => (
-            <div
-              key={i}
-              style={{
-                position: 'absolute',
-                left: sugBox!.left + coords.w(0.02),
-                bottom: coords.yb(row.bottom),
-                fontSize,
-                lineHeight: 1,
-                color: row.color,
-                whiteSpace: 'pre',
-                pointerEvents: 'none',
-              }}
-            >
-              {row.label}
-            </div>
-          ))}
+          {sugBox.rows.map((row, i) => {
+            const hovered = hoveredSuggestion === i;
+            return (
+              <div
+                key={i}
+                onMouseEnter={() => setHoveredSuggestion(i)}
+                onMouseLeave={() =>
+                  setHoveredSuggestion((cur) => (cur === i ? null : cur))
+                }
+                onMouseDown={(e) => {
+                  // Не даём клику забрать фокус у поля ввода.
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  send({ type: 'chat_pick_suggestion', index: i });
+                }}
+                style={{
+                  position: 'absolute',
+                  left: sugBox!.left,
+                  bottom:
+                    sugBox!.bottom +
+                    sugBox!.padY +
+                    (sugCount - 1 - i) * sugBox!.rowStep,
+                  width: sugBox!.width,
+                  height: sugBox!.rowStep,
+                  lineHeight: `${sugBox!.rowStep}px`,
+                  paddingLeft: sugBox!.padX,
+                  paddingRight: sugBox!.padX,
+                  boxSizing: 'border-box',
+                  fontSize: fontPx,
+                  color: hovered ? 'rgb(255, 255, 255)' : row.color,
+                  background: hovered ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  cursor: 'pointer',
+                  pointerEvents: 'auto',
+                  zIndex: 6,
+                }}
+              >
+                {row.label}
+              </div>
+            );
+          })}
         </>
       )}
 
@@ -408,13 +403,13 @@ function Chat({
         <div
           style={{
             position: 'absolute',
-            left: coords.x(CHAT_X),
-            bottom: coords.yb(CHAT_BASE_Y),
-            width: coords.w(1.61),
-            height: lineBoxH * 1.25,
+            left: textLeftPx,
+            bottom: baseBottomPx,
+            width: messageMaxW,
+            height: fontPx * 1.25,
             display: 'flex',
             alignItems: 'flex-end',
-            fontSize,
+            fontSize: fontPx,
             lineHeight: 1,
             color: '#fff',
             zIndex: 5,
@@ -449,21 +444,24 @@ function Chat({
               send({ type: 'chat_input', value: next });
             }}
             onKeyDown={(e) => {
-              e.stopPropagation();
+              // Escape намеренно не обрабатываем и не глушим: его ловит
+              // глобальный обработчик App и отправляет единственное действие
+              // `escape` (Rust сам закроет чат, не открывая паузу).
               if (e.key === 'Enter') {
                 e.preventDefault();
+                e.stopPropagation();
                 send({ type: 'chat_submit', value: draft });
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                send({ type: 'chat_close' });
               } else if (e.key === 'Tab') {
                 e.preventDefault();
+                e.stopPropagation();
                 send({ type: 'chat_tab' });
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
+                e.stopPropagation();
                 send({ type: 'chat_arrow', direction: -1 });
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
+                e.stopPropagation();
                 send({ type: 'chat_arrow', direction: 1 });
               }
             }}
@@ -520,11 +518,11 @@ export function Hud({
   return (
     <div
       className="relative w-full h-full overflow-hidden select-none"
-      style={{ background: 'transparent' }}
+      style={{ background: 'transparent', ...slotVars }}
       onContextMenu={(e) => e.preventDefault()}
     >
       <Chat view={view.chat} coords={coords} />
-      <Hotbar view={view.hotbar} meta={meta} coords={coords} />
+      <Hotbar view={view.hotbar} meta={meta} coords={coords} interactive={!chatOpen} />
     </div>
   );
 }

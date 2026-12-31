@@ -151,6 +151,12 @@ impl Inventory {
         target.place_count(slot, count, &mut self.held);
     }
 
+    /// Drag-to-distribute into the player's own grid.
+    pub fn place_drag_grid(&mut self, slot: impl SlotIndex, count: i32) {
+        let slot = slot.to_slot();
+        self.storage.place_count(slot, count, &mut self.held);
+    }
+
     /// Collect every matching item from the player's own grid into the held
     /// stack (double-click behaviour). Items are only moved, never created,
     /// so this can never duplicate content.

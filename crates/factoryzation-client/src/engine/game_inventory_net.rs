@@ -73,8 +73,7 @@ impl Game {
                     inv.take_from_storage(&mut catalog, action.slot as usize, action.right);
                 }
                 InventoryOpType::DragPlace => {
-                    let mut grid = inv.grid().clone();
-                    inv.place_drag(&mut grid, action.slot as i32, action.count as i32);
+                    inv.place_drag_grid(action.slot as i32, action.count as i32);
                 }
                 InventoryOpType::Gather => {
                     inv.gather_held();

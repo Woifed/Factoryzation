@@ -52,7 +52,7 @@ impl HudRenderer {
             visible.push((m.text.clone(), m.color));
         }
 
-        let total_lines = visible.len() + sug_count + if open { 1 } else { 0 };
+        let total_lines = visible.len() + if open { 1 } else { 0 };
         if total_lines == 0 {
             return;
         }
@@ -67,7 +67,7 @@ impl HudRenderer {
 
             // Новые сообщения — снизу, старые уходят вверх.
             for (k, entry) in visible.iter().rev().enumerate() {
-                let y = base_y + (sug_count + 1 + k) as f32 * (line_h + line_gap);
+                let y = base_y + (1 + k) as f32 * (line_h + line_gap);
                 text.draw_text(&entry.0, x, y, px, entry.1.x, entry.1.y, entry.1.z);
             }
 

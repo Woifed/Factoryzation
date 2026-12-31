@@ -13,7 +13,7 @@ use factoryzation_common::ecs::components::{
 };
 use factoryzation_common::items::{BlockId, ItemId};
 use factoryzation_common::world::{BlockClassifier, Chunk};
-use factoryzation_game::content::{GameMode, GameState};
+use factoryzation_game::content::GameMode;
 use factoryzation_game::ecs::CameraSyncSystem;
 
 use crate::engine::{EntityTrailEntry, SkyMath};
@@ -34,16 +34,10 @@ impl Game {
         self.drain_world_callbacks();
         // try/catch в C# печатал "[Game] Render error" — здесь паники
         // проходят как обычно (panic-hook уже установлен).
-        if let Some(menu) = self.menu.as_ref() {
-            self.game_state = menu.state;
-        }
         let Some(renderer) = self.renderer.as_ref().cloned() else {
             return;
         };
-        if self.game_state != GameState::Playing
-            && self.game_state != GameState::Paused
-            && self.game_state != GameState::Settings
-        {
+        if !self.ui_mode().in_world() {
             // Меню-экраны отрисовываются React в WebView; here только чистый фон.
             if let Some(mut frame) = renderer.begin_frame() {
                 renderer.clear_surface(&mut frame);
@@ -176,9 +170,18 @@ impl Game {
                 self.weather,
                 super::WeatherType::Thunder | super::WeatherType::SuperRain
             );
-            let overcast = Vec3::new(0.42, 0.46, 0.5);
+            // Overcast/scud colors depend on time of day: a fixed daytime gray
+            // at night made rain brighter than a clear night.
+            let overcast = SkyMath::weather_overcast_color(day_factor);
+            let overcast_linear = SkyMath::to_linear(overcast);
+            // Match C# rain visibility and tint, independent of chunk distance.
+            if !in_fluid {
+                atmosphere_distance = 200.0;
+                atmosphere_color = SkyMath::legacy_atmosphere_color(day_factor);
+            }
             let amount = if is_storm { 0.85 } else { 0.7 };
             sky_color = sky_color.lerp(overcast, amount);
+            atmosphere_color = atmosphere_color.lerp(overcast_linear, amount);
             sunset_color = sunset_color.lerp(overcast, amount);
             zenith_color = zenith_color.lerp(overcast, amount);
             ambient *= if is_storm { 0.55 } else { 0.7 };
@@ -191,37 +194,32 @@ impl Game {
             if self.lightning_flash > 0.0 {
                 let lightning = Vec3::splat(self.lightning_flash);
                 sky_color = sky_color.lerp(lightning, self.lightning_flash);
+                atmosphere_color = atmosphere_color.lerp(lightning, self.lightning_flash * 0.8);
                 zenith_color = zenith_color.lerp(lightning, self.lightning_flash);
                 ambient += self.lightning_flash * 0.6;
                 diffuse += self.lightning_flash * 0.6;
             }
-            // Держим дымку в тон изменённому погодой/молнией небу
-            // (кроме жидкостей — там атмосфера задаётся отдельно).
-            if !in_fluid {
-                atmosphere_color = SkyMath::to_linear(sky_color);
-            }
         }
 
-        // Fog scales with render distance: it starts one chunk before the far
-        // edge of the streamed world (SimulationDistance + LodDistance) and
-        // becomes opaque at that edge, hiding the chunk border. Inside the
-        // last chunk it's denser during rain/storm, zero in clear weather.
-        let fog_start = (render_chunks - 1).max(1) as f32 * Chunk::SIZE as f32;
-        let fog_span = Chunk::SIZE as f32;
+        // The C# weather fade starts 20 blocks away even on short render distances.
+        let fog_start = 20.0;
         let mut fog_density = 0.0f32;
         let mut fog_color = atmosphere_color;
         match self.weather {
             super::WeatherType::Rain => {
-                fog_density = 1.6 / fog_span;
-                fog_color = Vec3::new(0.55, 0.58, 0.62);
+                fog_density = 0.012;
+                fog_color =
+                    SkyMath::weather_fog_color(Vec3::new(0.55, 0.58, 0.62), day_factor);
             }
             super::WeatherType::Thunder => {
-                fog_density = 2.9 / fog_span;
-                fog_color = Vec3::new(0.38, 0.40, 0.44);
+                fog_density = 0.022;
+                fog_color =
+                    SkyMath::weather_fog_color(Vec3::new(0.38, 0.40, 0.44), day_factor);
             }
             super::WeatherType::SuperRain => {
-                fog_density = 4.0 / fog_span;
-                fog_color = Vec3::new(0.48, 0.50, 0.54);
+                fog_density = 0.03;
+                fog_color =
+                    SkyMath::weather_fog_color(Vec3::new(0.48, 0.50, 0.54), day_factor);
             }
             _ => {}
         }
@@ -447,6 +445,7 @@ impl Game {
         let sun_dir = self.sun_dir;
         let weather = self.weather;
         let rain_density = self.rain_density;
+        let rain_color = SkyMath::rain_streak_color(day_factor);
         let rain_speed = self.rain_speed;
         let rain_wind = self.rain_wind;
         let death_vignette = self.is_multiplayer && self.ecs.is_some() && ecs.is_player_dead();
@@ -509,6 +508,7 @@ impl Game {
                         rain_wind,
                         Some(world.as_ref()),
                         streak_scale,
+                        rain_color,
                     );
                 }
             }

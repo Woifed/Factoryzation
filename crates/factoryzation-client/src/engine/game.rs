@@ -36,7 +36,7 @@ use factoryzation_server::networking::{MultiplayerPeer, ServerStateDeltaHistory}
 use crate::engine::{
     BlockHighlightRenderer, BlockModelRenderer, BulletHoles, DroppedItemRenderer, GlRenderer,
     MenuUI, PortalRenderer, RainRenderer, SkyMath, TracerRenderer, WeaponRenderer, WeatherManager,
-    ui_actions, ui_bridge::{AtlasPngShared, UiBridge},
+    ui_actions, ui_bridge::{AtlasPngShared, UiBridge}, ui_state::{UiMachine, UiMode},
 };
 
 use winit::application::ApplicationHandler;
@@ -44,7 +44,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 /// Р вЂєР С•Р С”Р В°Р В»РЎРЉР Р…РЎвЂ№Р в„– xorshift Р вЂњР СџР РЋР В§ (System.Random Р С‘Р В· C#).
 pub(crate) struct Rng(u64);
@@ -101,7 +101,7 @@ pub struct Game {
     pub(crate) ui_meta_sent: bool,
     pub(crate) ui_dirty: bool,
     pub(crate) ui_tick: u32,
-    pub(crate) last_ui_state: Option<(GameState, bool, bool, i32)>,
+    pub(crate) last_ui_state: Option<(UiMode, i32)>,
     /// Время последней обработки Escape (для дедупликации событий winit и WebView).
     pub(crate) last_escape_action_time: f32,
 
@@ -215,6 +215,10 @@ pub struct Game {
     /// Р СџР С•РЎРѓР В»Р ВµР Т‘Р Р…Р С‘Р в„– dt Р С”Р В°Р Т‘РЎР‚Р В° (Р Т‘Р В»РЎРЏ OnRender: superRainBlur Р С‘ РЎвЂљ.Р С—.).
     pub(crate) last_frame_dt: f64,
 
+    /// Авторитетная машина состояний UI/ввода.
+    pub(crate) ui_state: UiMachine,
+    /// Зеркало для совместимости с кодом, читающим `GameState`/инвентарь.
+    /// Обновляется только через `sync_ui_mode` / `apply_ui_transition`.
     pub(crate) game_state: GameState,
     pub(crate) game_settings: GameSettings,
 
@@ -419,6 +423,7 @@ impl Game {
             minimized_active: false,
             sim_accumulator: 0.0,
             last_frame_dt: 1.0 / 60.0,
+            ui_state: UiMachine::new(),
             game_state: GameState::MainMenu,
             game_settings: GameSettings::default(),
             multiplayer: None,
@@ -981,18 +986,9 @@ impl Game {
         }
 
         self.world = Some(world);
-        self.game_state = GameState::Playing;
-        if let Some(menu) = self.menu.as_mut() {
-            menu.state = GameState::Playing;
-        }
-        self.mouse_captured = true;
         self.last_mouse_pos = Vec2::ZERO;
-        if let Some(window) = self.window.as_ref() {
-            let _ = window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            window.set_cursor_visible(false);
-        }
+        self.force_ui_mode(UiMode::Playing);
+        self.capture_mouse();
         if let Some(audio) = self.audio.as_mut() {
             audio.start_playlist();
         }
@@ -1306,16 +1302,11 @@ impl Game {
             self.frame_count = 0;
             self.fps_timer -= 1.0;
         }
-        if let Some(menu) = self.menu.as_ref() {
-            self.game_state = menu.state;
-        }
-
         self.profiler.mark("Update.PreGame");
-        let is_paused = self.game_state == GameState::Paused;
-        let state_ok = self.game_state == GameState::Playing
-            || is_paused
-            || self.game_state == GameState::Settings;
-        if !state_ok || self.ecs.is_none() || self.world.is_none() {
+        let ui_mode = self.ui_mode();
+        let is_paused = ui_mode.is_paused();
+        let controls_enabled = ui_mode == UiMode::Playing;
+        if !ui_mode.in_world() || self.ecs.is_none() || self.world.is_none() {
             self.profiler.end_frame();
             return;
         }
@@ -1335,7 +1326,7 @@ impl Game {
         }
 
         let mut space_held = false;
-        if !is_paused && !self.chat.is_open() {
+        if controls_enabled {
             if self.is_key_pressed(KeyCode::KeyW) {
                 move_dir.z += 1.0;
             }
@@ -1354,11 +1345,8 @@ impl Game {
         self.last_space_state = space_held;
         let is_spectator = self.game_mode == GameMode::Spectator;
         let is_creative = self.game_mode == GameMode::Creative;
-        let sprint_held = !is_paused
-            && !self.chat.is_open()
-            && self.is_key_pressed(KeyCode::ControlLeft);
-        let crouch_held =
-            !is_paused && !self.chat.is_open() && self.is_key_pressed(KeyCode::ShiftLeft);
+        let sprint_held = controls_enabled && self.is_key_pressed(KeyCode::ControlLeft);
+        let crouch_held = controls_enabled && self.is_key_pressed(KeyCode::ShiftLeft);
 
         // Р РЋРЎвЂ№РЎР‚Р С•Р в„– Р Р†Р Р†Р С•Р Т‘ РІвЂ вЂ™ ECS: Р С—Р С•Р В»РЎвЂРЎвЂљ/Р С—Р ВµРЎР‚Р С”Р С‘ Р В±РЎР‚Р С•Р Р…Р С‘ Р С‘ Р С‘РЎвЂљР С•Р С–Р С•Р Р†РЎвЂ№Р в„– CMoveInput РЎРѓРЎвЂЎР С‘РЎвЂљР В°Р ВµРЎвЂљ
         // PlayerInputSystem.
@@ -1608,8 +1596,10 @@ impl Game {
                 if !self.is_host {
                     // Р РЋРЎвЂљР В°РЎР‚РЎвЂљР С•Р Р†РЎвЂ№Р в„– РЎР‚Р ВµР В¶Р С‘Р С РІР‚вЂќ РЎР‚Р ВµРЎв‚¬Р ВµР Р…Р С‘Р Вµ РЎРѓР ВµРЎР‚Р Р†Р ВµРЎР‚Р В°.
                     self.server_default_game_mode = server_config.default_game_mode;
-                    if self.game_state == GameState::Playing
-                        && self.game_mode != self.server_default_game_mode
+                    if matches!(
+                        self.ui_mode(),
+                        UiMode::Playing | UiMode::Chat | UiMode::Inventory
+                    ) && self.game_mode != self.server_default_game_mode
                         && !self.player_game_modes.contains_key(&local_id)
                     {
                         self.set_game_mode(self.server_default_game_mode);
@@ -2172,10 +2162,7 @@ impl Game {
     /// WebView-оверлей сейчас перехватывает ввод (меню, инвентарь, чат).
     /// В игровом HUD-режиме WebView видим, но ввод остаётся за winit.
     pub(crate) fn ui_visible(&self) -> bool {
-        self.ui_bridge.is_some()
-            && (self.game_state != GameState::Playing
-                || self.inventory_open
-                || self.chat.is_open())
+        self.ui_bridge.is_some() && self.ui_mode().is_interactive()
     }
 
     /// Р вЂќРЎР‚Р ВµР Р…Р В°Р В¶ РЎвЂЎР В°РЎвЂљР С•Р Р† (Р Р†РЎвЂ№Р В·РЎвЂ№Р Р†Р В°Р ВµРЎвЂљРЎРѓРЎРЏ Р С‘ Р С‘Р В· Р С•Р В¶Р С‘Р Т‘Р В°Р Р…Р С‘РЎРЏ Р СР С‘РЎР‚Р В°, Р С‘ Р С‘Р В· Р С•РЎРѓР Р…Р С•Р Р†Р Р…Р С•Р С–Р С• РЎвЂ Р С‘Р С”Р В»Р В°).

@@ -41,27 +41,12 @@ impl Game {
     }
 
     pub(crate) fn toggle_inventory(&mut self) {
-        if self.inventory_open {
-            self.close_inventory();
-        } else {
-            self.inventory_open = true;
-            self.cancel_drag();
-            self.last_inventory_click_time = -1.0;
-            self.last_click_started_empty_handed = false;
-            self.release_mouse();
-        }
+        // Переход допустим только Playing <-> Inventory (см. ui_state).
+        self.send_ui_action(crate::engine::ui_state::UiAction::ToggleInventory);
     }
 
     pub(crate) fn close_inventory(&mut self) {
-        self.cancel_drag();
-        if let Some(inv) = self.inventory.as_mut() {
-            inv.drop_held();
-        }
-        self.inventory_open = false;
-        self.last_inventory_click_time = -1.0;
-        self.last_click_started_empty_handed = false;
-        self.hover_slot = None;
-        self.capture_mouse();
+        self.send_ui_action(crate::engine::ui_state::UiAction::CloseInventory);
     }
 
     /// Клик (ЛКМ/ПКМ) по слоту из React.
@@ -216,18 +201,29 @@ impl Game {
 
     /// Завершение drag при отпускании ЛКМ.
     pub(crate) fn finalize_drag(&mut self) {
-        if self.inventory.is_none() || self.drag_storage.is_none() {
+        let drag_storage = self.drag_storage.take();
+        let drag_slots = std::mem::take(&mut self.drag_slots);
+        self.is_dragging = false;
+        let (Some(storage), true) = (drag_storage, self.inventory.is_some()) else {
             return;
-        }
-        let count = self.drag_slots.len();
+        };
+        let is_player = storage.kind() == StorageKind::Player;
+        let count = drag_slots.len();
         if count == 1 {
-            let slot = self.drag_slots[0];
-            if let Some(inv) = self.inventory.as_mut() {
-                inv.place_held(slot);
+            let slot = drag_slots[0];
+            if is_player {
+                if let Some(inv) = self.inventory.as_mut() {
+                    inv.place_held(slot);
+                }
+                // Одиночный слот: та же семантика PutToSlot достигается
+                // ClickSlot'ом (метод сам кладёт/меняет по состоянию руки).
+                self.send_inventory_op(InventoryActionPacket::click_slot(slot as u8, false));
+            } else {
+                let open = self.open_storage.as_mut();
+                if let (Some(inv), Some(open)) = (self.inventory.as_mut(), open) {
+                    inv.place_into_storage(open, slot);
+                }
             }
-            // Одиночный слот: та же семантика PutToSlot достигается
-            // ClickSlot'ом (метод сам кладёт/меняет по состоянию руки).
-            self.send_inventory_op(InventoryActionPacket::click_slot(slot as u8, false));
         } else if count > 1 {
             let held_count = self
                 .inventory
@@ -236,8 +232,6 @@ impl Game {
                 .unwrap_or(0);
             let per_slot = held_count / count as i32;
             let remainder = held_count % count as i32;
-            let mut drag_storage = self.drag_storage.clone().expect("drag storage");
-            let drag_slots = self.drag_slots.clone();
             for (i, &slot) in drag_slots.iter().enumerate() {
                 let slot_count = if per_slot != 0 {
                     per_slot + if i as i32 >= count as i32 - remainder { 1 } else { 0 }
@@ -247,21 +241,23 @@ impl Game {
                     0
                 };
                 if slot_count > 0 {
-                    if let Some(inv) = self.inventory.as_mut() {
-                        inv.place_drag(&mut drag_storage, slot, slot_count);
+                    if is_player {
+                        if let Some(inv) = self.inventory.as_mut() {
+                            inv.place_drag_grid(slot, slot_count);
+                        }
+                        self.send_inventory_op(InventoryActionPacket::drag_place(
+                            slot as u8,
+                            false,
+                            slot_count as i16,
+                        ));
+                    } else if let (Some(inv), Some(open)) =
+                        (self.inventory.as_mut(), self.open_storage.as_mut())
+                    {
+                        inv.place_drag(open, slot, slot_count);
                     }
-                    self.send_inventory_op(InventoryActionPacket::drag_place(
-                        slot as u8,
-                        false,
-                        slot_count as i16,
-                    ));
                 }
             }
-            self.drag_storage = Some(drag_storage);
         }
-        self.is_dragging = false;
-        self.drag_storage = None;
-        self.drag_slots.clear();
     }
 
     pub(crate) fn cancel_drag(&mut self) {

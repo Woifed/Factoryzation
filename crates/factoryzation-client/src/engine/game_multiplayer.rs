@@ -13,7 +13,7 @@ use factoryzation_common::networking::{
     BlockChangePacket, PlayerActionType, PlayerActionPacket, RespawnPacket,
 };
 use factoryzation_common::world::{BlockClassifier, CrystalAttachment, Vector3Int};
-use factoryzation_game::content::{GameMode, GameState};
+use factoryzation_game::content::GameMode;
 use factoryzation_game::ecs::CameraSyncSystem;
 use factoryzation_game::world::VoxelWorld;
 use factoryzation_server::networking::MultiplayerPeer;
@@ -446,12 +446,10 @@ impl Game {
         if let Some(audio) = self.audio.as_mut() {
             audio.stop_playlist();
         }
-        self.game_state = GameState::MainMenu;
         if let Some(menu) = self.menu.as_mut() {
-            menu.state = GameState::MainMenu;
             menu.multiplayer_status = status;
         }
-        self.release_mouse();
+        self.force_ui_mode(super::ui_state::UiMode::MainMenu);
     }
 
     pub(crate) fn process_player_actions(&mut self) {

@@ -1,16 +1,18 @@
 #![allow(dead_code, unused_variables, clippy::too_many_arguments)]
-// Обработчики ввода winit. Пока WebView-оверлей видим (меню, пауза, настройки,
-// инвентарь), ввод идёт в React; winit остаётся fallback для геймплея и
-// системных клавиш (F9/F11), когда оверлей скрыт.
+// Обработчики ввода winit. Ввод допускается только в тех режимах `UiMode`,
+// где он имеет смысл: в геймплее (Playing) — управление/действия, в Chat —
+// текстовый fallback без WebView, в остальных режимах — только системные
+// клавиши (F9/F11) и Escape. Взаимодействие с WebView-UI идёт через React/IPC.
 
 use glam::Vec2;
 
-use factoryzation_game::content::{ChatCommands, GameMode, GameSettings, GameState};
+use factoryzation_game::content::{GameMode, GameSettings};
 use factoryzation_game::ecs::CameraSyncSystem;
 
 use winit::keyboard::KeyCode;
 use winit::window::CursorGrabMode;
 
+use super::ui_state::{UiAction, UiMode};
 use super::Game;
 
 impl Game {
@@ -19,9 +21,6 @@ impl Game {
     pub(crate) fn on_key_down(&mut self, key: KeyCode) {
         self.keys_down.insert(key);
 
-        if let Some(menu) = self.menu.as_ref() {
-            self.game_state = menu.state;
-        }
         if key == KeyCode::F9 {
             if self.profiler.enabled() {
                 self.profiler.disable();
@@ -35,132 +34,36 @@ impl Game {
             self.toggle_fullscreen();
             return;
         }
-        if self.ui_visible() {
-            if key == KeyCode::Escape {
-                crate::engine::ui_actions::handle_escape(self);
-            }
-            return;
-        }
-        if self.game_state != GameState::Playing {
-            if key == KeyCode::Escape {
-                crate::engine::ui_actions::handle_escape(self);
-            }
-            return;
-        }
 
-        if self.chat.is_open() {
-            let ctrl = self.is_key_pressed(KeyCode::ControlLeft)
-                || self.is_key_pressed(KeyCode::ControlRight);
+        let mode = self.ui_mode();
+        if mode != UiMode::Playing {
             match key {
-                KeyCode::Escape => {
-                    self.chat.close();
-                    self.capture_mouse();
+                KeyCode::Escape => crate::engine::ui_actions::handle_escape(self),
+                // Fallback без WebView: E закрывает инвентарь.
+                KeyCode::KeyE if mode == UiMode::Inventory => {
+                    self.send_ui_action(UiAction::ToggleInventory);
                 }
-                KeyCode::Enter => {
-                    let submitted_text = self.chat.submit();
-                    self.capture_mouse();
-                    if !submitted_text.trim().is_empty() {
-                        let text = submitted_text.clone();
-                        self.add_chat_history(&text);
-                        self.execute_chat_command(&text);
-                    }
-                    self.chat_history_index = -1;
-                }
-                KeyCode::NumpadEnter => {}
-                KeyCode::Backspace => {
-                    if ctrl {
-                        self.chat.backspace_word();
-                    } else {
-                        self.chat.backspace();
-                    }
-                    self.chat_suggestion_index = 0;
-                }
-                KeyCode::Tab => {
-                    self.insert_selected_suggestion();
-                }
-                KeyCode::ArrowLeft => {
-                    if ctrl {
-                        self.chat.move_cursor_left_word();
-                    } else {
-                        self.chat.move_cursor_left();
-                    }
-                }
-                KeyCode::ArrowRight => {
-                    if ctrl {
-                        self.chat.move_cursor_right_word();
-                    } else {
-                        self.chat.move_cursor_right();
-                    }
-                }
-                KeyCode::Home => self.chat.move_cursor_home(),
-                KeyCode::End => self.chat.move_cursor_end(),
-                KeyCode::ArrowUp => {
-                    if !self.chat_player_typing {
-                        if !self.chat_history.is_empty() {
-                            if self.chat_history_index == -1 {
-                                self.chat_history_draft = self.chat.input().to_string();
-                                self.chat_history_index = self.chat_history.len() as i32 - 1;
-                            } else if self.chat_history_index > 0 {
-                                self.chat_history_index -= 1;
-                            }
-                            let entry =
-                                self.chat_history[self.chat_history_index as usize].clone();
-                            self.chat.set_input(&entry);
-                            self.chat_player_typing = false;
-                        }
-                    } else {
-                        let suggestions =
-                            ChatCommands::get_suggestions(&self.chat.input());
-                        if !suggestions.is_empty() {
-                            self.chat_suggestion_index -= 1;
-                            if self.chat_suggestion_index < 0 {
-                                self.chat_suggestion_index = suggestions.len() as i32 - 1;
-                            }
-                        }
-                    }
-                }
-                KeyCode::ArrowDown => {
-                    if !self.chat_player_typing {
-                        if self.chat_history_index != -1 {
-                            if (self.chat_history_index as usize) < self.chat_history.len() - 1 {
-                                self.chat_history_index += 1;
-                                let entry =
-                                    self.chat_history[self.chat_history_index as usize].clone();
-                                self.chat.set_input(&entry);
-                            } else {
-                                self.chat_history_index = -1;
-                                let draft = self.chat_history_draft.clone();
-                                self.chat.set_input(&draft);
-                            }
-                            self.chat_player_typing = false;
-                        }
-                    } else {
-                        let suggestions =
-                            ChatCommands::get_suggestions(&self.chat.input());
-                        if !suggestions.is_empty() {
-                            self.chat_suggestion_index += 1;
-                            if self.chat_suggestion_index as usize >= suggestions.len() {
-                                self.chat_suggestion_index = 0;
-                            }
-                        }
-                    }
-                }
+                _ if mode == UiMode::Chat => self.handle_chat_key_down(key),
                 _ => {}
             }
             return;
         }
-        if key == KeyCode::Escape {
-            crate::engine::ui_actions::handle_escape(self);
-            return;
-        }
 
         match key {
+            KeyCode::Escape => {
+                crate::engine::ui_actions::handle_escape(self);
+                return;
+            }
             KeyCode::KeyE => {
-                self.toggle_inventory();
+                self.send_ui_action(UiAction::ToggleInventory);
                 return;
             }
             KeyCode::KeyQ => {
                 self.handle_drop_key();
+                return;
+            }
+            KeyCode::KeyT => {
+                self.send_ui_action(UiAction::OpenChat);
                 return;
             }
             _ => {}
@@ -219,6 +122,7 @@ impl Game {
         };
         if slot_from_key >= 0 {
             self.selected_slot = slot_from_key;
+            self.ui_dirty = true;
         }
         if key == KeyCode::KeyR && self.is_holding_weapon() {
             self.start_reload();
@@ -228,13 +132,75 @@ impl Game {
                 weapon.trigger_inspect();
             }
         }
-        if key == KeyCode::KeyT {
-            self.chat.open();
-            self.chat_suggestion_index = 0;
-            self.chat_history_index = -1;
-            self.chat_player_typing = false;
-            self.chat_suppress_next_char = true;
-            self.release_mouse();
+    }
+
+    /// Fallback-ввод чата через winit (когда WebView недоступен). При активном
+    /// WebView текст вводится в React и приходит IPC-действиями `chat_*`.
+    fn handle_chat_key_down(&mut self, key: KeyCode) {
+        if self.ui_visible() {
+            return;
+        }
+        let ctrl =
+            self.is_key_pressed(KeyCode::ControlLeft) || self.is_key_pressed(KeyCode::ControlRight);
+        match key {
+            KeyCode::Enter => {
+                let submitted_text = self.chat.submit();
+                self.send_ui_action(UiAction::CloseChat);
+                if !submitted_text.trim().is_empty() {
+                    self.add_chat_history(&submitted_text);
+                    self.execute_chat_command(&submitted_text);
+                }
+                self.chat_history_index = -1;
+                self.chat_player_typing = false;
+                self.ui_dirty = true;
+            }
+            KeyCode::NumpadEnter => {}
+            KeyCode::Backspace => {
+                if ctrl {
+                    self.chat.backspace_word();
+                } else {
+                    self.chat.backspace();
+                }
+                self.chat_suggestion_index = 0;
+                self.ui_dirty = true;
+            }
+            KeyCode::Tab => {
+                self.insert_selected_suggestion();
+                self.ui_dirty = true;
+            }
+            KeyCode::ArrowLeft => {
+                if ctrl {
+                    self.chat.move_cursor_left_word();
+                } else {
+                    self.chat.move_cursor_left();
+                }
+                self.ui_dirty = true;
+            }
+            KeyCode::ArrowRight => {
+                if ctrl {
+                    self.chat.move_cursor_right_word();
+                } else {
+                    self.chat.move_cursor_right();
+                }
+                self.ui_dirty = true;
+            }
+            KeyCode::Home => {
+                self.chat.move_cursor_home();
+                self.ui_dirty = true;
+            }
+            KeyCode::End => {
+                self.chat.move_cursor_end();
+                self.ui_dirty = true;
+            }
+            KeyCode::ArrowUp => {
+                crate::engine::ui_actions::chat_history_or_suggestion_step(self, -1);
+                self.ui_dirty = true;
+            }
+            KeyCode::ArrowDown => {
+                crate::engine::ui_actions::chat_history_or_suggestion_step(self, 1);
+                self.ui_dirty = true;
+            }
+            _ => {}
         }
     }
 
@@ -246,7 +212,7 @@ impl Game {
         if self.ui_visible() {
             return;
         }
-        if self.game_state == GameState::Playing && self.chat.is_open() {
+        if self.ui_mode() == UiMode::Chat {
             if self.chat_suppress_next_char {
                 self.chat_suppress_next_char = false;
             } else if c >= ' ' && c != '\u{ffff}' {
@@ -254,6 +220,7 @@ impl Game {
                 self.chat_suggestion_index = 0;
                 self.chat_history_index = -1;
                 self.chat_player_typing = true;
+                self.ui_dirty = true;
             }
         }
     }
@@ -261,23 +228,20 @@ impl Game {
     // ===================== Мышь =====================
 
     pub(crate) fn on_mouse_down(&mut self, button: winit::event::MouseButton) {
-        self.mouse_buttons_down.insert(button);
-        if let Some(menu) = self.menu.as_ref() {
-            self.game_state = menu.state;
+        if self.ui_mode() != UiMode::Playing {
+            return;
         }
-        // Когда WebView показан, клики обрабатывает React.
+        self.mouse_buttons_down.insert(button);
     }
 
     pub(crate) fn on_mouse_up(&mut self, button: winit::event::MouseButton) {
+        // Снятие кнопки безопасно в любом режиме — очищает возможные залипания.
         self.mouse_buttons_down.remove(&button);
     }
 
     /// Сырое смещение мыши (winit `DeviceEvent::MouseMotion`, Windows WM_INPUT).
     pub(crate) fn on_raw_mouse_motion(&mut self, dx: f32, dy: f32) {
-        if let Some(menu) = self.menu.as_ref() {
-            self.game_state = menu.state;
-        }
-        if self.ui_visible() || self.game_state != GameState::Playing || !self.mouse_captured {
+        if self.ui_mode() != UiMode::Playing || !self.mouse_captured {
             return;
         }
         let sens = self.game_settings.mouse_sensitivity;
@@ -291,16 +255,7 @@ impl Game {
     }
 
     pub(crate) fn on_mouse_scroll(&mut self, scroll_y: f32) {
-        if self.ui_visible() {
-            return;
-        }
-        if let Some(menu) = self.menu.as_ref() {
-            self.game_state = menu.state;
-        }
-        if self.game_state != GameState::Playing {
-            return;
-        }
-        if self.chat.is_open() {
+        if self.ui_mode() != UiMode::Playing {
             return;
         }
         self.inventory_scroll(scroll_y);

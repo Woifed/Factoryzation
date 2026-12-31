@@ -41,19 +41,56 @@ impl ChatCommands {
             .split(' ')
             .filter(|s| !s.is_empty())
             .collect();
-        if before.len() != 1 {
-            return Vec::new();
-        }
-        let Some((_, args)) = COMMAND_DEFS
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(before[0]))
-        else {
-            return Vec::new();
+        let args: &[&str] = match before.len() {
+            1 => COMMAND_DEFS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(before[0]))
+                .map(|(_, args)| *args)
+                .unwrap_or(&[]),
+            2 => subcommand_args(before[0], before[1]),
+            _ => &[],
         };
         args.iter()
             .filter(|a| a.len() > current.len() && a[..].eq_ignore_ascii_case_prefix(current))
             .map(|s| s.to_string())
             .collect()
+    }
+}
+
+/// Аргументы третьего уровня (например, `/time set <value>`).
+fn subcommand_args(command: &str, subcommand: &str) -> &'static [&'static str] {
+    if command.eq_ignore_ascii_case("/time") && subcommand.eq_ignore_ascii_case("set") {
+        &[
+            "day", "night", "noon", "midnight", "sunrise", "sunset", "1000", "12:00",
+        ]
+    } else {
+        &[]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChatCommands;
+
+    #[test]
+    fn suggests_time_set_values() {
+        let all = ChatCommands::get_suggestions("/time set ");
+        for expected in [
+            "day", "night", "noon", "midnight", "sunrise", "sunset", "1000", "12:00",
+        ] {
+            assert!(all.contains(&expected.to_string()), "missing {expected}");
+        }
+        assert_eq!(all.len(), 8);
+
+        let filtered = ChatCommands::get_suggestions("/time set d");
+        assert_eq!(filtered, vec!["day".to_string()]);
+
+        let numeric = ChatCommands::get_suggestions("/time set 12");
+        assert_eq!(numeric, vec!["12:00".to_string()]);
+
+        assert!(ChatCommands::get_suggestions("/time unknown ").is_empty());
+        let first = ChatCommands::get_suggestions("/time ");
+        assert_eq!(first, vec!["speed".to_string(), "set".to_string()]);
     }
 }
 

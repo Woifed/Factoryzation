@@ -46,7 +46,7 @@ struct RainVertex {
     t: f32,
 }
 
-/// Детерминированный генератор (аналог `new Random(1337)` из C#).
+/// Детерминированный генератор позиций в [0, 1).
 struct Rng(u64);
 
 impl Rng {
@@ -61,7 +61,8 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        ((x.wrapping_mul(0x2545F4914F6CDD1D)) >> 40) as u32 as f32 / u32::MAX as f32
+        let bits = (x.wrapping_mul(0x2545F4914F6CDD1D) >> 40) as u32;
+        bits as f32 / (1u32 << 24) as f32
     }
 }
 
@@ -421,6 +422,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         wind: Vec2,
         world: Option<&VoxelWorld>,
         streak_scale: f32,
+        color: Vec3,
     ) {
         // Интегрируем движение — изменения speed/wind не вызывают скачков.
         self.fall = (self.fall + speed * dt) % BOX_SIZE;
@@ -445,7 +447,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             wind_offset: self.wind_offset.to_array(),
             density,
             _pad0: 0.0,
-            color: [0.75, 0.85, 0.95],
+            color: color.to_array(),
             alpha: 0.45,
             atmosphere_distance,
             _pad1: [0.0; 3],
@@ -475,7 +477,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let desired_y = cam_center.y.floor() as i32 - half;
         let desired_z = cam_center.z.floor() as i32 - half;
 
-        if !self.volume_init {
+        if !self.volume_init
+            || self.anchor_x.abs_diff(desired_x) >= VOXEL_RES as u32
+            || self.anchor_z.abs_diff(desired_z) >= VOXEL_RES as u32
+        {
             self.anchor_x = desired_x;
             self.anchor_y = desired_y;
             self.anchor_z = desired_z;
@@ -601,33 +606,57 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    /// Shifts the 2D heightmap by (dx,dz) columns. Index layout is x
-    /// fastest, then z, so shifting is done per-element to avoid aliasing.
+    /// Keep the overlapping columns when the anchor moves; the caller
+    /// fills the newly exposed edge. `copy_within` handles overlap.
     fn shift_columns(data: &mut [f32], dx: i32, dz: i32) {
-        if dx > 0 {
-            for z in 0..VOXEL_RES {
-                for x in (0..VOXEL_RES - 1).rev() {
-                    data[Self::idx(x, z)] = data[Self::idx(x + 1, z)];
-                }
-            }
-        } else if dx < 0 {
-            for z in 0..VOXEL_RES {
-                for x in 1..VOXEL_RES {
-                    data[Self::idx(x, z)] = data[Self::idx(x - 1, z)];
+        if dx != 0 {
+            for row in data.chunks_exact_mut(VOXEL_RES) {
+                if dx > 0 {
+                    row.copy_within(1..VOXEL_RES, 0);
+                } else {
+                    row.copy_within(..VOXEL_RES - 1, 1);
                 }
             }
         }
-
         if dz > 0 {
-            for x in 0..VOXEL_RES {
-                for z in (0..VOXEL_RES - 1).rev() {
-                    data[Self::idx(x, z)] = data[Self::idx(x, z + 1)];
-                }
-            }
+            data.copy_within(VOXEL_RES.., 0);
         } else if dz < 0 {
-            for x in 0..VOXEL_RES {
-                for z in 1..VOXEL_RES {
-                    data[Self::idx(x, z)] = data[Self::idx(x, z - 1)];
+            data.copy_within(..VOXEL_RES * (VOXEL_RES - 1), VOXEL_RES);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeds_cover_the_rain_volume() {
+        let mut rng = Rng::new(1337);
+        let mut bins = [[0; 10]; 3];
+        for _ in 0..PARTICLE_COUNT {
+            for axis in &mut bins {
+                let seed = rng.next_f32();
+                assert!((0.0..1.0).contains(&seed));
+                axis[(seed * 10.0) as usize] += 1;
+            }
+        }
+        assert!(bins.iter().flatten().all(|&n| (1700..2300).contains(&n)));
+    }
+
+    #[test]
+    fn heightmap_preserves_overlapping_world_columns() {
+        let width = VOXEL_RES as i32;
+        let original: Vec<f32> = (0..width * width).map(|id| id as f32).collect();
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (-1, 1)] {
+            let mut shifted = original.clone();
+            RainRenderer::shift_columns(&mut shifted, dx, dz);
+            for z in 0..width {
+                for x in 0..width {
+                    if (0..width).contains(&(x + dx)) && (0..width).contains(&(z + dz)) {
+                        assert_eq!(shifted[(x + z * width) as usize],
+                                   original[((x + dx) + (z + dz) * width) as usize]);
+                    }
                 }
             }
         }

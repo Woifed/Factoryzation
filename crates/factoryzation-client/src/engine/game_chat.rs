@@ -15,6 +15,36 @@ use super::Game;
 
 const PREGEN_CHAT_KEY: &str = "genworld";
 
+/// Разобрать значение `/time set`: `HH:MM`, именованный период или `HHMM`.
+fn parse_time_of_day(value: &str) -> Option<(i32, i32)> {
+    let lower = value.to_ascii_lowercase();
+    match lower.as_str() {
+        "day" | "noon" => return Some((12, 0)),
+        "night" | "midnight" => return Some((0, 0)),
+        "sunrise" => return Some((6, 0)),
+        "sunset" => return Some((18, 0)),
+        _ => {}
+    }
+
+    let (hours, minutes) = if let Some((h, m)) = value.split_once(':') {
+        if h.is_empty() || m.is_empty() || m.contains(':') {
+            return None;
+        }
+        (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?)
+    } else if value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit()) {
+        let t = value.parse::<i32>().ok()?;
+        (t / 100, t % 100)
+    } else {
+        return None;
+    };
+
+    if (0..24).contains(&hours) && (0..60).contains(&minutes) {
+        Some((hours, minutes))
+    } else {
+        None
+    }
+}
+
 impl Game {
     pub(crate) fn add_chat_history(&mut self, command: &str) {
         if self
@@ -166,19 +196,8 @@ impl Game {
                 .add_message(&format!("Time speed set to {parsed_speed}x"), ok_color, time);
         } else if subcommand == "set" {
             let time_string = parts[2];
-            let parsed_time = time_string.parse::<i32>().ok();
-            match parsed_time {
-                Some(t) if time_string.len() == 4 && (0..=2359).contains(&t) => {
-                    let hours = t / 100;
-                    let minutes = t % 100;
-                    if hours >= 24 || minutes >= 60 {
-                        self.chat.add_message(
-                            "Invalid time. Hours must be 00-23, minutes 00-59",
-                            err_color,
-                            time,
-                        );
-                        return;
-                    }
+            match parse_time_of_day(time_string) {
+                Some((hours, minutes)) => {
                     self.day_time = hours as f32 + minutes as f32 / 60.0;
                     self.chat.add_message(
                         &format!("Time set to {hours:02}:{minutes:02}"),
@@ -186,9 +205,9 @@ impl Game {
                         time,
                     );
                 }
-                _ => {
+                None => {
                     self.chat.add_message(
-                        "Invalid time. Use HHMM, e.g. /time set 1000 or /time set 0300",
+                        "Invalid time. Use HH:MM (e.g. 12:00), day/night or HHMM (e.g. 1000)",
                         err_color,
                         time,
                     );
@@ -637,5 +656,24 @@ impl Game {
             ok_color,
             time,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_time_of_day;
+
+    #[test]
+    fn parses_named_and_clock_times() {
+        assert_eq!(parse_time_of_day("12:00"), Some((12, 0)));
+        assert_eq!(parse_time_of_day("9:05"), Some((9, 5)));
+        assert_eq!(parse_time_of_day("day"), Some((12, 0)));
+        assert_eq!(parse_time_of_day("DAY"), Some((12, 0)));
+        assert_eq!(parse_time_of_day("night"), Some((0, 0)));
+        assert_eq!(parse_time_of_day("1000"), Some((10, 0)));
+        assert_eq!(parse_time_of_day("2359"), Some((23, 59)));
+        assert_eq!(parse_time_of_day("24:00"), None);
+        assert_eq!(parse_time_of_day("12:60"), None);
+        assert_eq!(parse_time_of_day("noon!"), None);
     }
 }
