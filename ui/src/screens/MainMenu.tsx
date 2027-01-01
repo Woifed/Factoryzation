@@ -16,6 +16,7 @@ export function MainMenu() {
           Play
         </Button>
         <Button onClick={() => send({ type: 'open_multiplayer' })}>Multiplayer</Button>
+        <Button onClick={() => send({ type: 'open_mods' })}>Mods</Button>
         <Button variant="danger" onClick={() => send({ type: 'quit' })}>
           Quit
         </Button>

@@ -5,6 +5,7 @@ import { CreateWorld } from './screens/CreateWorld';
 import { Hud } from './screens/Hud';
 import { Inventory } from './screens/Inventory';
 import { MainMenu } from './screens/MainMenu';
+import { Mods } from './screens/Mods';
 import { MultiplayerConnect } from './screens/MultiplayerConnect';
 import { Pause } from './screens/Pause';
 import { Settings } from './screens/Settings';
@@ -103,6 +104,8 @@ export function App() {
       return <CreateWorld view={state.create_world} meta={state.meta} />;
     case 'MultiplayerConnect':
       return <MultiplayerConnect view={state.multiplayer} />;
+    case 'Mods':
+      return <Mods view={state.mods} />;
     case 'Paused':
       return <Pause />;
     case 'Settings':

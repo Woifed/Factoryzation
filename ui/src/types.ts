@@ -3,6 +3,7 @@ export type Screen =
   | 'WorldSelect'
   | 'CreateWorld'
   | 'MultiplayerConnect'
+  | 'Mods'
   | 'Playing'
   | 'Paused'
   | 'Settings';
@@ -59,6 +60,24 @@ export interface MultiplayerView {
   ip: string;
   port: string;
   status: string;
+}
+
+export type ModSide = 'client' | 'server' | 'global';
+
+export interface ModEntry {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  side: ModSide;
+  state: string;
+  dependencies: string[];
+}
+
+export interface ModsView {
+  mods: ModEntry[];
+  errors: string[];
 }
 
 export interface SettingsView {
@@ -137,6 +156,7 @@ export interface UiState {
   world_select?: WorldSelectView;
   create_world?: CreateWorldView;
   multiplayer?: MultiplayerView;
+  mods?: ModsView;
   settings?: SettingsView;
   inventory?: InventoryView;
 }

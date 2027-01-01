@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use factoryzation_common::items::{ItemId, ItemRegistry, Storage, StorageKind};
 use factoryzation_common::world::BlockRegistry;
+use factoryzation_engine::modding::ModState;
 use factoryzation_game::content::{ChatCommands, GameMode, GameSettings};
 
 use crate::engine::game_inventory::StorageTarget;
@@ -146,6 +147,41 @@ fn encode_preview_png(p: &WorldPreview) -> Option<String> {
     ))
 }
 
+/// Данные экрана Mods: реестр загруженных модов + ошибки нефатальных модов.
+/// Собирается только при `UiMode::Mods` — в обычном снапшоте не нужен.
+fn mods_json(game: &Game) -> Value {
+    let mods: Vec<Value> = game
+        .mods
+        .list()
+        .into_iter()
+        .map(|m| {
+            let state = m.mod_id().ok().and_then(|id| game.mods.state(&id));
+            let state_str = match state {
+                Some(ModState::Failed(reason)) => format!("Failed: {reason}"),
+                Some(s) => format!("{s:?}"),
+                None => "Unknown".to_string(),
+            };
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "version": m.version,
+                "author": m.author,
+                "description": m.description,
+                "side": m.side.as_str(),
+                "state": state_str,
+                "dependencies": m.dependencies,
+            })
+        })
+        .collect();
+    let errors: Vec<String> = game
+        .mods
+        .errors()
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    json!({ "mods": mods, "errors": errors })
+}
+
 /// Собрать JSON-снапшот текущего состояния для React.
 /// `include_meta` добавляет крупный статический блок метаданных (атлас/блоки)
 /// только по запросу страницы (`ui_ready`) или при первом показе, чтобы не
@@ -210,6 +246,10 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
         snapshot["create_world"] = create_world;
         snapshot["multiplayer"] = multiplayer;
         snapshot["settings"] = settings_json(&game.game_settings);
+    }
+
+    if mode == UiMode::Mods {
+        snapshot["mods"] = mods_json(game);
     }
 
     if let Some(inv) = game.inventory.as_ref() {
@@ -439,12 +479,18 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
                 game.send_ui_action(UiAction::OpenMultiplayer);
             }
         }
+        "open_mods" => {
+            if mode == UiMode::MainMenu {
+                game.send_ui_action(UiAction::OpenMods);
+            }
+        }
         "back" => {
             if matches!(
                 mode,
                 UiMode::WorldSelect
                     | UiMode::CreateWorld
                     | UiMode::MultiplayerConnect
+                    | UiMode::Mods
                     | UiMode::Settings
             ) {
                 game.send_ui_action(UiAction::Back);

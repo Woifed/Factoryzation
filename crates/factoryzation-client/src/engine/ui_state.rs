@@ -20,6 +20,7 @@ pub(crate) enum UiMode {
     WorldSelect,
     CreateWorld,
     MultiplayerConnect,
+    Mods,
     Playing,
     Chat,
     Inventory,
@@ -35,6 +36,7 @@ impl UiMode {
             UiMode::WorldSelect => GameState::WorldSelect,
             UiMode::CreateWorld => GameState::CreateWorld,
             UiMode::MultiplayerConnect => GameState::MultiplayerConnect,
+            UiMode::Mods => GameState::Mods,
             UiMode::Playing | UiMode::Chat | UiMode::Inventory => GameState::Playing,
             UiMode::Paused => GameState::Paused,
             UiMode::Settings => GameState::Settings,
@@ -85,6 +87,7 @@ pub(crate) enum UiAction {
     Play,
     OpenCreateWorld,
     OpenMultiplayer,
+    OpenMods,
     Back,
     OpenSettings,
     Resume,
@@ -104,7 +107,7 @@ pub(crate) fn next_mode(from: UiMode, action: UiAction) -> Option<UiMode> {
     match (from, action) {
         // Escape — контекстный «назад/закрыть/пауза».
         (MainMenu, Escape) => None,
-        (WorldSelect | CreateWorld | MultiplayerConnect, Escape) => Some(MainMenu),
+        (WorldSelect | CreateWorld | MultiplayerConnect | Mods, Escape) => Some(MainMenu),
         (Playing, Escape | Pause) => Some(Paused),
         (Chat | Inventory | Paused, Escape) => Some(Playing),
         (Settings, Escape) => Some(Paused),
@@ -113,7 +116,8 @@ pub(crate) fn next_mode(from: UiMode, action: UiAction) -> Option<UiMode> {
         (MainMenu, Play) => Some(WorldSelect),
         (WorldSelect, OpenCreateWorld) => Some(CreateWorld),
         (MainMenu, OpenMultiplayer) => Some(MultiplayerConnect),
-        (WorldSelect | CreateWorld | MultiplayerConnect, Back) => Some(MainMenu),
+        (MainMenu, OpenMods) => Some(Mods),
+        (WorldSelect | CreateWorld | MultiplayerConnect | Mods, Back) => Some(MainMenu),
         (Settings, Back) => Some(Paused),
 
         // Пауза/настройки.
@@ -287,13 +291,20 @@ mod tests {
         assert_eq!(step(MainMenu, Play), Some(WorldSelect));
         assert_eq!(step(WorldSelect, OpenCreateWorld), Some(CreateWorld));
         assert_eq!(step(MainMenu, OpenMultiplayer), Some(MultiplayerConnect));
+        assert_eq!(step(MainMenu, OpenMods), Some(Mods));
         assert_eq!(step(WorldSelect, Back), Some(MainMenu));
         assert_eq!(step(CreateWorld, Back), Some(MainMenu));
         assert_eq!(step(MultiplayerConnect, Back), Some(MainMenu));
+        assert_eq!(step(Mods, Back), Some(MainMenu));
         assert_eq!(step(WorldSelect, Escape), Some(MainMenu));
         assert_eq!(step(CreateWorld, Escape), Some(MainMenu));
         assert_eq!(step(MultiplayerConnect, Escape), Some(MainMenu));
+        assert_eq!(step(Mods, Escape), Some(MainMenu));
         assert_eq!(step(CreateWorld, Play), None);
+        // Mods открывается только из главного меню и ничего не запускает.
+        assert_eq!(step(WorldSelect, OpenMods), None);
+        assert_eq!(step(Mods, Play), None);
+        assert_eq!(step(Mods, OpenMultiplayer), None);
     }
 
     #[test]
@@ -327,6 +338,11 @@ mod tests {
         assert_eq!(step(Paused, Play), None);
         assert_eq!(step(WorldSelect, CloseChat), None);
         assert_eq!(step(Inventory, Resume), None);
+        // Экран модов — не игра: геймплейные действия из него недопустимы.
+        assert_eq!(step(Mods, ToggleInventory), None);
+        assert_eq!(step(Mods, OpenChat), None);
+        assert_eq!(step(Mods, Resume), None);
+        assert_eq!(step(Paused, OpenMods), None);
     }
 
     #[test]

@@ -6,6 +6,8 @@ pub enum GameState {
     WorldSelect,
     CreateWorld,
     MultiplayerConnect,
+    /// Экран списка модов (реестр движка + ошибки загрузки).
+    Mods,
     Playing,
     Paused,
     Settings,
