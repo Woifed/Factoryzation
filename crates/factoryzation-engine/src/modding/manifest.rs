@@ -64,6 +64,69 @@ impl From<serde_json::Error> for ModError {
     }
 }
 
+/// Сторона (роль) мода в мультиплеере.
+///
+/// Поле `side` в [`ModManifest`] определяет, где и как мод применяется:
+///
+/// - [`ModSide::Client`] — только клиентские шейдеры/ресурсы. Хосту не нужен,
+///   клиент подключается к любому хосту с этим модом (или без него).
+/// - [`ModSide::Server`] — меняет генерацию/логику сервера. Игроки
+///   подключаются *без* этого мода — мир сеется хостом и приходит по сети.
+/// - [`ModSide::Global`] — новые блоки/предметы, которые должны быть
+///   одинаковыми у всех. Игрок **не может** подключиться, если его набор
+///   глобальных модов (id@version) не совпадает с набором хоста.
+///
+/// По умолчанию — [`ModSide::Global`]: это безопасный выбор, гарантирующий
+/// согласованность мира.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ModSide {
+    /// Только клиент: шейдеры, ресурсы рендера. Сетевая сверка не требуется.
+    #[serde(rename = "client")]
+    Client,
+    /// Сервер: генерация мира и симуляция на хосте. Клиентам не обязателен.
+    #[serde(rename = "server")]
+    Server,
+    /// Глобальный: обязан совпадать у всех участников сеанса.
+    #[serde(rename = "global")]
+    #[default]
+    Global,
+}
+
+impl ModSide {
+    /// Сериализуемое имя стороны (для `mod.json`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ModSide::Client => "client",
+            ModSide::Server => "server",
+            ModSide::Global => "global",
+        }
+    }
+
+    /// Разбирает имя стороны; неизвестное значение — ошибка.
+    pub fn parse(s: &str) -> Result<Self, ModError> {
+        match s {
+            "client" => Ok(ModSide::Client),
+            "server" => Ok(ModSide::Server),
+            "global" => Ok(ModSide::Global),
+            other => Err(ModError::new(format!(
+                "unknown mod side '{other}': expected client|server|global"
+            ))),
+        }
+    }
+
+    /// Мод этой стороны должен быть одинаков у всех участников сеанса
+    /// (сверяется в сетевом рукопожатии).
+    pub fn is_global(&self) -> bool {
+        matches!(self, ModSide::Global)
+    }
+}
+
+impl fmt::Display for ModSide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Идентификатор мода: строчные латинские буквы, цифры и дефисы,
 /// обязательно начинается с буквы. Примеры: `factoryzation`, `my-mod`.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -120,13 +183,17 @@ impl From<&str> for ModId {
 ///   "description": "Демонстрационный мод",
 ///   "author": "someone",
 ///   "dependencies": ["factoryzation"],
-///   "entry": "example_mod.dll"
+///   "entry": "example_mod.dll",
+///   "side": "global"
 /// }
 /// ```
 ///
 /// Поле `entry` необязательно: если оно указано, движок загрузит указанный
 /// динамический файл (`.dll`/`.so`/`.dylib`) и получит из него код мода.
 /// Без `entry` папка считается датамодом (только ресурсы и манифест).
+///
+/// Поле `side` определяет роль в мультиплеере (см. [`ModSide`]); по
+/// умолчанию `global` — глобальный мод, сверяемый при подключении.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModManifest {
     pub id: String,
@@ -140,6 +207,9 @@ pub struct ModManifest {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub entry: Option<String>,
+    /// Роль мода; по умолчанию [`ModSide::Global`].
+    #[serde(default)]
+    pub side: ModSide,
 }
 
 impl ModManifest {
@@ -152,6 +222,7 @@ impl ModManifest {
             author: String::new(),
             dependencies: Vec::new(),
             entry: None,
+            side: ModSide::default(),
         }
     }
 
@@ -165,6 +236,12 @@ impl ModManifest {
         self
     }
 
+    /// Задаёт версию мода (используется в сетевой сверке `id@version`).
+    pub fn with_version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
+        self
+    }
+
     pub fn with_dependency(mut self, id: impl Into<String>) -> Self {
         self.dependencies.push(id.into());
         self
@@ -172,6 +249,12 @@ impl ModManifest {
 
     pub fn with_entry(mut self, entry: impl Into<String>) -> Self {
         self.entry = Some(entry.into());
+        self
+    }
+
+    /// Задаёт сторону мода ([`ModSide`]) — по умолчанию `global`.
+    pub fn with_side(mut self, side: ModSide) -> Self {
+        self.side = side;
         self
     }
 
@@ -232,5 +315,38 @@ mod tests {
     fn invalid_manifest_id_is_error() {
         let manifest = ModManifest::new("Bad Id", "M", "1");
         assert!(manifest.mod_id().is_err());
+    }
+
+    #[test]
+    fn side_defaults_to_global() {
+        let minimal = ModManifest::parse(r#"{"id":"m","name":"M","version":"1"}"#).expect("parse");
+        assert_eq!(minimal.side, ModSide::Global);
+        assert!(minimal.side.is_global());
+    }
+
+    #[test]
+    fn side_parses_from_json() {
+        for (text, expected) in [
+            (r#"{"id":"m","name":"M","version":"1","side":"client"}"#, ModSide::Client),
+            (r#"{"id":"m","name":"M","version":"1","side":"server"}"#, ModSide::Server),
+            (r#"{"id":"m","name":"M","version":"1","side":"global"}"#, ModSide::Global),
+        ] {
+            let manifest = ModManifest::parse(text).expect("parse");
+            assert_eq!(manifest.side, expected);
+            // Сериализация возвращает то же имя.
+            let back = serde_json::to_string(&manifest.side).expect("ser");
+            assert!(back.contains(expected.as_str()));
+        }
+        assert!(ModManifest::parse(r#"{"id":"m","name":"M","version":"1","side":"both"}"#).is_err());
+    }
+
+    #[test]
+    fn side_parse_rejects_unknown() {
+        assert_eq!(ModSide::parse("client").expect("client"), ModSide::Client);
+        assert_eq!(ModSide::parse("server").expect("server"), ModSide::Server);
+        assert_eq!(ModSide::parse("global").expect("global"), ModSide::Global);
+        assert!(ModSide::parse("both").is_err());
+        assert!(!ModSide::Client.is_global());
+        assert!(!ModSide::Server.is_global());
     }
 }

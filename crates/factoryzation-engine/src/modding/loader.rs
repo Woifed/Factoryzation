@@ -118,38 +118,48 @@ impl ModLoader {
                 }
             };
             let display = dir.display().to_string();
-            if let Err(err) = Self::push_disk_mod(manifest, dir, registry) {
-                eprintln!("[Mods] skipping {display}: {err}");
+            // Манифест из кода динамического мода должен совпадать с
+            // `mod.json` папки по id и стороне: от side зависит сетевая
+            // сверка, а источник истины — файл, который читает загрузчик.
+            if let Some(entry) = manifest.entry.clone() {
+                let lib_path = dir.join(entry);
+                let (module, library) = match Self::load_dynamic_mod(&lib_path) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        eprintln!("[Mods] skipping {display}: {err}");
+                        continue;
+                    }
+                };
+                if module.manifest().id != manifest.id {
+                    eprintln!(
+                        "[Mods] skipping {display}: manifest id mismatch: mod.json says '{}', code says '{}'",
+                        manifest.id,
+                        module.manifest().id
+                    );
+                    continue;
+                }
+                if module.manifest().side != manifest.side {
+                    eprintln!(
+                        "[Mods] skipping {display}: manifest side mismatch: mod.json says '{}', code says '{}'",
+                        manifest.side,
+                        module.manifest().side
+                    );
+                    continue;
+                }
+                if let Err(err) = registry.push(module, Some(dir), Some(library), false) {
+                    eprintln!("[Mods] skipping {display}: {err}");
+                }
+            } else {
+                // Датамод: только манифест и ресурсы.
+                if let Err(err) = registry.push(
+                    Box::new(DataMod::new(manifest, dir.clone())),
+                    Some(dir),
+                    None,
+                    false,
+                ) {
+                    eprintln!("[Mods] skipping {display}: {err}");
+                }
             }
-        }
-    }
-
-    fn push_disk_mod(
-        manifest: ModManifest,
-        dir: PathBuf,
-        registry: &mut ModRegistry,
-    ) -> Result<(), ModError> {
-        if let Some(entry) = manifest.entry.clone() {
-            // Динамический мод: загружаем библиотеку и забираем объект.
-            let lib_path = dir.join(entry);
-            let (module, library) = Self::load_dynamic_mod(&lib_path)?;
-            // Манифест из кода мода должен совпадать с `mod.json` папки.
-            if module.manifest().id != manifest.id {
-                return Err(ModError::new(format!(
-                    "manifest id mismatch: mod.json says '{}', code says '{}'",
-                    manifest.id,
-                    module.manifest().id
-                )));
-            }
-            registry.push(module, Some(dir), Some(library), false)
-        } else {
-            // Датамод: только манифест и ресурсы.
-            registry.push(
-                Box::new(DataMod::new(manifest, dir.clone())),
-                Some(dir),
-                None,
-                false,
-            )
         }
     }
 

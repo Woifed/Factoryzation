@@ -61,6 +61,12 @@ pub enum PacketType {
     ItemPickup = 23,
     ItemRemove = 24,
     PortalTeleport = 25,
+    /// Клиент → хост: список глобальных модов (`id@version`) — сверка до
+    /// выдачи сетевого id. Первый пакет клиента, открывает сессию.
+    ModList = 26,
+    /// Хост → клиент: отказ в подключении из-за несовпадения глобальных
+    /// модов (текст причины в теле).
+    ModReject = 27,
 }
 
 /// Потокобезопасная очередь входящих пакетов (замена `ConcurrentQueue<T>`).
@@ -205,6 +211,17 @@ pub struct MultiplayerPeer {
     pub is_player_dead_callback: Option<Box<dyn Fn(i32) -> bool + Send + Sync>>,
     /// Хост: хук нового игрока (после выдачи id).
     pub on_player_joined_callback: Option<Box<dyn Fn(i32) + Send + Sync>>,
+
+    // ===== Моддинг: сверка глобальных модов при подключении =====
+    /// Глобальные моды этого пира (`side: "global"`) как `(id, version)`.
+    /// Хост сравнивает свой список с клиентским ([`verify_global_mods`]).
+    mod_list: Vec<(String, String)>,
+    /// Клиент: причина отказа хоста (пакет `ModReject`). `Some` — подключение
+    /// запрещено, реестр модов не совпал.
+    mod_reject: Option<String>,
+    /// Хост: адреса, отклонённые по `ModList` (время + причина) — ленивое
+    /// приветствие не должно выдавать им id повторно.
+    rejected_peers: HashMap<SocketAddr, (Instant, String)>,
 }
 
 impl MultiplayerPeer {
@@ -264,7 +281,21 @@ impl MultiplayerPeer {
             last_budget_cleanup: Instant::now(),
             is_player_dead_callback: None,
             on_player_joined_callback: None,
+            mod_list: Vec::new(),
+            mod_reject: None,
+            rejected_peers: HashMap::new(),
         }
+    }
+
+    /// Задаёт список глобальных модов этого пира для сетевого
+    /// рукопожатия (`ModRegistry::global_mod_list`).
+    pub fn set_mod_list(&mut self, list: Vec<(String, String)>) {
+        self.mod_list = list;
+    }
+
+    /// Клиент: причина отказа хоста по несовпадению глобальных модов.
+    pub fn mod_reject(&self) -> Option<&str> {
+        self.mod_reject.as_deref()
     }
 
     pub fn local_player_id(&self) -> i32 {
@@ -350,19 +381,27 @@ impl MultiplayerPeer {
             }
         };
         let remote: SocketAddr = format!("{ip}:{port}").parse().unwrap();
-        // laminar соединяется лениво — отправка первого пакета открывает сессию.
+        // laminar соединяется лениво — отправка первого пакета открывает
+        // сессию. Первым уходит список глобальных модов: хост сверяет его
+        // ДО выдачи сетевого id (раньше здесь был безликий "hello").
         let mut socket = socket;
-        let _ = socket.send(laminar::Packet::reliable_unordered(
-            remote,
-            b"hello".to_vec(),
-        ));
+        let payload = Self::encode_mod_list(&self.mod_list);
+        let _ = socket.send(laminar::Packet::reliable_unordered(remote, payload));
         self.socket = Some(Mutex::new(socket));
         self.host_addr = Some(remote);
 
         let start = Instant::now();
-        while self.local_player_id < 0 && start.elapsed().as_millis() < 5000 {
+        while self.local_player_id < 0
+            && self.mod_reject.is_none()
+            && start.elapsed().as_millis() < 5000
+        {
             self.update();
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(reason) = self.mod_reject.clone() {
+            // Хост отклонил набор глобальных модов — сообщаем причину.
+            self.status = format!("Mods mismatch: {reason}");
+            return false;
         }
         if self.local_player_id < 0 {
             self.status = "Failed to receive player id from host".to_string();
@@ -387,6 +426,9 @@ impl MultiplayerPeer {
         cleanup_budget(&mut self.item_drop_budget, now);
         cleanup_budget(&mut self.spawn_request_budget, now);
         cleanup_budget(&mut self.item_pickup_budget, now);
+        // Отклонённые адреса держим недолго: UDP и так пересылает отказ.
+        self.rejected_peers
+            .retain(|_, (at, _)| now.duration_since(*at).as_secs() < 60);
     }
 
     fn is_player_dead(&self, player_id: i32) -> bool {
@@ -1014,6 +1056,26 @@ impl MultiplayerPeer {
 
     // ---------- внутренняя отправка ----------
 
+    /// Кодирует пакет `ModList`: счётчик пар `(id, version)`.
+    fn encode_mod_list(list: &[(String, String)]) -> Vec<u8> {
+        let mut w = BinWriter::new();
+        w.write_u8(PacketType::ModList as u8);
+        w.write_i32(list.len() as i32);
+        for (id, version) in list {
+            w.write_string(id);
+            w.write_string(version);
+        }
+        w.into_vec()
+    }
+
+    /// Хост: отказ в подключении из-за несовпадения глобальных модов.
+    fn send_mod_reject(&self, addr: SocketAddr, reason: &str) {
+        let mut w = BinWriter::new();
+        w.write_u8(PacketType::ModReject as u8);
+        w.write_string(reason);
+        self.send_raw(addr, &w.into_vec(), Delivery::ReliableOrdered);
+    }
+
     fn send_raw(&self, addr: SocketAddr, payload: &[u8], delivery: Delivery) {
         if let Some(socket) = &self.socket {
             let packet = make_packet(addr, payload.to_vec(), delivery);
@@ -1080,6 +1142,44 @@ impl MultiplayerPeer {
         }
     }
 
+    /// Хост: сверка глобальных модов клиента (пакет `ModList`).
+    ///
+    /// Успех — выдаёт сетевой id (если ещё не выдан) и пускает пира в
+    /// сеанс; отказ — шлёт `ModReject` с причиной и запоминает адрес,
+    /// чтобы ленивое приветствие не пустило его дальше.
+    fn on_mod_list(
+        &mut self,
+        addr: SocketAddr,
+        r: &mut BinReader,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let count = r.read_i32()?.clamp(0, 1024);
+        let mut client_list = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let id = r.read_string()?;
+            let version = r.read_string()?;
+            client_list.push((id, version));
+        }
+        if let Err(err) =
+            factoryzation_engine::verify_global_mods(&self.mod_list, &client_list)
+        {
+            let reason = err.to_string();
+            eprintln!("[Net] rejecting {addr}: {reason}");
+            self.send_mod_reject(addr, &reason);
+            if self.peer_ids.contains_key(&addr) {
+                // id уже выдан (порядок пакетов нарушен) — кикаем пира.
+                self.on_peer_disconnected(addr);
+            }
+            self.rejected_peers.insert(addr, (Instant::now(), reason));
+            return Ok(());
+        }
+        self.rejected_peers.remove(&addr);
+        if !self.peer_ids.contains_key(&addr) {
+            // Первый пакет — обычный путь входа: выдаём id.
+            self.on_peer_connected(addr);
+        }
+        Ok(())
+    }
+
     fn on_peer_connected(&mut self, addr: SocketAddr) {
         if self.is_host {
             let assigned_id = self.next_id;
@@ -1120,14 +1220,27 @@ impl MultiplayerPeer {
 
     /// Диспетчер входящих пакетов (аналог тела `OnNetworkReceive`).
     fn on_receive(&mut self, addr: SocketAddr, data: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        let mut r = BinReader::new(data);
+        let type_ = r.read_u8()?;
+
+        // Сверка глобальных модов — до выдачи id: `ModList` это обычно
+        // самый первый пакет клиента (открывает laminar-сессию вместо
+        // прежнего "hello"), поэтому ленивое приветствие не срабатывает.
+        if self.is_host && type_ == PacketType::ModList as u8 {
+            return self.on_mod_list(addr, &mut r);
+        }
+
         // Ленивое приветствие: laminar шлёт ConnectionRequest на handshake,
         // но подстрахуемся — первый пакет от неизвестного адреса тоже
         // считаем подключением (аналог OnPeerConnected).
         if self.is_host && !self.peer_ids.contains_key(&addr) {
+            if let Some((_, reason)) = self.rejected_peers.get(&addr).cloned() {
+                // Повторная доставка после отказа — отвечаем отказом снова.
+                self.send_mod_reject(addr, &reason);
+                return Ok(());
+            }
             self.on_peer_connected(addr);
         }
-        let mut r = BinReader::new(data);
-        let type_ = r.read_u8()?;
         let assigned_id = self.peer_ids.get(&addr).copied();
 
         match type_ {
@@ -1136,6 +1249,18 @@ impl MultiplayerPeer {
                 if !self.is_host {
                     self.local_player_id = id;
                     self.status = format!("Assigned id {id}");
+                }
+            }
+            x if x == PacketType::ModReject as u8 => {
+                // Хост отклонил подключение: набор глобальных модов не
+                // совпал. Поднимаем `host_lost` — существующие обработчики
+                // (ожидание мира и игровой цикл) уводят в меню со статусом.
+                if !self.is_host {
+                    let reason = r.read_string()?;
+                    self.mod_reject = Some(reason.clone());
+                    self.status = format!("Mods mismatch: {reason}");
+                    self.connected = false;
+                    self.host_lost = true;
                 }
             }
             x if x == PacketType::PlayerLeft as u8 => {
@@ -1553,4 +1678,104 @@ fn encode_command(command: &PlayerCommand) -> Vec<u8> {
     encode_packet_body(PacketType::Command, |w| {
         command.serialize(w);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(port: u16) -> SocketAddr {
+        format!("127.0.0.1:{port}").parse().expect("addr")
+    }
+
+    /// Хост с заданным списком глобальных модов.
+    fn host_with_mods(list: &[(&str, &str)]) -> MultiplayerPeer {
+        let mut peer = MultiplayerPeer::new(true);
+        peer.set_mod_list(
+            list.iter()
+                .map(|(id, ver)| (id.to_string(), ver.to_string()))
+                .collect(),
+        );
+        peer
+    }
+
+    fn client_mods(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(id, ver)| (id.to_string(), ver.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn matching_mod_list_assigns_id() {
+        let mut host = host_with_mods(&[("core", "1.0")]);
+        let client_addr = addr(11111);
+        let payload = MultiplayerPeer::encode_mod_list(&client_mods(&[("core", "1.0")]));
+        host.on_receive(client_addr, &payload).expect("receive");
+        // Совпавшие глобальные моды — пир получает сетевой id.
+        assert_eq!(host.peer_ids.get(&client_addr), Some(&1));
+        assert!(host.rejected_peers.is_empty());
+    }
+
+    #[test]
+    fn mismatching_mod_list_is_rejected_before_id() {
+        let mut host = host_with_mods(&[("core", "1.0")]);
+        let client_addr = addr(11112);
+        // Другая версия + лишний мод: обе причины ведут к отказу.
+        let payload = MultiplayerPeer::encode_mod_list(&client_mods(&[
+            ("core", "2.0"),
+            ("extra", "1.0"),
+        ]));
+        host.on_receive(client_addr, &payload).expect("receive");
+        assert!(
+            !host.peer_ids.contains_key(&client_addr),
+            "id не должен выдаваться до (и без) сверки"
+        );
+        assert!(host.rejected_peers.contains_key(&client_addr));
+
+        // Повторный пакет от отклонённого адреса не пускается в сеанс:
+        // ни повторный ModList, ни ленивое приветствие не выдают id.
+        let empty = MultiplayerPeer::encode_mod_list(&[]);
+        host.on_receive(client_addr, &empty).expect("receive");
+        assert!(!host.peer_ids.contains_key(&client_addr));
+
+        let chat = encode_packet_body(PacketType::Chat, |w| {
+            w.write_i32(0);
+            w.write_string("hi");
+        });
+        host.on_receive(client_addr, &chat).expect("receive");
+        assert!(
+            !host.peer_ids.contains_key(&client_addr),
+            "отклонённый адрес не должен получить id по ленивому приветствию"
+        );
+    }
+
+    #[test]
+    fn client_stores_mod_reject_and_flags_host_lost() {
+        let mut client = MultiplayerPeer::new(false);
+        let host_addr = addr(22222);
+        client.host_addr = Some(host_addr);
+        let reason = "global mod 'core' version mismatch: host 1.0, client 2.0";
+        let payload = encode_packet_body(PacketType::ModReject, |w| {
+            w.write_string(reason);
+        });
+        client.on_receive(host_addr, &payload).expect("receive");
+        assert_eq!(client.mod_reject(), Some(reason));
+        // Существующие обработчики смотрят на host_lost → уводят в меню.
+        assert!(client.host_lost());
+        assert!(
+            client.status().contains("Mods mismatch"),
+            "{}",
+            client.status()
+        );
+    }
+
+    #[test]
+    fn empty_mod_lists_match() {
+        // Без глобальных модов у обоих сторон рукопожатие проходит.
+        let mut host = host_with_mods(&[]);
+        let client_addr = addr(11113);
+        let payload = MultiplayerPeer::encode_mod_list(&[]);
+        host.on_receive(client_addr, &payload).expect("receive");
+        assert_eq!(host.peer_ids.get(&client_addr), Some(&1));
+    }
 }

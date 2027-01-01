@@ -399,6 +399,9 @@ impl Game {
         self.client_waiting_for_world = false;
 
         let mut peer = MultiplayerPeer::new(host);
+        // Глобальные моды уходят в сетевое рукопожатие: хост сверяет свой
+        // список с клиентским до выдачи id (несовпадение → ModReject).
+        peer.set_mod_list(self.mods.global_mod_list());
         // Сервер раздаёт SimulationDistance каждому подключившемуся клиенту.
         // OnPeerConnected работает на сетевом потоке — только кладём в
         // очередь, реальную отправку делает TickServerConfigBroadcast с
@@ -422,7 +425,16 @@ impl Game {
         // пространстве «(0,0,0)+нет offset'а», и игрок провалится в
         // бесконечное падение, пока хост стримит чанки вокруг фантомного
         // игрока с ID 0.
-        peer.connect(ip, port);
+        if !peer.connect(ip, port) {
+            // Таймаут или отказ хоста (например, несовпадение глобальных
+            // модов) — показываем причину и остаёмся в меню.
+            if let Some(menu) = self.menu.as_mut() {
+                menu.multiplayer_status = peer.status().to_string();
+            }
+            self.is_multiplayer = false;
+            self.multiplayer = None;
+            return;
+        }
         // Клиент: мир приходит с сервера, а чанки сбрасываем на диск, чтобы
         // LOD-экстраполяция бралась из реальных полученных данных (без seed).
         self.world_cache_session_id = format!("{ip}:{port}");

@@ -45,8 +45,8 @@ pub use api::{DataMod, Mod};
 pub use context::ModContext;
 pub use events::{EventBus, ModEvent};
 pub use loader::{MOD_CREATE_SYMBOL, MOD_MANIFEST_FILE, ModCreateFn, ModLoader};
-pub use manifest::{ModError, ModId, ModManifest};
-pub use registry::{ModRegistry, ModState};
+pub use manifest::{ModError, ModId, ModManifest, ModSide};
+pub use registry::{ModRegistry, ModState, verify_global_mods};
 pub use systems::{
     EcsSystem, FunctionSystem, SharedScheduler, SystemContext, SystemScheduler, SystemStage,
 };

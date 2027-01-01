@@ -317,7 +317,28 @@ impl ModRegistry {
         &self.errors
     }
 
-    /// Краткая сводка для лога: `id@version [state]`.
+    /// Список глобальных модов (`side: "global"`) как `(id, version)`,
+    /// отсортированный по id.
+    ///
+    /// Именно этот список уходит в сетевое рукопожатие: он должен совпасть
+    /// у всех участников сеанса ([`verify_global_mods`]). Список включает и
+    /// упавшие моды: важно совпадение *установленных* глобальных модов, а не
+    /// их состояние на конкретной машине.
+    pub fn global_mod_list(&self) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = self
+            .mods
+            .iter()
+            .filter(|m| m.manifest().side.is_global())
+            .map(|m| {
+                let manifest = m.manifest();
+                (manifest.id.clone(), manifest.version.clone())
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    /// Краткая сводка для лога: `id@version [state] side`.
     pub fn summary(&self) -> Vec<String> {
         self.mods
             .iter()
@@ -327,7 +348,10 @@ impl ModRegistry {
                     ModState::Failed(reason) => format!("Failed({reason})"),
                     other => format!("{other:?}"),
                 };
-                format!("{}@{} [{state}]", manifest.id, manifest.version)
+                format!(
+                    "{}@{} [{state}] side={}",
+                    manifest.id, manifest.version, manifest.side
+                )
             })
             .collect()
     }
@@ -389,6 +413,45 @@ impl ModRegistry {
         self.scheduler.borrow_mut().remove_systems_of(id);
         self.events.borrow_mut().unsubscribe(id);
     }
+}
+
+/// Сверка списков глобальных модов хоста и клиента при подключении.
+///
+/// Оба списка — результат [`ModRegistry::global_mod_list`] (отсортированы
+/// по id). При любом расхождении клиент получает отказ с понятной причиной:
+///
+/// - мод есть у хоста, но отсутствует у клиента (и наоборот);
+/// - версии одного мода различаются.
+///
+/// `server`- и `client`-моды в списке не участвуют: генерация приходит с
+/// хоста, а клиентские шейдеры не влияют на мир.
+pub fn verify_global_mods(
+    host: &[(String, String)],
+    client: &[(String, String)],
+) -> Result<(), ModError> {
+    for (id, host_ver) in host {
+        match client.iter().find(|(cid, _)| cid == id) {
+            None => {
+                return Err(ModError::new(format!(
+                    "global mod '{id}@{host_ver}' is missing on client"
+                )))
+            }
+            Some((_, client_ver)) if client_ver != host_ver => {
+                return Err(ModError::new(format!(
+                    "global mod '{id}' version mismatch: host {host_ver}, client {client_ver}"
+                )))
+            }
+            Some(_) => {}
+        }
+    }
+    for (id, client_ver) in client {
+        if !host.iter().any(|(hid, _)| hid == id) {
+            return Err(ModError::new(format!(
+                "global mod '{id}@{client_ver}' is missing on host"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -589,5 +652,94 @@ mod tests {
         let summary = registry.summary();
         assert_eq!(summary.len(), 1);
         assert!(summary[0].starts_with("app@1.0.0 [Loaded]"), "{summary:?}");
+    }
+
+    /// Мод с заданной стороной и версией.
+    fn side_mod(id: &str, version: &str, side: super::super::manifest::ModSide) -> TestMod {
+        let mut m = TestMod::new(id, Rc::new(RefCell::new(Vec::new())));
+        m.manifest = m.manifest.with_side(side).with_version(version);
+        m
+    }
+
+    #[test]
+    fn global_mod_list_contains_only_global_sorted() {
+        let mut registry = ModRegistry::new();
+        push(
+            &mut registry,
+            side_mod("zeta", "2.0", super::super::manifest::ModSide::Global),
+        );
+        push(
+            &mut registry,
+            side_mod("alpha", "1.0", super::super::manifest::ModSide::Global),
+        );
+        push(
+            &mut registry,
+            side_mod("gfx", "1.0", super::super::manifest::ModSide::Client),
+        );
+        push(
+            &mut registry,
+            side_mod("gen", "1.0", super::super::manifest::ModSide::Server),
+        );
+        registry.load_all().expect("load");
+        registry.init_all().expect("init");
+
+        assert_eq!(
+            registry.global_mod_list(),
+            vec![
+                ("alpha".to_string(), "1.0".to_string()),
+                ("zeta".to_string(), "2.0".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn global_mod_list_includes_failed_mods() {
+        // Важен установленный набор, а не состояние: упавший глобальный мод
+        // всё равно требует одинаковой установки у всех участников.
+        let mut registry = ModRegistry::new();
+        let mut broken = side_mod("broken-global", "1.0", super::super::manifest::ModSide::Global);
+        broken.fail_load = true;
+        registry
+            .push(Box::new(broken), None, None, false)
+            .expect("push");
+        registry.load_all().expect("load — дисковая ошибка не фатальна");
+        assert_eq!(
+            registry.global_mod_list(),
+            vec![("broken-global".to_string(), "1.0".to_string())]
+        );
+    }
+
+    #[test]
+    fn verify_global_mods_accepts_equal_lists() {
+        let list = vec![("a".to_string(), "1.0".to_string())];
+        assert!(verify_global_mods(&list, &list).is_ok());
+        assert!(verify_global_mods(&[], &[]).is_ok());
+        // Порядок не важен — списки сравниваются как множества.
+        let unordered = vec![
+            ("b".to_string(), "2.0".to_string()),
+            ("a".to_string(), "1.0".to_string()),
+        ];
+        let mut sorted = unordered.clone();
+        sorted.sort();
+        assert!(verify_global_mods(&sorted, &unordered).is_ok());
+    }
+
+    #[test]
+    fn verify_global_mods_reports_mismatches() {
+        let host = vec![("shared".to_string(), "1.0".to_string())];
+        // Клиенту не хватает мода.
+        let err = verify_global_mods(&host, &[]).expect_err("must fail");
+        assert!(err.message().contains("missing on client"), "{err}");
+        // Версии различаются.
+        let other_ver = vec![("shared".to_string(), "1.1".to_string())];
+        let err = verify_global_mods(&host, &other_ver).expect_err("must fail");
+        assert!(err.message().contains("version mismatch"), "{err}");
+        // У клиента лишний мод.
+        let extra = vec![
+            ("shared".to_string(), "1.0".to_string()),
+            ("extra".to_string(), "3.0".to_string()),
+        ];
+        let err = verify_global_mods(&host, &extra).expect_err("must fail");
+        assert!(err.message().contains("missing on host"), "{err}");
     }
 }
