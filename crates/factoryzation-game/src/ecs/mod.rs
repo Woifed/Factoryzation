@@ -7,6 +7,7 @@
 
 pub mod camera_sync_system;
 pub mod collision_system;
+pub mod core_systems;
 pub mod gravity_system;
 pub mod item_system;
 pub mod jump_system;
@@ -15,6 +16,7 @@ pub mod player_input_system;
 pub mod world_facade;
 
 pub use crate::ecs::camera_sync_system::CameraSyncSystem;
+pub use crate::ecs::core_systems::{register_core_systems, SimParams};
 pub use crate::ecs::item_system::ItemSystem;
 pub use crate::ecs::player_input_system::{InputSnapshot, PlayerInputSystem};
 pub use crate::ecs::world_facade::WorldFacade;

@@ -10,3 +10,7 @@ image = { workspace = true }
 fontdue = { workspace = true }
 rodio = { workspace = true }
 bytemuck = { workspace = true }
+hecs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libloading = "0.8"

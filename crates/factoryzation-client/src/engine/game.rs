@@ -19,6 +19,8 @@ use factoryzation_common::world::{
 };
 use factoryzation_engine::audio::AudioManager;
 use factoryzation_engine::diagnostics::{GpuProfiler, Profiler};
+use factoryzation_engine::modding::{ModLoader, ModRegistry};
+use factoryzation_game::GameMod;
 use factoryzation_game::content::{
     Chat, GameMode, GameSettings, GameState, SaveHeader, SprayPatternSet, WorldSaveManager,
     WorldGeneratorSettings,
@@ -107,6 +109,10 @@ pub struct Game {
 
     pub(crate) profiler: Arc<Profiler>,
     pub(crate) gpu_profiler: Option<Arc<GpuProfiler>>,
+    /// Реестр модов движка: встроенный игровой мод + дисковые из `mods/`.
+    /// Владеет общим ECS-планировщиком и шиной событий, которыми
+    /// пользуется `WorldFacade`.
+    pub(crate) mods: ModRegistry,
     pub(crate) render_frame_open: bool,
 
     pub(crate) world: Option<Arc<VoxelWorld>>,
@@ -326,7 +332,28 @@ impl Default for Game {
 }
 
 impl Game {
+    /// Загрузка модов движка: встроенный игровой мод + дисковые моды из
+    /// каталогов `mods/` (рядом с exe, в dist-rust, в текущей директории).
+    fn boot_mods() -> ModRegistry {
+        let mut loader = ModLoader::new();
+        // Игра — мод на движок: без него клиент не стартует (ошибка фатальна).
+        loader.register(GameMod::new());
+        loader.add_search_root("mods");
+        for dir in factoryzation_engine::ResourceLocator::try_resolve_all("mods") {
+            loader.add_search_root(dir);
+        }
+        let registry = loader.boot().expect("mod bootstrap failed");
+        for line in registry.summary() {
+            println!("[Mods] {line}");
+        }
+        for err in registry.errors() {
+            eprintln!("[Mods] skipped: {err}");
+        }
+        registry
+    }
+
     pub fn new(enable_profiler: bool) -> Self {
+        let mods = Self::boot_mods();
         let mut game = Self {
             window: None,
             quit_requested: false,
@@ -345,6 +372,7 @@ impl Game {
             last_escape_action_time: -10.0,
             profiler: Profiler::new(),
             gpu_profiler: None,
+            mods,
             render_frame_open: false,
             world: None,
             applying_remote_block_change: false,
@@ -597,6 +625,9 @@ impl Game {
             last_minimized_update: now,
         };
         let _ = event_loop.run_app(&mut app);
+        // Цикл завершён — выгрузка модов в обратном порядке:
+        // хуки `Mod::shutdown` + удаление их ECS-систем из планировщика.
+        app.game.mods.shutdown_all();
     }
 
     fn on_init(&mut self, window: &Arc<Window>) {
@@ -826,7 +857,12 @@ impl Game {
         };
 
         self.falling_tree = Some(FallingTreeManager::new());
-        self.ecs = Some(WorldFacade::new());
+        // Общий планировщик/шина реестра модов: ядро игры и внешние моды
+        // исполнит единый ECS-пайплайн на каждом фикс-тике.
+        self.ecs = Some(WorldFacade::with_services(
+            self.mods.scheduler(),
+            self.mods.event_bus(),
+        ));
         self.init_host_services();
         self.sim_accumulator = 0.0;
         self.ecs().set_current_tick(0);
@@ -1228,6 +1264,8 @@ impl Game {
         // WebView IPC → игровая логика → обновление React-снапшота.
         ui_actions::sync_ui(self);
         let frame_dt = (dt as f32).min(Self::MAX_DELTA_TIME);
+        // Тик модов: хуки `Mod::tick` отрабатывают до игровой логики кадра.
+        self.mods.tick_all(frame_dt);
         if self.is_multiplayer && self.multiplayer.is_some() {
             if let (Some(mp), Some(menu)) = (self.multiplayer.as_ref(), self.menu.as_mut()) {
                 menu.multiplayer_status = mp.status().to_string();

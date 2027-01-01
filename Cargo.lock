@@ -1114,8 +1114,12 @@ dependencies = [
  "bytemuck",
  "fontdue",
  "glam",
+ "hecs",
  "image",
+ "libloading 0.8.9",
  "rodio",
+ "serde",
+ "serde_json",
  "wgpu",
 ]
 

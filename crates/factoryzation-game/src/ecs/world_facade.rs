@@ -1,11 +1,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 
+use factoryzation_engine::modding::{
+    EventBus, ModContext, ModId, SharedScheduler, SystemContext, SystemScheduler,
+};
+
 use factoryzation_common::ecs::components::{
-    CArmor, CCamera, CCameraMatrices, CCameraMatrices as CMat, CDroppedItemRender, CEyePosition,
+    CArmor, CCamera, CCameraMatrices, CDroppedItemRender, CEyePosition,
     CHealth, CInventory, CItem, CItemTag, CMoveInput, CNetItemId, CPhysics, CPlayerScale,
     CPlayerTag, CPosition, CGravity, CParkour, CVelocity, CRemotePlayer, MovementState,
     PlayerMovementState,
@@ -15,8 +20,10 @@ use factoryzation_common::math::MathHelper;
 use factoryzation_common::world::{AABB, BlockId};
 
 use crate::ecs::{
-    camera_sync_system, collision_system, gravity_system, item_system, jump_system,
-    movement_system, player_input_system,
+    camera_sync_system,
+    collision_system,
+    core_systems::{register_core_systems, SimParams},
+    item_system,
 };
 use crate::world::VoxelWorld;
 
@@ -38,6 +45,11 @@ pub struct WorldFacade {
     /// РїРёСЂС‹ СЂР°Р·СЂРµС€Р°Р»Рё РїСЂС‹Р¶РѕРє РІ РѕРґРЅРѕРј Рё С‚РѕРј Р¶Рµ С‚РёРєРµ.
     jump_buffer: Rc<RefCell<HashMap<i64, HashSet<i32>>>>,
     current_tick: Rc<RefCell<i64>>,
+    /// Общий планировщик ECS-систем движка: ядро игры и моды регистрируют
+    /// сюда свои системы, `update_systems` прогоняет их каждый фикс-тик.
+    scheduler: SharedScheduler,
+    /// Общая шина событий модов (для систем, публикующих/читающих события).
+    events: Rc<RefCell<EventBus>>,
 }
 
 impl Default for WorldFacade {
@@ -47,7 +59,29 @@ impl Default for WorldFacade {
 }
 
 impl WorldFacade {
+    /// Одиночный режим: фасад создаёт собственный планировщик и шину
+    /// событий и регистрирует в них ядроигровые системы.
     pub fn new() -> Self {
+        let scheduler = Rc::new(RefCell::new(SystemScheduler::new()));
+        let events = Rc::new(RefCell::new(EventBus::new()));
+        Self::with_services(scheduler, events)
+    }
+
+    /// Совместный режим: фасад использует общие сервисы реестра модов
+    /// ([`factoryzation_engine::ModRegistry`]) — ядро игры в них уже
+    /// зарегистрировано модом `factoryzation`, внешние моды добавляют
+    /// свои системы в тот же пайплайн.
+    pub fn with_services(scheduler: SharedScheduler, events: Rc<RefCell<EventBus>>) -> Self {
+        // Идемпотентная регистрация ядра: защищает одиночный режим и
+        // случай, когда фасад создан раньше мода.
+        let ctx = ModContext::new(
+            ModId::new(crate::game_mod::GameMod::ID),
+            None,
+            Rc::clone(&scheduler),
+            Rc::clone(&events),
+        );
+        register_core_systems(&ctx);
+
         Self {
             world: Rc::new(RefCell::new(archetypes::World::new())),
             local_player_id: Rc::new(Cell::new(0)),
@@ -55,7 +89,19 @@ impl WorldFacade {
             ordered_player_ids: Rc::new(RefCell::new(Vec::new())),
             jump_buffer: Rc::new(RefCell::new(HashMap::new())),
             current_tick: Rc::new(RefCell::new(0)),
+            scheduler,
+            events,
         }
+    }
+
+    /// Общий планировщик ECS-систем (его же получает реестр модов).
+    pub fn scheduler(&self) -> SharedScheduler {
+        Rc::clone(&self.scheduler)
+    }
+
+    /// Общая шина событий модов.
+    pub fn event_bus(&self) -> Rc<RefCell<EventBus>> {
+        Rc::clone(&self.events)
     }
 
     pub fn current_tick(&self) -> i64 {
@@ -996,7 +1042,7 @@ impl WorldFacade {
     pub fn update_systems(
         &self,
         dt: f32,
-        voxel_world: &VoxelWorld,
+        voxel_world: &Arc<VoxelWorld>,
         aspect_ratio: f32,
         wind: Vec2,
         move_speed_scale: f32,
@@ -1004,46 +1050,24 @@ impl WorldFacade {
     ) {
         self.apply_buffered_jumps_for_current_tick();
 
+        // Все ECS-системы (ядро игры + моды) исполняет планировщик движка:
+        // стадии PreUpdate → Update → PostUpdate, порядок внутри стадии —
+        // порядок регистрации (ядро регистрируется первым).
+        let tick = self.current_tick();
+        let mut params = SimParams {
+            voxel_world: Some(voxel_world.clone()),
+            wind,
+            aspect_ratio,
+            move_speed_scale,
+            speed_scale,
+        };
         {
             let mut world = self.world.borrow_mut();
-            player_input_system::PlayerInputSystem::update(&mut world);
-            jump_system::update(&mut world, dt);
-            gravity_system::update(&mut world, dt, speed_scale);
-            movement_system::update(
-                &mut world,
-                dt,
-                voxel_world,
-                wind,
-                move_speed_scale,
-                speed_scale,
-            );
-            // Noclip С‚РµРїРµСЂСЊ per-entity (CPhysics.no_clip): collision_system СЃР°Рј
-            // РїСЂРѕРїСѓСЃРєР°РµС‚ РєРѕР»Р»РёР·РёРё РґР»СЏ РёРіСЂРѕРєРѕРІ-РЅР°Р±Р»СЋРґР°С‚РµР»РµР№.
-            collision_system::update(&mut world, dt, voxel_world);
-            camera_sync_system::update(&mut world, dt, aspect_ratio);
-
-            self.clear_all_jump_pressed(&mut world);
+            let mut events = self.events.borrow_mut();
+            let mut ctx = SystemContext::new(dt, tick, &mut events, &mut params);
+            self.scheduler.borrow_mut().run_all(&mut world, &mut ctx);
         }
         *self.current_tick.borrow_mut() += 1;
-    }
-
-    fn clear_all_jump_pressed(&self, world: &mut archetypes::World) {
-        let ids: Vec<i32> = self.ordered_player_ids.borrow().clone();
-        for id in ids {
-            let Some(e) = self.players.borrow().get(&id).copied() else {
-                continue;
-            };
-            if !world.contains(e) {
-                continue;
-            }
-            if let Some(mut input) = world.get::<&CMoveInput>(e).ok().map(|c| (*c).clone()) {
-                if !input.jump_pressed {
-                    continue;
-                }
-                input.jump_pressed = false;
-                world.insert_one(e, input);
-            }
-        }
     }
 
     /// РЎРµС‚РµРІРѕР№ id РїСЂРµРґРјРµС‚Р°, РµСЃР»Рё РїСЂРёСЃРІРѕРµРЅ (РґР»СЏ РїСЂРѕРІРµСЂРєРё РїРѕРґС‚РІРµСЂР¶РґРµРЅРёСЏ СЃРїР°РІРЅР°).
