@@ -39,8 +39,9 @@ use factoryzation_server::hosting::{
 use factoryzation_server::networking::{MultiplayerPeer, ServerStateDeltaHistory};
 
 use crate::engine::{
-    BlockHighlightRenderer, BlockModelRenderer, BulletHoles, DroppedItemRenderer, GlRenderer,
-    MenuUI, PortalRenderer, RainRenderer, SkyMath, TracerRenderer, WeaponRenderer, WeatherManager,
+    AvatarRenderer, BlockHighlightRenderer, BlockModelRenderer, BulletHoles,
+    DroppedItemRenderer, GlRenderer, MenuUI, PortalRenderer, RainRenderer, SkyMath,
+    TracerRenderer, WeaponRenderer, WeatherManager,
     ui_actions, ui_bridge::{AtlasPngShared, UiBridge}, ui_state::{UiMachine, UiMode},
 };
 
@@ -138,6 +139,8 @@ pub struct Game {
 
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
+    /// Вид от третьего лица (переключается F5).
+    pub(crate) third_person: bool,
 
     pub(crate) last_mouse_pos: Vec2,
     pub(crate) last_space_state: bool,
@@ -156,6 +159,7 @@ pub struct Game {
     pub(crate) fire_cooldown: f32,
 
     pub(crate) weapon_renderer: Option<WeaponRenderer>,
+    pub(crate) avatar_renderer: Option<AvatarRenderer>,
     pub(crate) tracer_renderer: Option<TracerRenderer>,
 
     pub(crate) mag_ammo: HashMap<ItemId, i32>,
@@ -240,6 +244,9 @@ pub struct Game {
     pub(crate) is_multiplayer: bool,
     pub(crate) is_host: bool,
     pub(crate) known_players: HashSet<i32>,
+    /// Выбранные аватары игроков (id → имя файла в `Avatars/`), синхронизируются
+    /// пакетами `PlayerAvatarPacket`.
+    pub(crate) player_avatars: HashMap<i32, String>,
     // Р РЋР ВµРЎР‚Р Р†Р ВµРЎР‚: РЎР‚Р ВµР ВµРЎРѓРЎвЂљРЎР‚ РЎР‚Р ВµР В¶Р С‘Р СР С•Р Р† Р С‘Р С–РЎР‚Р С•Р С”Р С•Р Р† РІР‚вЂќ Р С’Р вЂ™Р СћР С›Р В Р ВР СћР вЂўР Сћ.
     pub(crate) player_game_modes: HashMap<i32, GameMode>,
     pub(crate) server_default_game_mode: GameMode,
@@ -397,6 +404,7 @@ impl Game {
             ecs: None,
             yaw: -90.0,
             pitch: 0.0,
+            third_person: false,
             last_mouse_pos: Vec2::ZERO,
             last_space_state: false,
             mouse_captured: false,
@@ -410,6 +418,7 @@ impl Game {
             last_right_button: false,
             fire_cooldown: 0.0,
             weapon_renderer: None,
+            avatar_renderer: None,
             tracer_renderer: None,
             mag_ammo: HashMap::new(),
             is_reloading: false,
@@ -472,6 +481,7 @@ impl Game {
             is_multiplayer: false,
             is_host: false,
             known_players: HashSet::new(),
+            player_avatars: HashMap::new(),
             player_game_modes: HashMap::new(),
             server_default_game_mode: GameMode::Survival,
             shot_resolver: None,
@@ -683,6 +693,12 @@ impl Game {
             .texture_registry()
             .expect("texture registry not initialized");
         self.weapon_renderer = Some(WeaponRenderer::new(
+            renderer.device(),
+            renderer.queue(),
+            renderer.surface_format(),
+            texture_registry.clone(),
+        ));
+        self.avatar_renderer = Some(AvatarRenderer::new(
             renderer.device(),
             renderer.queue(),
             renderer.surface_format(),
@@ -922,6 +938,13 @@ impl Game {
 
         self.known_players.clear();
         self.known_players.insert(local_id);
+        self.player_avatars.clear();
+        if self.is_multiplayer && local_id >= 0 {
+            let avatar = self.game_settings.avatar.clone();
+            if let Some(mp) = self.multiplayer.as_ref() {
+                mp.send_player_avatar(local_id, &avatar);
+            }
+        }
         self.pending_remote_jumps.clear();
         self.pending_local_jump = false;
         self.yaw = -90.0;
@@ -1489,7 +1512,11 @@ impl Game {
             let mut deaths = Vec::new();
             let mut respawns = Vec::new();
             let mut server_states = Vec::new();
+            let mut player_avatars: Vec<factoryzation_common::networking::PlayerAvatarPacket> = Vec::new();
             if let Some(mp) = self.multiplayer.as_mut() {
+                while let Some(a) = mp.try_dequeue_player_avatar() {
+                    player_avatars.push(a);
+                }
                 while let Some(c) = mp.try_dequeue_command() {
                     remote_cmds.push(c);
                 }
@@ -1597,6 +1624,7 @@ impl Game {
                 if left_id != local_id {
                     self.ecs().remove_player(left_id);
                     self.known_players.remove(&left_id);
+                    self.player_avatars.remove(&left_id);
                     self.pending_remote_jumps.remove(&left_id);
                     self.last_sent_server_state.remove(left_id);
                     self.server_target_states.remove(&left_id);
@@ -1609,6 +1637,28 @@ impl Game {
                     }
                     // Р ТђР С•РЎРѓРЎвЂљ: РЎРѓР В±РЎР‚Р В°РЎРѓРЎвЂ№Р Р†Р В°Р ВµР С Р Т‘Р ВµР Т‘РЎС“Р С— РЎвЂЎР В°Р Р…Р С”Р С•Р Р† Р С•РЎвЂљР С”Р В»РЎР‹РЎвЂЎР С‘Р Р†РЎв‚¬Р ВµР С–Р С•РЎРѓРЎРЏ Р С‘Р С–РЎР‚Р С•Р С”Р В°.
                     self.chunk_broadcast.reset_player(left_id);
+                }
+            }
+
+            for av in player_avatars {
+                if av.player_id < 0 {
+                    continue;
+                }
+                let first_seen = !self.player_avatars.contains_key(&av.player_id);
+                self.player_avatars.insert(av.player_id, av.avatar.clone());
+                // Хост: новый клиент прислал свой аватар — рассылаем новичку
+                // (и всем) уже известные аватары, чтобы он увидел остальных.
+                if self.is_host && av.player_id != local_id && first_seen {
+                    let stored: Vec<(i32, String)> = self
+                        .player_avatars
+                        .iter()
+                        .map(|(id, name)| (*id, name.clone()))
+                        .collect();
+                    if let Some(mp) = self.multiplayer.as_ref() {
+                        for (pid, name) in stored {
+                            mp.broadcast_player_avatar(pid, &name);
+                        }
+                    }
                 }
             }
 
@@ -2189,6 +2239,7 @@ impl Game {
         self.renderer = None;
         self.rain_renderer = None;
         self.weapon_renderer = None;
+        self.avatar_renderer = None;
         self.tracer_renderer = None;
         self.dropped_item_renderer = None;
         self.block_model_renderer = None;

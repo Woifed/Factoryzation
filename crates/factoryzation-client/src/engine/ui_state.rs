@@ -21,6 +21,7 @@ pub(crate) enum UiMode {
     CreateWorld,
     MultiplayerConnect,
     Mods,
+    Avatars,
     Playing,
     /// Оверлей GUI-панелей модов поверх геймплея (см. `ModGuiRegistry`).
     ModGui,
@@ -39,6 +40,7 @@ impl UiMode {
             UiMode::CreateWorld => GameState::CreateWorld,
             UiMode::MultiplayerConnect => GameState::MultiplayerConnect,
             UiMode::Mods => GameState::Mods,
+            UiMode::Avatars => GameState::Avatars,
             UiMode::Playing | UiMode::Chat | UiMode::Inventory | UiMode::ModGui => {
                 GameState::Playing
             }
@@ -93,6 +95,7 @@ pub(crate) enum UiAction {
     OpenCreateWorld,
     OpenMultiplayer,
     OpenMods,
+    OpenAvatars,
     Back,
     OpenSettings,
     Resume,
@@ -112,7 +115,7 @@ pub(crate) fn next_mode(from: UiMode, action: UiAction) -> Option<UiMode> {
     match (from, action) {
         // Escape — контекстный «назад/закрыть/пауза».
         (MainMenu, Escape) => None,
-        (WorldSelect | CreateWorld | MultiplayerConnect | Mods, Escape) => Some(MainMenu),
+        (WorldSelect | CreateWorld | MultiplayerConnect | Mods | Avatars, Escape) => Some(MainMenu),
         (Playing, Escape | Pause) => Some(Paused),
         (Chat | Inventory | Paused, Escape) => Some(Playing),
         (ModGui, Escape) => Some(Playing),
@@ -123,7 +126,10 @@ pub(crate) fn next_mode(from: UiMode, action: UiAction) -> Option<UiMode> {
         (WorldSelect, OpenCreateWorld) => Some(CreateWorld),
         (MainMenu, OpenMultiplayer) => Some(MultiplayerConnect),
         (MainMenu, OpenMods) => Some(Mods),
-        (WorldSelect | CreateWorld | MultiplayerConnect | Mods, Back) => Some(MainMenu),
+        (MainMenu, OpenAvatars) => Some(Avatars),
+        (WorldSelect | CreateWorld | MultiplayerConnect | Mods | Avatars, Back) => {
+            Some(MainMenu)
+        }
         (Settings, Back) => Some(Paused),
 
         // Пауза/настройки.
@@ -307,6 +313,10 @@ mod tests {
         assert_eq!(step(WorldSelect, OpenCreateWorld), Some(CreateWorld));
         assert_eq!(step(MainMenu, OpenMultiplayer), Some(MultiplayerConnect));
         assert_eq!(step(MainMenu, OpenMods), Some(Mods));
+        assert_eq!(step(MainMenu, OpenAvatars), Some(Avatars));
+        assert_eq!(step(Avatars, Back), Some(MainMenu));
+        assert_eq!(step(Avatars, Escape), Some(MainMenu));
+        assert_eq!(step(Avatars, Play), None);
         assert_eq!(step(WorldSelect, Back), Some(MainMenu));
         assert_eq!(step(CreateWorld, Back), Some(MainMenu));
         assert_eq!(step(MultiplayerConnect, Back), Some(MainMenu));

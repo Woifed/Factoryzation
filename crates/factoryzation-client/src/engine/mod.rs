@@ -96,7 +96,8 @@ pub use factoryzation_game::content::ChatMessage;
 
 // --- Модели (crate::models) ---
 pub use crate::models::{
-    BlockModelRenderer, DroppedItemRenderer, PortalRenderer, TracerRenderer, WeaponRenderer,
+    AvatarInstance, AvatarRenderer, BlockModelRenderer, DroppedItemRenderer, PortalRenderer,
+    TracerRenderer, WeaponRenderer, DEFAULT_AVATAR,
 };
 
 // --- Константы, используемые partial-ами ---

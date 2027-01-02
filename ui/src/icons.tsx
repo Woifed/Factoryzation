@@ -168,27 +168,22 @@ function wedgeIso(x: number, y: number, z: number): Vec2 {
 }
 
 /** Клин (id 45): иконка повёрнута на 180° как ступенька — высокая сторона -Z,
- *  склон спускается к +Z. */
+ *  склон спускается к +Z. Видны только склон и правая (+X) треугольная грань:
+ *  вертикальная стенка и противоположный торец после поворота обращены от камеры. */
 function wedgeFaces(topTex: number, sideTex: number): Face[] {
   const pts = (arr: Vec2[]) => arr.map((p) => `${p.x},${p.y}`).join(' ');
   // Поворот канонического клина на 180° вокруг Y: (x, y, z) -> (1-x, y, 1-z).
   const wi = (x: number, y: number, z: number) => wedgeIso(1 - x, y, 1 - z);
-  // Склон.
+  // Склон (канонический обход: (0,0,0) -> (0,1,1) -> (1,1,1) -> (1,0,0)).
   const s0 = wi(0, 0, 0);
   const s1 = wi(0, 1, 1);
   const s2 = wi(1, 1, 1);
   const s3 = wi(1, 0, 0);
-  // Левая вертикальная стенка (канонически +Z -> теперь -Z).
-  const l0 = wi(0, 0, 1);
-  const l1 = wi(0, 1, 1);
-  const l2 = wi(1, 1, 1);
-  const l3 = wi(1, 0, 1);
-  // Правая боковая треугольная грань (канонически +X).
-  const r0 = wi(1, 0, 1);
-  const r1 = wi(1, 1, 1);
-  const r2 = wi(1, 0, 0);
+  // Правая (+X) боковая треугольная грань: канонический торец x=0.
+  const r0 = wi(0, 0, 0);
+  const r1 = wi(0, 1, 1);
+  const r2 = wi(0, 0, 1);
   const slopePoly = pts([s0, s1, s2, s3]);
-  const leftPoly = pts([l0, l1, l2, l3]);
   const rightPoly = pts([r0, r1, r2]);
   return [
     {
@@ -200,16 +195,6 @@ function wedgeFaces(topTex: number, sideTex: number): Face[] {
       tex: topTex,
       shade: 0,
       light: 0.14,
-    },
-    {
-      p0: l1,
-      p1: l2,
-      p3: l0,
-      poly: leftPoly,
-      clip: leftPoly,
-      tex: sideTex,
-      shade: 0.38,
-      light: 0,
     },
     {
       p0: r0,

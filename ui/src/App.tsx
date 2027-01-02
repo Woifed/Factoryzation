@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { send } from './ipc';
 import type { ModPanelView, UiMeta, UiState } from './types';
+import { Avatar } from './screens/Avatar';
 import { CreateWorld } from './screens/CreateWorld';
 import { Hud } from './screens/Hud';
 import { Inventory } from './screens/Inventory';
@@ -135,6 +136,8 @@ export function App() {
       return <MultiplayerConnect view={state.multiplayer} />;
     case 'Mods':
       return <Mods view={state.mods} />;
+    case 'Avatars':
+      return <Avatar view={state.avatars} />;
     case 'Paused':
       return <Pause />;
     case 'Settings':

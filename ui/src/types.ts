@@ -4,6 +4,7 @@ export type Screen =
   | 'CreateWorld'
   | 'MultiplayerConnect'
   | 'Mods'
+  | 'Avatars'
   | 'Playing'
   | 'Paused'
   | 'Settings';
@@ -120,7 +121,13 @@ export interface ModsView {
   errors: string[];
 }
 
+export interface AvatarView {
+  available: string[];
+  selected: string;
+}
+
 export interface SettingsView {
+  avatar?: string;
   vsync: boolean;
   fov: number;
   simulation_distance: number;
@@ -213,6 +220,7 @@ export interface UiState {
   create_world?: CreateWorldView;
   multiplayer?: MultiplayerView;
   mods?: ModsView;
+  avatars?: AvatarView;
   settings?: SettingsView;
   inventory?: InventoryView;
 }

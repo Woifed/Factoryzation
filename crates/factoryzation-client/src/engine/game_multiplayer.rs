@@ -388,6 +388,7 @@ impl Game {
         self.is_multiplayer = true;
         self.is_host = host;
         self.known_players.clear();
+        self.player_avatars.clear();
         // Реестр режимов и серверный дефолт — на новую сессию.
         self.player_game_modes.clear();
         self.server_default_game_mode = GameMode::Survival;
@@ -452,6 +453,7 @@ impl Game {
         self.is_multiplayer = false;
         self.is_host = false;
         self.known_players.clear();
+        self.player_avatars.clear();
         self.player_game_modes.clear();
         self.pending_remote_jumps.clear();
         self.pending_local_jump = false;

@@ -152,8 +152,32 @@ impl Game {
         }
 
         // ===================== Небо/атмосфера/туман =====================
-        let matrices = ecs.get_player_matrices();
-        let eye_pos = ecs.get_player_eye_position();
+        let mut matrices = ecs.get_player_matrices();
+        let mut eye_pos = ecs.get_player_eye_position();
+        // Вид от третьего лица (F5): камера позади игрока с проверкой
+        // столкновений по вокселям, чтобы не проваливаться в блоки.
+        if self.third_person && self.ecs.is_some() {
+            let inv_view = matrices.view.inverse();
+            let forward = inv_view.transform_vector3(Vec3::NEG_Z).normalize();
+            let up = inv_view.transform_vector3(Vec3::Y).normalize();
+            let right = inv_view.transform_vector3(Vec3::X).normalize();
+            let pivot = eye_pos.value;
+            let desired = 3.8f32;
+            let shoulder = 0.35f32;
+            let mut cam = pivot - forward * desired + right * shoulder;
+            let to_cam = cam - pivot;
+            let dist = to_cam.length();
+            if dist > 0.001 {
+                let dir = to_cam / dist;
+                let mut allowed = dist;
+                if let Some(hit) = world.raycast(pivot, dir, dist) {
+                    allowed = ((hit.point - pivot).length() - 0.25).max(0.2);
+                }
+                cam = pivot + dir * allowed.min(dist);
+            }
+            matrices.view = Mat4::look_at_rh(cam, cam + forward, up);
+            eye_pos.value = cam;
+        }
         let wx = eye_pos.value.x.floor() as i32;
         let wy = eye_pos.value.y.floor() as i32;
         let wz = eye_pos.value.z.floor() as i32;
@@ -401,6 +425,18 @@ impl Game {
         let lantern_radii: &[f32] = &lantern_rad_flat;
         let lantern_colors: &[f32] = &lantern_col_flat;
 
+        // Аватары игроков: заранее догружаем нужные модели (и дефолт).
+        if self.is_multiplayer || self.third_person {
+            let mut names: Vec<String> = self.player_avatars.values().cloned().collect();
+            names.push(self.game_settings.avatar.clone());
+            if names.iter().all(|n| n != super::DEFAULT_AVATAR) {
+                names.push(super::DEFAULT_AVATAR.to_string());
+            }
+            if let Some(avatar_renderer) = self.avatar_renderer.as_mut() {
+                avatar_renderer.prepare(names.iter().map(|n| n.as_str()));
+            }
+        }
+
         // Модели/сущности, чьи рендереры заимствуют pass.
         let mut rain_opt = self.rain_renderer.as_mut();
         let mut dropped_item_opt = self.dropped_item_renderer.as_mut();
@@ -408,6 +444,7 @@ impl Game {
         let mut tracer_opt = self.tracer_renderer.as_mut();
         let mut portal_opt = self.portal_renderer.as_mut();
         let mut weapon_opt = self.weapon_renderer.as_mut();
+        let avatar_opt = self.avatar_renderer.as_ref();
         let falling_tree = self.falling_tree.as_ref();
         let target = self.targeted_block;
         let targeted_wireframe: &[Vec3] = &self.targeted_wireframe;
@@ -428,12 +465,18 @@ impl Game {
             .collect();
 
         let mut remote_players: Vec<(Vec3, Vec3, Vec3)> = Vec::new();
+        let mut avatar_instances: Vec<super::AvatarInstance> = Vec::new();
         if self.is_multiplayer && self.ecs.is_some() {
             let local_id = self
                 .multiplayer
                 .as_ref()
                 .map(|m| m.local_player_id())
                 .unwrap_or(0);
+            let default_avatar = if self.game_settings.avatar.is_empty() {
+                super::DEFAULT_AVATAR.to_string()
+            } else {
+                self.game_settings.avatar.clone()
+            };
             for id in ecs.player_ids() {
                 if id == local_id || ecs.is_player_dead_by_id(id) {
                     continue;
@@ -446,6 +489,22 @@ impl Game {
                 };
                 let width = collision_default_width();
                 let player_pos = ecs.get_player_position_by_id(id);
+                let avatar_name = self
+                    .player_avatars
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| default_avatar.clone());
+                if avatar_opt
+                    .map(|a| a.has_avatar(&avatar_name))
+                    .unwrap_or(false)
+                {
+                    avatar_instances.push(super::AvatarInstance {
+                        position: Vec3::new(player_pos.x, player_pos.y, player_pos.z),
+                        yaw_deg: input.yaw,
+                        avatar: avatar_name,
+                    });
+                    continue;
+                }
                 let health_frac = (ecs.get_player_health_by_id(id) / 100.0).clamp(0.0, 1.0);
                 let mut player_color = SkyMath::player_color(id);
                 let k = 0.4 + 0.6 * health_frac;
@@ -459,6 +518,34 @@ impl Game {
                     Vec3::new(width, height, width),
                     player_color,
                 ));
+            }
+        }
+
+        // В виде от третьего лица рисуем и собственного игрока.
+        if self.third_person && self.ecs.is_some() {
+            let local_id = self
+                .multiplayer
+                .as_ref()
+                .map(|m| m.local_player_id())
+                .unwrap_or(0);
+            if !ecs.is_player_dead() {
+                let local_pos = ecs.get_player_position();
+                let local_input = ecs.get_local_component::<CMoveInput>();
+                let local_avatar = self
+                    .player_avatars
+                    .get(&local_id)
+                    .cloned()
+                    .unwrap_or_else(|| self.game_settings.avatar.clone());
+                if avatar_opt
+                    .map(|a| a.has_avatar(&local_avatar))
+                    .unwrap_or(false)
+                {
+                    avatar_instances.push(super::AvatarInstance {
+                        position: Vec3::new(local_pos.x, local_pos.y, local_pos.z),
+                        yaw_deg: local_input.yaw,
+                        avatar: local_avatar,
+                    });
+                }
             }
         }
 
@@ -640,7 +727,14 @@ impl Game {
                 renderer.atlas_bind_group(),
             );
 
-            // Другие игроки (мультиплеер).
+            // Другие игроки (мультиплеер): bbmodel-аватары.
+            if !avatar_instances.is_empty() {
+                if let Some(avatar_renderer) = avatar_opt {
+                    avatar_renderer.render(&mut pass, view_proj, &avatar_instances);
+                }
+            }
+
+            // Другие игроки без загружаемой модели — каркасные кубы.
             for (center, size, color) in &remote_players {
                 player_guard.render(
                     renderer.queue(),
@@ -703,8 +797,10 @@ impl Game {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-            if let Some(weapon) = weapon_opt.as_deref_mut() {
-                weapon.render(&mut pass, matrices.projection);
+            if !self.third_person {
+                if let Some(weapon) = weapon_opt.as_deref_mut() {
+                    weapon.render(&mut pass, matrices.projection);
+                }
             }
         }
 

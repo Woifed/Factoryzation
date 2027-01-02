@@ -8,6 +8,8 @@ pub enum GameState {
     MultiplayerConnect,
     /// Экран списка модов (реестр движка + ошибки загрузки).
     Mods,
+    /// Экран выбора/настройки аватара игрока.
+    Avatars,
     Playing,
     Paused,
     Settings,

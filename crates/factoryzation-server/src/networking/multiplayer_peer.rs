@@ -9,7 +9,8 @@ use factoryzation_common::math::Vector3Int;
 use factoryzation_common::networking::{
     BlockChangePacket, ChatPacket, ChunkDataPacket, DamagePacket, DeathPacket, GameModeRequestPacket,
     GameModeSetPacket, InventoryActionPacket, InventorySnapshotPacket, ItemDropPacket,
-    PlayerActionPacket, PlayerCommand, PortalTeleportPacket, RespawnPacket, ServerConfigPacket,
+    PlayerActionPacket, PlayerAvatarPacket, PlayerCommand, PortalTeleportPacket, RespawnPacket,
+    ServerConfigPacket,
     ServerStatePacket, ShotPacket, SpawnRequestPacket,
 };
 use factoryzation_common::networking::binary::{BinReader, BinWriter};
@@ -67,6 +68,8 @@ pub enum PacketType {
     /// Хост → клиент: отказ в подключении из-за несовпадения глобальных
     /// модов (текст причины в теле).
     ModReject = 27,
+    /// Клиент → хост / хост → всем: выбранный аватар игрока.
+    PlayerAvatar = 28,
 }
 
 /// Потокобезопасная очередь входящих пакетов (замена `ConcurrentQueue<T>`).
@@ -192,6 +195,8 @@ pub struct MultiplayerPeer {
     incoming_item_removes: IncomingQueue<i32>,
     // Хост: клиентские заявки на дроп предметов (нужна атрибуция отправителя).
     incoming_item_drop_requests: IncomingQueue<(i32, ItemDropPacket)>,
+    // Клиент → хост / хост → клиент: выбранные аватары игроков.
+    incoming_player_avatars: IncomingQueue<PlayerAvatarPacket>,
     // Клиент: полученные от сервера чанки (с локальными координатами).
     incoming_chunks: IncomingQueue<ChunkDataPacket>,
 
@@ -271,6 +276,7 @@ impl MultiplayerPeer {
             incoming_item_pickups: IncomingQueue::new(),
             incoming_item_removes: IncomingQueue::new(),
             incoming_item_drop_requests: IncomingQueue::new(),
+            incoming_player_avatars: IncomingQueue::new(),
             incoming_chunks: IncomingQueue::new(),
             obfuscator: CoordObfuscator::new(),
             remote_coord_offset_version: -1,
@@ -692,6 +698,10 @@ impl MultiplayerPeer {
         self.incoming_item_drop_requests.try_dequeue()
     }
 
+    pub fn try_dequeue_player_avatar(&self) -> Option<PlayerAvatarPacket> {
+        self.incoming_player_avatars.try_dequeue()
+    }
+
     pub fn try_dequeue_spawn_request(&self) -> Option<SpawnRequestPacket> {
         self.incoming_spawn_requests.try_dequeue()
     }
@@ -744,6 +754,44 @@ impl MultiplayerPeer {
             drop.serialize(w);
         });
         self.send_to_host(&payload, Delivery::ReliableOrdered);
+    }
+
+    /// Отправить выбранный аватар: клиент → хосту, хост → всем клиентам
+    /// (и в собственную очередь, чтобы локальная логика видела тот же снимок).
+    pub fn send_player_avatar(&self, player_id: i32, avatar: &str) {
+        if self.local_player_id < 0 {
+            return;
+        }
+        let packet = PlayerAvatarPacket {
+            player_id,
+            avatar: avatar.chars().take(128).collect(),
+        };
+        let payload = encode_packet_body(PacketType::PlayerAvatar, |w| {
+            packet.serialize(w);
+        });
+        if self.is_host {
+            self.send_to_all(&payload, Delivery::ReliableOrdered, None);
+            self.incoming_player_avatars.enqueue(packet);
+        } else {
+            self.send_to_host(&payload, Delivery::ReliableOrdered);
+        }
+    }
+
+    /// Хост → всем клиентам: разослать известный аватар без локальной
+    /// постановки в очередь (используется для догоняющей синхронизации
+    /// новому клиенту, чтобы не зациклить обработку на хосте).
+    pub fn broadcast_player_avatar(&self, player_id: i32, avatar: &str) {
+        if !self.is_host || self.local_player_id < 0 {
+            return;
+        }
+        let packet = PlayerAvatarPacket {
+            player_id,
+            avatar: avatar.chars().take(128).collect(),
+        };
+        let payload = encode_packet_body(PacketType::PlayerAvatar, |w| {
+            packet.serialize(w);
+        });
+        self.send_to_all(&payload, Delivery::ReliableOrdered, None);
     }
 
     pub fn send_action(&self, action: &PlayerActionPacket) {
@@ -1501,6 +1549,26 @@ impl MultiplayerPeer {
                         action: action_type.try_into().unwrap_or_default(),
                         selected_slot,
                     });
+                }
+            }
+            x if x == PacketType::PlayerAvatar as u8 => {
+                let body = r.read_remaining();
+                let mut packet = PlayerAvatarPacket::deserialize(&mut BinReader::new(body))?;
+                if self.is_host {
+                    let Some(assigned) = assigned_id else {
+                        return Ok(());
+                    };
+                    // Авторитетная атрибуция: имя игрока берём из peer'а.
+                    packet.player_id = assigned;
+                    packet.avatar = packet.avatar.chars().take(128).collect();
+                    let payload = encode_packet_body(PacketType::PlayerAvatar, |w| {
+                        packet.serialize(w);
+                    });
+                    self.send_to_all(&payload, Delivery::ReliableOrdered, Some(addr));
+                    self.incoming_player_avatars.enqueue(packet);
+                } else {
+                    packet.avatar = packet.avatar.chars().take(128).collect();
+                    self.incoming_player_avatars.enqueue(packet);
                 }
             }
             x if x == PacketType::SpawnRequest as u8 => {

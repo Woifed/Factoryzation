@@ -583,6 +583,28 @@ impl PlayerCommand {
     }
 }
 
+/// Игрок сообщает выбранный аватар (файл в `Avatars/`).
+/// Клиент → хост: имя своего аватара; хост → всем: авторитетная рассылка
+/// с id отправителя (чтобы новый клиент увидел аватары остальных).
+#[derive(Clone, Debug)]
+pub struct PlayerAvatarPacket {
+    pub player_id: i32,
+    pub avatar: String,
+}
+
+impl PlayerAvatarPacket {
+    pub fn serialize(&self, w: &mut BinWriter) {
+        w.write_i32(self.player_id);
+        w.write_string(&self.avatar);
+    }
+
+    pub fn deserialize(r: &mut BinReader) -> io::Result<Self> {
+        let player_id = r.read_i32()?;
+        let avatar = r.read_string()?;
+        Ok(Self { player_id, avatar })
+    }
+}
+
 /// Клиент → хост: ПРОСЬБА сменить свой режим игры. Не команда: решение
 /// принимает сервер (см. Game.SetPlayerGameMode — единственная точка,
 /// где можно добавить права/политики). Хост отвечает GameModeSetPacket.

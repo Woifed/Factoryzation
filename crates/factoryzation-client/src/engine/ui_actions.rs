@@ -182,6 +182,41 @@ fn mods_json(game: &Game) -> Value {
     json!({ "mods": mods, "errors": errors })
 }
 
+/// Доступные аватары: все `.bbmodel` из каталогов `Avatars/` во всех
+/// ресурсных корнях (рядом с exe, dist-rust, корень проекта).
+fn available_avatars() -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for dir in factoryzation_engine::ResourceLocator::try_resolve_all("Avatars") {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("bbmodel"))
+                .unwrap_or(false)
+            {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// Данные экрана Avatar: список доступных моделей и выбранная.
+fn avatars_json(game: &Game) -> Value {
+    let mut available = available_avatars();
+    let selected = game.game_settings.avatar.clone();
+    if !selected.is_empty() && !available.iter().any(|n| n == &selected) {
+        available.push(selected.clone());
+    }
+    json!({ "available": available, "selected": selected })
+}
+
 /// Собрать JSON-снапшот текущего состояния для React.
 /// `include_meta` добавляет крупный статический блок метаданных (атлас/блоки)
 /// только по запросу страницы (`ui_ready`) или при первом показе, чтобы не
@@ -255,6 +290,7 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
         snapshot["create_world"] = create_world;
         snapshot["multiplayer"] = multiplayer;
         snapshot["settings"] = settings_json(&game.game_settings);
+        snapshot["avatars"] = avatars_json(game);
     }
 
     if mode == UiMode::Mods {
@@ -417,6 +453,7 @@ fn settings_json(s: &GameSettings) -> Value {
         "grass_distance": s.grass_distance,
         "lod_distance": s.lod_distance,
         "world_saturation": s.world_saturation,
+        "avatar": s.avatar,
     })
 }
 
@@ -549,6 +586,25 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
                 game.send_ui_action(UiAction::OpenMods);
             }
         }
+        "open_avatars" => {
+            if mode == UiMode::MainMenu {
+                game.send_ui_action(UiAction::OpenAvatars);
+            }
+        }
+        "select_avatar" => {
+            if mode == UiMode::Avatars {
+                if let Some(name) = str_field(a, "name") {
+                    if available_avatars().iter().any(|n| n == name) {
+                        game.game_settings.avatar = name.to_string();
+                        game.game_settings.save();
+                        if let Some(menu) = game.menu.as_mut() {
+                            menu.settings.avatar = name.to_string();
+                        }
+                        game.ui_dirty = true;
+                    }
+                }
+            }
+        }
         "back" => {
             if matches!(
                 mode,
@@ -556,6 +612,7 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
                     | UiMode::CreateWorld
                     | UiMode::MultiplayerConnect
                     | UiMode::Mods
+                    | UiMode::Avatars
                     | UiMode::Settings
             ) {
                 game.send_ui_action(UiAction::Back);
@@ -813,6 +870,8 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
             if mode == UiMode::Settings {
                 let mut settings = GameSettings::default();
                 settings.fullscreen = game.is_fullscreen;
+                // Сброс графики не должен сбрасывать выбранного игроком аватара.
+                settings.avatar = game.game_settings.avatar.clone();
                 game.apply_settings(settings.clone());
                 if let Some(menu) = game.menu.as_mut() {
                     menu.settings = settings;

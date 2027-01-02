@@ -16,6 +16,8 @@ pub struct GameSettings {
     pub grass_distance: i32,
     pub lod_distance: i32,
     pub world_saturation: f32,
+    /// Имя выбранного аватара (файл `Avatars/<avatar>`).
+    pub avatar: String,
 }
 
 impl Default for GameSettings {
@@ -30,6 +32,7 @@ impl Default for GameSettings {
             grass_distance: 0,
             lod_distance: 6,
             world_saturation: 1.4,
+            avatar: "LucasDust.bbmodel".to_string(),
         }
     }
 }

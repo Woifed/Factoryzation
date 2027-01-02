@@ -66,6 +66,10 @@ impl Game {
                 self.send_ui_action(UiAction::OpenChat);
                 return;
             }
+            KeyCode::F5 => {
+                self.third_person = !self.third_person;
+                return;
+            }
             _ => {}
         }
         if key == KeyCode::F1 {

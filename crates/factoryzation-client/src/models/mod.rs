@@ -1,6 +1,7 @@
 //! Модели Blockbench (bbmodel): загрузка, анимация, рендер.
 
 pub mod abstractions;
+pub mod avatar_renderer;
 pub mod bb_animation_player;
 pub mod bb_math_helper;
 pub mod bb_mesh_builder;
@@ -20,6 +21,7 @@ pub use bb_model_data::BbModelData;
 pub use model_cache::ModelCache;
 pub use model_offset::ModelOffset;
 
+pub use avatar_renderer::{AvatarInstance, AvatarRenderer, DEFAULT_AVATAR};
 pub use block_model_renderer::BlockModelRenderer;
 pub use dropped_item_renderer::DroppedItemRenderer;
 pub use portal_renderer::PortalRenderer;
