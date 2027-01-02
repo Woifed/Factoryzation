@@ -365,6 +365,27 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
         _ => (0.0, 0.0),
     };
 
+    // Отладочный оверлей (show_fps): рендерит React, данные кладём сюда.
+    let fps_overlay = if game.show_fps {
+        match (game.ecs.as_ref(), game.world.as_ref()) {
+            (Some(ecs), Some(world)) => {
+                let p = ecs.get_player_position();
+                json!({
+                    "fps": game.current_fps,
+                    "x": p.x,
+                    "y": p.y,
+                    "z": p.z,
+                    "speed": game.player_speed,
+                    "chunks": world.loaded_chunk_count() as i32,
+                    "time": game.day_time,
+                })
+            }
+            _ => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+
     snapshot["hud"] = json!({
         "chat": {
             "open": chat_open,
@@ -380,6 +401,7 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
             "mining_progress": mining_progress,
             "mining_time": mining_time,
         },
+        "fps": fps_overlay,
     });
 
     snapshot.to_string()

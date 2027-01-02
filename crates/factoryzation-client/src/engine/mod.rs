@@ -45,10 +45,7 @@ pub mod world_shader;
 
 // --- HUD / меню / редактор ---
 pub mod hud_renderer;
-pub mod hud_renderer_chat;
-pub mod hud_renderer_hotbar;
-pub mod hud_renderer_icons;
-pub mod hud_renderer_inventory;
+pub mod hud_renderer_overlays;
 pub mod menu_ui;
 pub mod spray_editor;
 pub mod ui_actions;
@@ -104,7 +101,6 @@ pub use crate::models::{
 
 // --- Константы, используемые partial-ами ---
 pub(crate) use game::Rng;
-pub(crate) use hud_renderer::{HOTBAR_SIZE, OPEN_STORAGE_TOP_Y};
 pub(crate) use menu_ui::{
     SLIDER_MAX_CAVE, SLIDER_MAX_FREQ, SLIDER_MAX_HEIGHT, SLIDER_MAX_LACUNARITY,
     SLIDER_MAX_OCTAVES, SLIDER_MAX_PERSISTENCE, SLIDER_MAX_SEA_LEVEL, SLIDER_MIN_CAVE,

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { BlockMeta, SlotStack, UiMeta } from './types';
 
 interface Vec2 {
@@ -26,10 +27,10 @@ function iso(x: number, y: number, z: number): Vec2 {
 
 function blockBoxes(block: BlockMeta): Box[] {
   switch (block.id) {
-    case 27: // Stair
+    case 27: // Stair (иконка повёрнута на 180°: ризер в противоположной стороне)
       return [
         { ox: 0, oy: 0, oz: 0, sx: 1, sy: 0.5, sz: 1 },
-        { ox: 0, oy: 0.5, oz: 0.5, sx: 1, sy: 0.5, sz: 0.5 },
+        { ox: 0, oy: 0.5, oz: 0, sx: 1, sy: 0.5, sz: 0.5 },
       ];
     case 28: // HorizontalPlate
       return [{ ox: 0, oy: 0, oz: 0, sx: 1, sy: 0.5, sz: 1 }];
@@ -61,6 +62,8 @@ interface Face {
   tex: number;
   shade: number;
   light: number;
+  /** Полигон обрезки текстуры (нужен для треугольных граней). */
+  clip?: string;
 }
 
 function boxFaces(box: Box, topTex: number, sideTex: number): Face[] {
@@ -106,8 +109,9 @@ function TileFace({ face, meta }: { face: Face; meta: UiMeta }) {
   const c = face.p3.x - face.p0.x;
   const d = face.p3.y - face.p0.y;
   const matrix = `matrix(${a} ${b} ${c} ${d} ${face.p0.x} ${face.p0.y})`;
+  const clipId = `face-clip-${useId().replace(/:/g, '')}`;
 
-  return (
+  const body = (
     <g>
       <g transform={matrix}>
         <svg
@@ -138,6 +142,86 @@ function TileFace({ face, meta }: { face: Face; meta: UiMeta }) {
       )}
     </g>
   );
+
+  if (!face.clip) return body;
+
+  return (
+    <g>
+      <defs>
+        <clipPath id={clipId}>
+          <polygon points={face.clip} />
+        </clipPath>
+      </defs>
+      <g clipPath={`url(#${clipId})`}>{body}</g>
+    </g>
+  );
+}
+
+/** Изометрия для клина: чуть уплощена по вертикали, иначе склон под 45°
+ *  ложится ровно вдоль луча взгляда стандартной изометрии и вырождается. */
+function wedgeIso(x: number, y: number, z: number): Vec2 {
+  const S = 0.36;
+  return {
+    x: CENTER + (x - z) * 0.866 * (VIEW * 0.45),
+    y: CENTER - (y - S * (x + z)) * (VIEW * 0.45),
+  };
+}
+
+/** Клин (id 45): иконка повёрнута на 180° как ступенька — высокая сторона -Z,
+ *  склон спускается к +Z. */
+function wedgeFaces(topTex: number, sideTex: number): Face[] {
+  const pts = (arr: Vec2[]) => arr.map((p) => `${p.x},${p.y}`).join(' ');
+  // Поворот канонического клина на 180° вокруг Y: (x, y, z) -> (1-x, y, 1-z).
+  const wi = (x: number, y: number, z: number) => wedgeIso(1 - x, y, 1 - z);
+  // Склон.
+  const s0 = wi(0, 0, 0);
+  const s1 = wi(0, 1, 1);
+  const s2 = wi(1, 1, 1);
+  const s3 = wi(1, 0, 0);
+  // Левая вертикальная стенка (канонически +Z -> теперь -Z).
+  const l0 = wi(0, 0, 1);
+  const l1 = wi(0, 1, 1);
+  const l2 = wi(1, 1, 1);
+  const l3 = wi(1, 0, 1);
+  // Правая боковая треугольная грань (канонически +X).
+  const r0 = wi(1, 0, 1);
+  const r1 = wi(1, 1, 1);
+  const r2 = wi(1, 0, 0);
+  const slopePoly = pts([s0, s1, s2, s3]);
+  const leftPoly = pts([l0, l1, l2, l3]);
+  const rightPoly = pts([r0, r1, r2]);
+  return [
+    {
+      p0: s0,
+      p1: s1,
+      p3: s3,
+      poly: slopePoly,
+      clip: slopePoly,
+      tex: topTex,
+      shade: 0,
+      light: 0.14,
+    },
+    {
+      p0: l1,
+      p1: l2,
+      p3: l0,
+      poly: leftPoly,
+      clip: leftPoly,
+      tex: sideTex,
+      shade: 0.38,
+      light: 0,
+    },
+    {
+      p0: r0,
+      p1: r1,
+      p3: r2,
+      poly: rightPoly,
+      clip: rightPoly,
+      tex: sideTex,
+      shade: 0.1,
+      light: 0,
+    },
+  ];
 }
 
 type IconSize = number | string;
@@ -145,7 +229,10 @@ type IconSize = number | string;
 function BlockIcon({ block, meta, size }: { block: BlockMeta; meta: UiMeta; size: IconSize }) {
   const topTex = block.top_tex >= 0 ? block.top_tex : 0;
   const sideTex = block.side_tex >= 0 ? block.side_tex : topTex;
-  const faces = blockBoxes(block).flatMap((box) => boxFaces(box, topTex, sideTex));
+  const faces =
+    block.id === 45
+      ? wedgeFaces(topTex, sideTex)
+      : blockBoxes(block).flatMap((box) => boxFaces(box, topTex, sideTex));
   return (
     <svg
       width={size}

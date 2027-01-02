@@ -726,17 +726,7 @@ impl Game {
             renderer.render_death_vignette(0.55);
         }
 
-        // Инвентарь и меню-оверлеи теперь рендерятся React в WebView.
-
-        if self.show_fps {
-            renderer.render_fps(
-                self.current_fps,
-                ecs.get_player_position(),
-                world.loaded_chunk_count() as i32,
-                self.day_time,
-                self.player_speed,
-            );
-        }
+        // Инвентарь, меню и FPS-оверлей рендерятся React в WebView.
 
         renderer.hud_flush(&mut frame);
 

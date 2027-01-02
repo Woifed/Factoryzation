@@ -10,19 +10,18 @@
 // + surface-pass из game_render, затем `finish_frame` (submit + present).
 
 use std::cell::{Ref, RefCell, RefMut};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use winit::window::Window;
 
-use factoryzation_common::items::{BlockId, ItemId, Storage};
+use factoryzation_common::items::BlockId;
 use factoryzation_common::world::{ChunkMeshData, Vector3Int};
 use factoryzation_engine::rendering::blur_renderer::BlurParams;
 use factoryzation_engine::rendering::{BlurRenderer, Frustum, ModelTextureRegistry, SceneFbo, TextureAtlas};
 
 use crate::engine::{
-    AfterimageRenderer, BlockHighlightRenderer, BlockPreviewRenderer, BulletHoles, ChatMessage, ChunkRenderer,
+    AfterimageRenderer, BlockHighlightRenderer, BlockPreviewRenderer, BulletHoles, ChunkRenderer,
     CrosshairRenderer, DroppedItemBatchRenderer, EntityTrailEntry, FallingBlockRenderer,
     GrassRenderer, HudRenderer, ModRenderBackend, PlayerWireframeRenderer, SunRenderer, WorldShader,
 };
@@ -472,7 +471,7 @@ impl GlRenderer {
             &world_sampler,
         );
 
-        hud_renderer.initialize(&atlas, &*crystal_texture);
+        hud_renderer.initialize();
 
         // Рендер модов создаётся вместе с устройством (очередь команд
         // живёт отдельно и заполняется до появления рендера).
@@ -1083,107 +1082,11 @@ impl GlRenderer {
         self.hud_renderer.borrow().clear();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_hotbar(
-        &self,
-        hotbar: &[BlockId],
-        selected_slot: i32,
-        mining_progress: f32,
-        mining_time: f32,
-        counts: Option<&[i32]>,
-        hotbar_items: Option<&[ItemId]>,
-        mouse_screen_x: f32,
-        mouse_screen_y: f32,
-        screen_w: u32,
-        screen_h: u32,
-    ) {
-        self.hud_renderer.borrow().render_hotbar(
-            hotbar,
-            selected_slot,
-            mining_progress,
-            mining_time,
-            counts,
-            hotbar_items,
-            mouse_screen_x,
-            mouse_screen_y,
-            screen_w,
-            screen_h,
-        );
-    }
-
     pub fn render_water_overlay(&self, alpha: f32) {
         self.hud_renderer.borrow().render_water_overlay(alpha);
     }
 
     pub fn render_death_vignette(&self, alpha: f32) {
         self.hud_renderer.borrow().render_death_vignette(alpha);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_inventory(
-        &self,
-        player_storage: &Storage,
-        open_storage: Option<&Storage>,
-        time: f32,
-        open_scroll_offset: i32,
-        held_block: BlockId,
-        held_item: ItemId,
-        held_count: i32,
-        mouse_screen_x: f32,
-        mouse_screen_y: f32,
-        screen_w: u32,
-        screen_h: u32,
-        drag_storage: Option<&Storage>,
-        drag_preview: Option<&HashMap<i32, i32>>,
-    ) {
-        self.hud_renderer.borrow().render_inventory(
-            player_storage,
-            open_storage,
-            time,
-            open_scroll_offset,
-            held_block,
-            held_item,
-            held_count,
-            mouse_screen_x,
-            mouse_screen_y,
-            screen_w,
-            screen_h,
-            drag_storage,
-            drag_preview,
-        );
-    }
-
-    pub fn render_chat(
-        &self,
-        messages: &[ChatMessage],
-        open: bool,
-        input: &str,
-        current_time: f32,
-        cursor_pos: usize,
-        suggestions: &[String],
-        selected_index: usize,
-    ) {
-        self.hud_renderer.borrow().render_chat(
-            messages,
-            open,
-            input,
-            current_time,
-            cursor_pos,
-            suggestions,
-            selected_index,
-        );
-    }
-
-    pub fn render_fps(
-        &self,
-        fps: i32,
-        player_pos: Vec3,
-        chunk_count: i32,
-        day_time: f32,
-        speed: f32,
-    ) {
-        self.hud_renderer
-            .borrow()
-            .render_fps(fps, player_pos, chunk_count, day_time, speed);
     }
 }

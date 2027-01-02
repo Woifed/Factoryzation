@@ -41,11 +41,7 @@ impl Game {
         let Some(hit) = world.raycast(eye.value, forward, MAX_DISTANCE) else {
             return;
         };
-        let normal = Vec3::new(
-            hit.normal.x as f32,
-            hit.normal.y as f32,
-            hit.normal.z as f32,
-        );
+        let normal = hit.normal_f;
         let hit_point = hit.point;
         let portal_pos = hit_point + normal * 0.01;
 

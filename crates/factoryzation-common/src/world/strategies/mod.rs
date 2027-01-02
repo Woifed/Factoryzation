@@ -12,4 +12,5 @@ pub mod rock_mesh_strategy;
 pub mod root_mesh_strategy;
 pub mod stair_mesh_strategy;
 pub mod trunk_mesh_strategy;
+pub mod wedge_mesh_strategy;
 pub mod wire_mesh_strategy;

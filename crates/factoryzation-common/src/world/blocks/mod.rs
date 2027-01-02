@@ -34,6 +34,7 @@ pub mod trunk4;
 pub mod trunk8;
 pub mod vertical_plate;
 pub mod water;
+pub mod wedge;
 pub mod wire;
 pub mod wood;
 
@@ -84,5 +85,6 @@ pub fn all_blocks() -> Vec<BlockData> {
         small_rock6::data(),
         lantern::data(),
         crystal::data(),
+        wedge::data(),
     ]
 }

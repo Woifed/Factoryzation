@@ -155,14 +155,7 @@ impl Game {
                 && !BlockClassifier::is_fluid(block)
                 && block != BlockId::Glass
             {
-                BulletHoles::add(
-                    hit.point,
-                    Vec3::new(
-                        hit.normal.x as f32,
-                        hit.normal.y as f32,
-                        hit.normal.z as f32,
-                    ),
-                );
+                BulletHoles::add(hit.point, hit.normal_f);
             }
             hit.point
         } else {

@@ -10,11 +10,16 @@
 //! планировщик — внешние моды добавляют системы в тот же пайплайн и
 //! исполняются после ядра в пределах стадии `Update`.
 
-use factoryzation_engine::modding::{Mod, ModContext, ModError, ModManifest};
+use factoryzation_engine::modding::{Mod, ModContext, ModError, ModManifest, ModSide};
 
 use crate::ecs::register_core_systems;
 
-/// Встроенный мод «сама игра».
+/// Встроенный мод «Базовый мод» — сама игра.
+///
+/// Это базовый контент-мод движка: мир, физика, блоки, предметы, оружие,
+/// меню-логика и сохранения. Внешние моды опираются на него через
+/// `"dependencies": ["factoryzation"]`. Другая игра на движке (шутер
+/// со своей физикой и меню) заменяет его собственным базовым модом.
 pub struct GameMod {
     manifest: ModManifest,
 }
@@ -25,9 +30,13 @@ impl GameMod {
     pub const ID: &'static str = "factoryzation";
 
     pub fn new() -> Self {
-        let manifest = ModManifest::new(Self::ID, "Factoryzation", env!("CARGO_PKG_VERSION"))
+        let manifest = ModManifest::new(Self::ID, "Базовый мод", env!("CARGO_PKG_VERSION"))
             .with_description("Voxel-фабрика: воксельный мир, паркур, мультиплеер.")
-            .with_author("Factoryzation team");
+            .with_author("Factoryzation team")
+            // Вся игровая логика (мир, ECS, контент) — глобальный мод:
+            // без него игра не стартует (ошибка встроенного мода фатальна),
+            // а в мультиплеере его id@version обязан совпадать у всех.
+            .with_side(ModSide::Global);
         Self { manifest }
     }
 }
@@ -149,6 +158,44 @@ mod tests {
         );
         // После shutdown системы выгружены.
         assert!(registry.scheduler().borrow().system_names().is_empty());
+    }
+
+    #[test]
+    fn game_mod_is_global_and_session_requires_it() {
+        // Игра — глобальный мод: её id@version обязан совпадать у всех
+        // участников сеанса, иначе подключение запрещено.
+        let manifest = GameMod::new().manifest().clone();
+        assert_eq!(manifest.side, factoryzation_engine::ModSide::Global);
+        // Человекочитаемое имя базового мода (id остаётся `factoryzation`
+        // — на него опираются зависимости и сетевая сверка).
+        assert_eq!(manifest.name, "Базовый мод");
+
+        let host = vec![(GameMod::ID.to_string(), manifest.version.clone())];
+
+        // Тот же мод и версия у клиента — рукопожатие проходит.
+        assert!(factoryzation_engine::verify_global_mods(&host, &host).is_ok());
+
+        // Без игрового мода подключение невозможно.
+        let err = factoryzation_engine::verify_global_mods(&host, &[]).expect_err("must reject");
+        assert!(err.message().contains(GameMod::ID), "{err}");
+
+        // Другая версия игры — тоже отказ.
+        let other_ver = vec![(GameMod::ID.to_string(), "0.0.0-other".to_string())];
+        let err = factoryzation_engine::verify_global_mods(&host, &other_ver)
+            .expect_err("must reject");
+        assert!(err.message().contains("version mismatch"), "{err}");
+
+        // Реестр, собранный как в клиенте, отдаёт игру в списке сверки.
+        let mut registry = ModRegistry::new();
+        registry
+            .push(Box::new(GameMod::new()), None, None, true)
+            .expect("push");
+        registry.load_all().expect("load");
+        registry.init_all().expect("init");
+        assert_eq!(
+            registry.global_mod_list(),
+            vec![(GameMod::ID.to_string(), manifest.version)]
+        );
     }
 
     #[test]

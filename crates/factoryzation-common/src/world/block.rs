@@ -51,6 +51,7 @@ pub enum BlockId {
     SmallRock6 = 42,
     Lantern = 43,
     Crystal = 44,
+    Wedge = 45,
 }
 
 impl TryFrom<i32> for BlockId {
@@ -111,6 +112,7 @@ impl BlockId {
             42 => Some(Self::SmallRock6),
             43 => Some(Self::Lantern),
             44 => Some(Self::Crystal),
+            45 => Some(Self::Wedge),
             _ => None,
         }
     }

@@ -388,6 +388,15 @@ impl Game {
                     );
                     variant = stair_dir | if stair_upside_down { 16 } else { 0 };
                 }
+                BlockId::Wedge => {
+                    let wedge_upside_down = factoryzation_game::content::WedgeHelper::determine_wedge_upside_down(
+                        place_hit.normal,
+                        place_hit.point,
+                        place_hit.block,
+                    );
+                    let wedge_dir = factoryzation_game::content::WedgeHelper::determine_wedge_direction(aim_dir);
+                    variant = wedge_dir | if wedge_upside_down { 16 } else { 0 };
+                }
                 _ => {}
             }
             if multiblock::is_multiblock(selected_block) {
@@ -401,16 +410,26 @@ impl Game {
                     would_intersect_player = true;
                 }
             } else {
-                let sub_boxes = hitbox.get_local_aabbs(variant);
                 let placed_center = Vec3::new(place_x as f32, place_y as f32, place_z as f32);
-                for sub_box in sub_boxes {
-                    let other = VoxelWorld::aabb_from_min_max(
-                        placed_center + sub_box.min,
-                        placed_center + sub_box.max,
+                if let Some(shape) = hitbox.get_local_prism(variant) {
+                    let local_player = factoryzation_common::world::AABB::new(
+                        player_bounding_box.min - placed_center,
+                        player_bounding_box.max - placed_center,
                     );
-                    if player_bounding_box.intersects(&other) {
+                    if shape.intersects_aabb(&local_player) {
                         would_intersect_player = true;
-                        break;
+                    }
+                } else {
+                    let sub_boxes = hitbox.get_local_aabbs(variant);
+                    for sub_box in sub_boxes {
+                        let other = VoxelWorld::aabb_from_min_max(
+                            placed_center + sub_box.min,
+                            placed_center + sub_box.max,
+                        );
+                        if player_bounding_box.intersects(&other) {
+                            would_intersect_player = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -576,6 +595,24 @@ impl Game {
                     place_z,
                     selected_block,
                     stair_variant,
+                    false,
+                    Some(self.selected_slot),
+                );
+            }
+            BlockId::Wedge => {
+                let wedge_upside_down = factoryzation_game::content::WedgeHelper::determine_wedge_upside_down(
+                    place_hit.normal,
+                    place_hit.point,
+                    place_hit.block,
+                );
+                let wedge_dir = factoryzation_game::content::WedgeHelper::determine_wedge_direction(aim_dir);
+                let wedge_variant = wedge_dir | if wedge_upside_down { 16 } else { 0 };
+                self.request_block_change(
+                    place_x,
+                    place_y,
+                    place_z,
+                    selected_block,
+                    wedge_variant,
                     false,
                     Some(self.selected_slot),
                 );

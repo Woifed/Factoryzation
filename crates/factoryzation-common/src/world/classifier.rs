@@ -59,7 +59,10 @@ pub fn is_replaceable(id: BlockId) -> bool {
 }
 
 pub fn is_cover_target(id: BlockId) -> bool {
-    id == BlockId::Stair || id == BlockId::HorizontalPlate || id == BlockId::VerticalPlate
+    id == BlockId::Stair
+        || id == BlockId::Wedge
+        || id == BlockId::HorizontalPlate
+        || id == BlockId::VerticalPlate
 }
 
 pub fn is_cover_material(id: BlockId) -> bool {
@@ -104,7 +107,7 @@ pub fn get_axis_size(id: BlockId, face: i32) -> f32 {    if id == BlockId::Horiz
 /// Whether a solid neighbor block fills the plane perpendicular to the
 /// given face, so this block's face against it can be culled.
 pub fn neighbor_fills_perpendicular(neighbor: BlockId, face: i32) -> bool {
-    if neighbor == BlockId::Stair {
+    if neighbor == BlockId::Stair || neighbor == BlockId::Wedge {
         return false;
     }
     if neighbor == BlockId::HorizontalPlate {

@@ -3,6 +3,7 @@ use glam::{Vec2, Vec3};
 use factoryzation_common::ecs::components::{
     CMoveInput, CPhysics, CPlayerScale, CPlayerTag, CPosition, CGravity, CParkour, CVelocity,
 };
+use factoryzation_common::world::hitbox::WedgeShape;
 use factoryzation_common::world::{AABB, BlockId, BlockRegistry};
 
 use crate::world::VoxelWorld;
@@ -201,6 +202,54 @@ fn try_step_up(
 
                 let hitbox = BlockRegistry::get_hitbox(block_id);
                 let variant = world.get_variant(wx, wy, wz);
+
+                if let Some(shape) = hitbox.get_local_prism(variant) {
+                    if !prism_hits_local_box(&shape, wx, wy, wz, &player_box, h0, up, h1) {
+                        continue;
+                    }
+                    // Минимальный подъём, снимающий пересечение с наклонной
+                    // гранью клина (скольжение вверх по склону).
+                    let hits_at = |lift: f32| -> bool {
+                        let shifted = AABB::new(
+                            player_box.min + Vec3::new(0.0, lift, 0.0),
+                            player_box.max + Vec3::new(0.0, lift, 0.0),
+                        );
+                        prism_hits_local_box(&shape, wx, wy, wz, &shifted, h0, up, h1)
+                    };
+                    if hits_at(step_height) {
+                        continue;
+                    }
+                    let mut lo = 0.0f32;
+                    let mut hi = step_height;
+                    for _ in 0..18 {
+                        let mid = (lo + hi) * 0.5;
+                        if hits_at(mid) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    let lift = hi;
+                    if lift <= 1e-4 {
+                        continue;
+                    }
+                    let block_top = feet_y + lift;
+                    if block_top > step_max {
+                        continue;
+                    }
+                    let lifted_pos = Vec3::new(pos.x, block_top + 0.001, pos.z);
+                    let lifted_box = get_bounding_box(lifted_pos, width, height);
+
+                    if has_world_collision(lifted_box, world, h0, up, h1) {
+                        continue;
+                    }
+
+                    if block_top > best_step_up {
+                        best_step_up = block_top;
+                    }
+                    continue;
+                }
+
                 let aabbs = hitbox.get_local_aabbs_world(&|x, y, z| world.get_block(x, y, z), wx, wy, wz, variant);
 
                 for local_aabb in &aabbs {
@@ -220,31 +269,6 @@ fn try_step_up(
                     let lifted_box = get_bounding_box(lifted_pos, width, height);
 
                     if has_world_collision(lifted_box, world, h0, up, h1) {
-                        continue;
-                    }
-
-                    let (c_min, c_max) = compute_world_bounds(lifted_box, h0, up, h1);
-
-                    let mut has_ceiling = false;
-                    for cx in c_min.x..=c_max.x {
-                        for cy in c_min.y..=c_max.y {
-                            for cz in c_min.z..=c_max.z {
-                                let ceil_block = world.get_block(cx, cy, cz);
-                                if BlockRegistry::has_collision(ceil_block) {
-                                    has_ceiling = true;
-                                    break;
-                                }
-                            }
-                            if has_ceiling {
-                                break;
-                            }
-                        }
-                        if has_ceiling {
-                            break;
-                        }
-                    }
-
-                    if has_ceiling {
                         continue;
                     }
 
@@ -277,6 +301,14 @@ fn has_world_collision(local_box: AABB, world: &VoxelWorld, h0: Vec3, up: Vec3, 
 
                 let hitbox = BlockRegistry::get_hitbox(block_id);
                 let variant = world.get_variant(wx, wy, wz);
+
+                if let Some(shape) = hitbox.get_local_prism(variant) {
+                    if prism_hits_local_box(&shape, wx, wy, wz, &local_box, h0, up, h1) {
+                        return true;
+                    }
+                    continue;
+                }
+
                 let aabbs = hitbox.get_local_aabbs_world(&|x, y, z| world.get_block(x, y, z), wx, wy, wz, variant);
 
                 for local_aabb in &aabbs {
@@ -290,6 +322,141 @@ fn has_world_collision(local_box: AABB, world: &VoxelWorld, h0: Vec3, up: Vec3, 
     }
 
     false
+}
+
+/// Переводит локальную AABB (в осях гравитационного фрейма) в мировую.
+fn local_aabb_to_world(local_box: &AABB, h0: Vec3, up: Vec3, h1: Vec3) -> AABB {
+    let mut world_min = Vec3::splat(f32::MAX);
+    let mut world_max = Vec3::splat(f32::MIN);
+    for cx in 0..2 {
+        for cy in 0..2 {
+            for cz in 0..2 {
+                let corner = Vec3::new(
+                    if cx == 0 { local_box.min.x } else { local_box.max.x },
+                    if cy == 0 { local_box.min.y } else { local_box.max.y },
+                    if cz == 0 { local_box.min.z } else { local_box.max.z },
+                );
+                let world = h0 * corner.x + up * corner.y + h1 * corner.z;
+                world_min = world_min.min(world);
+                world_max = world_max.max(world);
+            }
+        }
+    }
+    AABB::new(world_min, world_max)
+}
+
+/// Пересекает ли локальная AABB игрока (в осях гравитационного фрейма)
+/// призму клина в блоке `(wx, wy, wz)`.
+fn prism_hits_local_box(
+    shape: &WedgeShape,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    local_box: &AABB,
+    h0: Vec3,
+    up: Vec3,
+    h1: Vec3,
+) -> bool {
+    let world_box = local_aabb_to_world(local_box, h0, up, h1);
+    let origin = Vec3::new(wx as f32, wy as f32, wz as f32);
+    let block_local = AABB::new(world_box.min - origin, world_box.max - origin);
+    shape.intersects_aabb(&block_local)
+}
+
+/// Разрешение столкновения игрока с клином по одной оси: ищет минимальный
+/// сдвиг вдоль оси, снимающий пересечение с призмой.
+#[allow(clippy::too_many_arguments)]
+fn resolve_prism_collision(
+    pos: &mut Vec3,
+    vel: &mut Vec3,
+    phys: &mut CPhysics,
+    shape: &WedgeShape,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    axis: i32,
+    height: f32,
+    width: f32,
+    h0: Vec3,
+    up: Vec3,
+    h1: Vec3,
+) {
+    let base_box = get_bounding_box(*pos, width, height);
+    let sign = match axis {
+        0 => {
+            if pos.x > wx as f32 + 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        1 => {
+            if vel.y <= 0.0 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        _ => {
+            if pos.z > wz as f32 + 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+    };
+    let hits = |offset: f32| -> bool {
+        let mut shifted = base_box;
+        match axis {
+            0 => {
+                shifted.min.x += offset;
+                shifted.max.x += offset;
+            }
+            1 => {
+                shifted.min.y += offset;
+                shifted.max.y += offset;
+            }
+            _ => {
+                shifted.min.z += offset;
+                shifted.max.z += offset;
+            }
+        }
+        prism_hits_local_box(shape, wx, wy, wz, &shifted, h0, up, h1)
+    };
+    let mut hi = 2.0f32;
+    while hits(sign * hi) && hi < 16.0 {
+        hi *= 2.0;
+    }
+    if hits(sign * hi) {
+        return;
+    }
+    let mut lo = 0.0f32;
+    for _ in 0..18 {
+        let mid = (lo + hi) * 0.5;
+        if hits(sign * mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let delta = hi + 0.001;
+    match axis {
+        0 => {
+            pos.x += sign * delta;
+            vel.x = 0.0;
+        }
+        1 => {
+            pos.y += sign * delta;
+            if sign > 0.0 {
+                phys.is_grounded = true;
+            }
+            vel.y = 0.0;
+        }
+        _ => {
+            pos.z += sign * delta;
+            vel.z = 0.0;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -318,6 +485,18 @@ fn resolve_axis_collision(
 
                 let hitbox = BlockRegistry::get_hitbox(block_id);
                 let variant = world.get_variant(wx, wy, wz);
+
+                if let Some(shape) = hitbox.get_local_prism(variant) {
+                    let player_box = get_bounding_box(*pos, width, height);
+                    if prism_hits_local_box(&shape, wx, wy, wz, &player_box, h0, up, h1) {
+                        resolve_prism_collision(
+                            pos, vel, phys, &shape, wx, wy, wz, axis, height, width, h0, up, h1,
+                        );
+                        return;
+                    }
+                    continue;
+                }
+
                 let aabbs = hitbox.get_local_aabbs_world(&|x, y, z| world.get_block(x, y, z), wx, wy, wz, variant);
 
                 for local_aabb in &aabbs {

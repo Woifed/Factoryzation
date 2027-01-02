@@ -177,9 +177,21 @@ export interface HotbarView {
   mining_time: number;
 }
 
+/** Отладочный оверлей (кнопка F3 / `show_fps`), рисуется React. */
+export interface FpsView {
+  fps: number;
+  x: number;
+  y: number;
+  z: number;
+  speed: number;
+  chunks: number;
+  time: number;
+}
+
 export interface HudView {
   chat: ChatView;
   hotbar: HotbarView;
+  fps?: FpsView | null;
 }
 
 export interface Viewport {

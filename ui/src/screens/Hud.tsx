@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { send } from '../ipc';
 import { slotName } from '../icons';
 import { SlotBox, SlotTooltip, slotVars } from '../slot';
-import type { HudView, SlotStack, UiMeta, Viewport } from '../types';
+import type { FpsView, HudView, SlotStack, UiMeta, Viewport } from '../types';
 
 // Нижняя граница хотбара в NDC-координатах (переводится в пиксели экрана).
 const HOTBAR_COUNT = 9;
@@ -239,10 +239,28 @@ function Chat({
   const baseBottomPx = coords.yb(CHAT_BASE_Y);
 
   const panelLeftPx = coords.x(CHAT_PANEL_X);
-  const panelRightPx = coords.x(CHAT_PANEL_X + CHAT_PANEL_W);
-  const panelWidthPx = coords.w(CHAT_PANEL_W);
   const textLeftPx = coords.x(CHAT_X);
-  const messageMaxW = Math.max(0, panelRightPx - textLeftPx - coords.w(0.01));
+  // Ширина панели — по самой длинной строке (сообщения + строка ввода),
+  // а не на всё окно: чат больше не растягивается через весь экран.
+  // Шрифт моноширинный, символ ≈ 0.62em (как в подсказках ниже).
+  const CHAR_W = 0.62;
+  let maxChars = 0;
+  for (const m of visibleMessages) {
+    maxChars = Math.max(maxChars, Array.from(m.text).length);
+  }
+  if (open) {
+    maxChars = Math.max(maxChars, Array.from(`> ${draft}_`).length);
+  }
+  const padXPx = Math.max(6, fontPx * 0.8);
+  const panelWidthPx = Math.min(
+    coords.w(CHAT_PANEL_W),
+    Math.max(fontPx * 8 + padXPx * 2, maxChars * fontPx * CHAR_W + padXPx * 2),
+  );
+  const panelRightPx = panelLeftPx + panelWidthPx;
+  const messageMaxW = Math.max(
+    fontPx * 4,
+    panelWidthPx - (textLeftPx - panelLeftPx) - coords.w(0.01),
+  );
 
   const panelBottomPx = baseBottomPx - padYPx;
   const panelTopPx =
@@ -472,6 +490,45 @@ function Chat({
   );
 }
 
+/** Отладочный оверлей: FPS, координаты, скорость, чанки, время суток. */
+function Fps({ view, viewport }: { view: FpsView; viewport: Viewport }) {
+  const fontPx = Math.max(12, Math.round(viewport.height * 0.016));
+  const lineH = Math.round(fontPx * 1.35);
+  const hours = Math.trunc(view.time);
+  const minutes = Math.trunc((view.time - hours) * 60);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        padding: '4px 8px',
+        background: 'rgba(0, 0, 0, 0.55)',
+        color: '#fff',
+        fontSize: fontPx,
+        lineHeight: `${lineH}px`,
+        whiteSpace: 'pre',
+        pointerEvents: 'none',
+      }}
+    >
+      <div>
+        <span style={{ color: 'rgb(77, 255, 77)' }}>FPS</span> {view.fps}
+      </div>
+      <div>
+        XYZ {view.x.toFixed(1)}  {view.y.toFixed(1)}  {view.z.toFixed(1)}
+      </div>
+      <div>
+        <span style={{ color: 'rgb(255, 153, 51)' }}>Speed</span>: {view.speed.toFixed(1)}
+      </div>
+      <div>Chunks {view.chunks}</div>
+      <div>
+        <span style={{ color: 'rgb(255, 230, 77)' }}>TIME</span> {pad(hours)}:{pad(minutes)}
+      </div>
+    </div>
+  );
+}
+
 export function Hud({
   view,
   meta,
@@ -521,6 +578,7 @@ export function Hud({
       style={{ background: 'transparent', ...slotVars }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {view.fps ? <Fps view={view.fps} viewport={viewport} /> : null}
       <Chat view={view.chat} coords={coords} />
       <Hotbar view={view.hotbar} meta={meta} coords={coords} interactive={!chatOpen} />
     </div>

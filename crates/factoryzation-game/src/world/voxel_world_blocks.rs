@@ -80,8 +80,22 @@ pub(crate) const NEIGHBOR_OFFSETS: [Vector3Int; 6] = [
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RaycastHit {
     pub block: Vector3Int,
+    /// Целочисленная нормаль для установки блоков (ось ближайшей грани).
     pub normal: Vector3Int,
+    /// Точная нормаль поверхности (для наклонных граней клина).
+    pub normal_f: Vec3,
     pub point: Vec3,
+}
+
+/// Осевая нормаль для установки блока по точной нормали грани.
+fn placement_normal(normal: Vec3) -> Vector3Int {
+    if normal.y.abs() >= 0.5 {
+        Vector3Int::new(0, normal.y.signum() as i32, 0)
+    } else if normal.x.abs() >= normal.z.abs() {
+        Vector3Int::new(normal.x.signum() as i32, 0, 0)
+    } else {
+        Vector3Int::new(0, 0, normal.z.signum() as i32)
+    }
 }
 
 impl VoxelWorld {
@@ -529,26 +543,42 @@ impl VoxelWorld {
             if block_id != BlockId::Air && !BlockClassifier::is_fluid(block_id) {
                 let hitbox = BlockRegistry::get_hitbox(block_id);
                 let variant = self.get_variant(x, y, z);
-                let aabbs = hitbox.get_local_aabbs_world(&|px, py, pz| self.get_block(px, py, pz), x, y, z, variant);
                 let block_pos_f = Vec3::new(x as f32, y as f32, z as f32);
 
-                for local_aabb in &aabbs {
-                    let world_aabb = factoryzation_common::world::AABB {
-                        min: block_pos_f + local_aabb.min,
-                        max: block_pos_f + local_aabb.max,
-                    };
-                    if let Some((t, normal)) = world_aabb.raycast(origin, direction, max_distance) {
+                if let Some(shape) = hitbox.get_local_prism(variant) {
+                    let local_origin = origin - block_pos_f;
+                    if let Some((t, normal)) = shape.raycast(local_origin, direction, max_distance) {
                         if t < closest_t {
                             closest_t = t;
                             found = Some(RaycastHit {
                                 block: Vector3Int::new(x, y, z),
-                                normal: Vector3Int::new(
-                                    normal.x.round() as i32,
-                                    normal.y.round() as i32,
-                                    normal.z.round() as i32,
-                                ),
+                                normal: placement_normal(normal),
+                                normal_f: normal,
                                 point: origin + direction * t,
                             });
+                        }
+                    }
+                } else {
+                    let aabbs = hitbox.get_local_aabbs_world(&|px, py, pz| self.get_block(px, py, pz), x, y, z, variant);
+                    for local_aabb in &aabbs {
+                        let world_aabb = factoryzation_common::world::AABB {
+                            min: block_pos_f + local_aabb.min,
+                            max: block_pos_f + local_aabb.max,
+                        };
+                        if let Some((t, normal)) = world_aabb.raycast(origin, direction, max_distance) {
+                            if t < closest_t {
+                                closest_t = t;
+                                found = Some(RaycastHit {
+                                    block: Vector3Int::new(x, y, z),
+                                    normal: Vector3Int::new(
+                                        normal.x.round() as i32,
+                                        normal.y.round() as i32,
+                                        normal.z.round() as i32,
+                                    ),
+                                    normal_f: normal,
+                                    point: origin + direction * t,
+                                });
+                            }
                         }
                     }
                 }

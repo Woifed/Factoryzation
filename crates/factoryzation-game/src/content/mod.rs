@@ -7,6 +7,7 @@ pub mod game_state;
 pub mod spray_math;
 pub mod spray_pattern;
 pub mod stair_helper;
+pub mod wedge_helper;
 pub mod world_save_manager;
 
 // Плоский реэкспорт `factoryzation_game::content::*` (в C# — единый namespace
@@ -20,4 +21,5 @@ pub use game_state::GameState;
 pub use spray_math::SprayMath;
 pub use spray_pattern::{SprayPattern, SprayPatternSet};
 pub use stair_helper::StairHelper;
+pub use wedge_helper::WedgeHelper;
 pub use world_save_manager::{SaveHeader, WorldSaveManager};
