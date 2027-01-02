@@ -34,6 +34,7 @@ struct ViewProj {
 struct ModelU {
     model: mat4x4<f32>,
     glow: f32,
+    unlit: f32,
 };
 @group(1) @binding(0) var<uniform> u_model: ModelU;
 
@@ -77,6 +78,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (tex.a < 0.1) {
         discard;
     }
+    if (u_model.unlit >= 0.5) {
+        // Unlit model (e.g. player avatar): show texture as authored in
+        // Blockbench without the fixed item lighting darkening it.
+        return vec4<f32>(tex.rgb, tex.a);
+    }
     if (u_model.glow >= 0.5) {
         // Self-illuminated model (e.g. lantern): full texture color plus a
         // warm emission boost.
@@ -102,7 +108,8 @@ pub(crate) struct ViewProjUniform {
 pub(crate) struct ModelUniform {
     pub model: [[f32; 4]; 4],
     pub glow: f32,
-    _pad: [f32; 3],
+    pub unlit: f32,
+    _pad: [f32; 2],
 }
 
 impl ModelUniform {
@@ -110,7 +117,18 @@ impl ModelUniform {
         Self {
             model: model.to_cols_array_2d(),
             glow: if glow { 1.0 } else { 0.0 },
-            _pad: [0.0; 3],
+            unlit: 0.0,
+            _pad: [0.0; 2],
+        }
+    }
+
+    /// Модель без освещения (цвета текстуры как в Blockbench).
+    pub fn new_unlit(model: Mat4) -> Self {
+        Self {
+            model: model.to_cols_array_2d(),
+            glow: 0.0,
+            unlit: 1.0,
+            _pad: [0.0; 2],
         }
     }
 }
@@ -297,10 +315,6 @@ impl ItemPipeline {
             label: Some("item sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
-            // UV в bbmodel могут выходить за [0,1] (например, отрицательные
-            // UV сегментов хвоста аватара) — Blockbench оборачивает текстуру.
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 

@@ -229,7 +229,7 @@ impl AvatarRenderer {
             let center = Mat4::from_translation(-mesh.center);
             let lift = Mat4::from_translation(inst.position);
             let model = lift * rot * scale * center;
-            uniforms.push(ModelUniform::new(model, false));
+            uniforms.push(ModelUniform::new_unlit(model));
             draws.push((mesh, uniforms.len() - 1));
         }
         if draws.is_empty() {

@@ -290,6 +290,10 @@ impl IMeshBuilder for BbMeshBuilder {
         let mut elem_ranges: Vec<usize> = Vec::new();
 
         for elem in &model.elements {
+            if elem.hidden {
+                elem_ranges.push(vertices.len());
+                continue;
+            }
             let mut parent_origin_bb = Vec3::ZERO;
             let parent_uuid = elem.parent_bone_uuid.as_deref().unwrap_or("");
             if !parent_uuid.is_empty() {
@@ -313,6 +317,7 @@ impl IMeshBuilder for BbMeshBuilder {
                 root_group_uuid: elem.root_group_uuid.clone(),
                 faces: elem.faces.clone(),
                 mesh: elem.mesh.clone(),
+                hidden: elem.hidden,
             };
 
             let start_vertex = vertices.len();

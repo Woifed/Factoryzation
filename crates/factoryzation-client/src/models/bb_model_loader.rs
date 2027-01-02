@@ -56,6 +56,7 @@ impl BbModelLoader {
         }
 
         parse_groups(&root, &mut model, &bone_uuid_to_index);
+        propagate_hidden_bones(&mut model, &bone_uuid_to_index);
         model.root_group_uuids = root_group_uuids.clone();
 
         let mut element_root_group_map: HashMap<String, String> = HashMap::new();
@@ -164,6 +165,28 @@ fn parse_groups(root: &Value, model: &mut BbModelData, bone_uuid_to_index: &Hash
                 model.bones[idx].name = name.to_string();
             }
         }
+        if grp.get("visibility").and_then(|v| v.as_bool()) == Some(false) {
+            model.bones[idx].hidden = true;
+        }
+    }
+}
+
+/// Скрытая группа скрывает всё поддерево: кости из `outliner` идут в порядке
+/// «родитель раньше ребёнка», поэтому достаточно одного прохода.
+fn propagate_hidden_bones(
+    model: &mut BbModelData,
+    bone_uuid_to_index: &HashMap<String, usize>,
+) {
+    for idx in 0..model.bones.len() {
+        let Some(parent_uuid) = model.bones[idx].parent_uuid.clone() else {
+            continue;
+        };
+        let Some(&parent_idx) = bone_uuid_to_index.get(&parent_uuid) else {
+            continue;
+        };
+        if model.bones[parent_idx].hidden {
+            model.bones[idx].hidden = true;
+        }
     }
 }
 
@@ -194,6 +217,13 @@ fn parse_elements(
         let mut e = parse_element(elem);
         if let Some(parent) = element_uuid_to_bone_uuid.get(&e.uuid) {
             e.parent_bone_uuid = Some(parent.clone());
+            if bone_uuid_to_index
+                .get(parent.as_str())
+                .map(|&idx| model.bones[idx].hidden)
+                .unwrap_or(false)
+            {
+                e.hidden = true;
+            }
         }
 
         if let Some(target_root) = &target_root {
@@ -363,6 +393,7 @@ fn parse_element(elem: &Value) -> BbElement {
         uuid: as_str(elem.get("uuid"), "").to_string(),
         name: as_str(elem.get("name"), "").to_string(),
         inflate: as_f32(elem.get("inflate"), 0.0),
+        hidden: elem.get("visibility").and_then(|v| v.as_bool()) == Some(false),
         ..Default::default()
     };
 
@@ -765,15 +796,22 @@ mod tests {
                 &elem.faces.down,
             ] {
                 let [u0, v0, u1, v1] = face.uv;
-                // UV-координаты в bbmodel — в пикселях текстуры и могут
-                // выходить за её границы (например, уши используют
-                // отрицательные UV с оборачиванием текстуры).
                 assert!(u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite());
                 assert!(
                     u0.abs() <= 256.0 && u1.abs() <= 256.0 && v0.abs() <= 256.0 && v1.abs() <= 256.0,
                     "face uv {:?} wildly outside texture",
                     face.uv
                 );
+                if !elem.hidden {
+                    // Видимые элементы не должны выходить за текстуру.
+                    assert!(
+                        u0 >= 0.0 && v0 >= 0.0 && u1 >= 0.0 && v1 >= 0.0
+                            && u0 <= 128.0 && u1 <= 128.0 && v0 <= 128.0 && v1 <= 128.0,
+                        "visible element '{}' face uv {:?} outside texture",
+                        elem.name,
+                        face.uv
+                    );
+                }
             }
         }
 
@@ -786,9 +824,10 @@ mod tests {
         assert_eq!(head.to, Vec3::new(4.0, 32.0, 4.0));
         assert_eq!(head.faces.north.uv, [8.0, 8.0, 16.0, 16.0]);
 
-        // Сегменты хвоста используют отрицательные UV — лоадер должен
-        // сохранять их без обрезки, а рендер обязан поддерживать wrap текстуры.
-        let tail_cube = model
+        // Служебные сегменты хвоста скрыты в Blockbench (`visibility: false`)
+        // и лежат в скрытых группах `bone*`; их отрицательные UV не должны
+        // попадать в меш.
+        let hidden_tail_cube = model
             .elements
             .iter()
             .find(|e| {
@@ -796,8 +835,24 @@ mod tests {
                     && e.to == Vec3::new(1.0, 14.0, 3.0)
             })
             .expect("tail cube");
-        assert_eq!(tail_cube.faces.east.uv, [-3.0, 2.0, 2.0, 4.0]);
-        assert_eq!(tail_cube.faces.up.uv, [4.0, 2.0, 2.0, -3.0]);
+        assert!(hidden_tail_cube.hidden, "tail helper cube must be hidden");
+        assert_eq!(hidden_tail_cube.faces.east.uv, [-3.0, 2.0, 2.0, 4.0]);
+        assert_eq!(hidden_tail_cube.faces.up.uv, [4.0, 2.0, 2.0, -3.0]);
+
+        let hidden_count = model.elements.iter().filter(|e| e.hidden).count();
+        assert_eq!(hidden_count, 11, "hidden elements (visibility false)");
+        let bone = |name: &str| {
+            model
+                .bones
+                .iter()
+                .find(|b| b.name == name)
+                .unwrap_or_else(|| panic!("missing bone '{name}'"))
+        };
+        for name in ["ysiki", "bone", "bone2", "bone3", "bone4", "bone5", "bone6"] {
+            assert!(bone(name).hidden, "hidden group '{name}'");
+        }
+        assert!(!bone("Head").hidden);
+        assert!(!bone("Tail").hidden);
 
         // Часть мелких кубов (глаза/брови/зубы) имеет UV-грани нулевой
         // площади по одной оси — такие грани пропускаются билдером.
@@ -892,14 +947,29 @@ mod tests {
         let mut mesh = BbMeshBuilder::new();
         mesh.build(&model);
 
-        // Кубы: 432 невырожденных грани * 6 вершин/индексов
-        // (80 кубов, из них у 12 по 4 грани с нулевой UV-площадью).
+        // Кубы: у 80 кубов 432 невырожденных грани, но 11 скрытых элементов
+        // (`visibility: false`) дают 50 граней и не должны попадать в меш:
+        // 382 видимых грани * 6 вершин/индексов.
         // Mesh-элементы: 10 * 6 граней * 2 треугольника * 3 вершины.
-        let cube_verts = 432 * 6;
+        let cube_verts = 382 * 6;
         let mesh_verts = 10 * 6 * 2 * 3;
         assert_eq!(mesh.vertex_count(), cube_verts + mesh_verts);
         assert_eq!(mesh.index_count(), cube_verts + mesh_verts);
         assert_eq!(mesh.element_vertex_ranges().len(), 90);
+
+        // У скрытых элементов диапазон вершин пуст.
+        for (i, elem) in model.elements.iter().enumerate() {
+            if !elem.hidden {
+                continue;
+            }
+            let start = mesh.element_vertex_ranges()[i];
+            let end = mesh
+                .element_vertex_ranges()
+                .get(i + 1)
+                .copied()
+                .unwrap_or(mesh.vertex_count());
+            assert_eq!(start, end, "hidden element #{i} produced geometry");
+        }
 
         // У всех 10 mesh-элементов должен быть непустой диапазон вершин.
         let mesh_elements = model.elements.iter().filter(|e| e.mesh.is_some()).count();
@@ -974,7 +1044,12 @@ mod tests {
         assert!((all_max.y - 2.05).abs() < 0.03, "all_max={all_max:?}");
         assert!((all_max.x - 0.453).abs() < 0.02, "all_max={all_max:?}");
         assert!((all_min.x + 0.453).abs() < 0.02, "all_min={all_min:?}");
-        assert!(all_max.z > 0.85, "tail should extend to +Z, got {all_max:?}");
+        // Скрытые служебные сегменты хвоста (до z≈0.87) не должны попадать
+        // в rest-pose: видимый хвост заканчивается около z≈0.70.
+        assert!(
+            all_max.z > 0.65 && all_max.z < 0.75,
+            "visible tail should extend to +Z≈0.70, got {all_max:?}"
+        );
         assert!(all_min.z < -0.35, "head should extend to -Z, got {all_min:?}");
     }
 

@@ -62,6 +62,9 @@ pub struct BbElement {
     /// Mesh-элемент (`type: "mesh"`): вершины в локальных координатах
     /// относительно `origin` (в пикселях bbmodel), грани с per-vertex UV.
     pub mesh: Option<BbMeshData>,
+    /// Скрыт в Blockbench (`visibility: false` или скрытая группа-родитель).
+    /// Такие элементы не рисуются (служебные/отключённые части модели).
+    pub hidden: bool,
 }
 
 /// Геометрия mesh-элемента bbmodel.
@@ -144,6 +147,8 @@ pub struct BbBone {
     pub parent_uuid: Option<String>,
     pub children_uuids: Vec<String>,
     pub element_uuids: Vec<String>,
+    /// Скрыта в Blockbench (`visibility: false`) вместе со всем поддеревом.
+    pub hidden: bool,
 }
 
 /// Анимация целиком.
