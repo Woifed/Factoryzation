@@ -30,6 +30,8 @@ pub struct AvatarInstance {
     pub yaw_deg: f32,
     /// Имя файла в `Avatars/`.
     pub avatar: String,
+    /// Множитель масштаба игрока (`CPlayerScale`, команда `/scale set`).
+    pub scale: f32,
 }
 
 struct AvatarMesh {
@@ -225,7 +227,9 @@ impl AvatarRenderer {
             };
             // Модель Blockbench смотрит в -Z; yaw=0 в игре — +Z.
             let rot = Mat4::from_rotation_y((180.0 - inst.yaw_deg).to_radians());
-            let scale = Mat4::from_scale(Vec3::splat(mesh.scale));
+            // Модель нормализована к высоте 1.8; масштаб игрока умножает
+            // нормализованный размер, чтобы аватар совпадал с хитбоксом.
+            let scale = Mat4::from_scale(Vec3::splat(mesh.scale * inst.scale.max(0.001)));
             let center = Mat4::from_translation(-mesh.center);
             let lift = Mat4::from_translation(inst.position);
             let model = lift * rot * scale * center;

@@ -162,8 +162,11 @@ impl Game {
             let up = inv_view.transform_vector3(Vec3::Y).normalize();
             let right = inv_view.transform_vector3(Vec3::X).normalize();
             let pivot = eye_pos.value;
-            let desired = 3.8f32;
-            let shoulder = 0.35f32;
+            // Камера держится на тех же относительных отступаках, что и у
+            // игрока scale 1.0, поэтому умножаем их на масштаб игрока.
+            let player_scale = ecs.get_local_component::<CPlayerScale>().value.max(0.001);
+            let desired = 3.8f32 * player_scale;
+            let shoulder = 0.35f32 * player_scale;
             let mut cam = pivot - forward * desired + right * shoulder;
             let to_cam = cam - pivot;
             let dist = to_cam.length();
@@ -171,7 +174,8 @@ impl Game {
                 let dir = to_cam / dist;
                 let mut allowed = dist;
                 if let Some(hit) = world.raycast(pivot, dir, dist) {
-                    allowed = ((hit.point - pivot).length() - 0.25).max(0.2);
+                    allowed =
+                        ((hit.point - pivot).length() - 0.25 * player_scale).max(0.2);
                 }
                 cam = pivot + dir * allowed.min(dist);
             }
@@ -498,10 +502,12 @@ impl Game {
                     .map(|a| a.has_avatar(&avatar_name))
                     .unwrap_or(false)
                 {
+                    let player_scale = ecs.get_player_component::<CPlayerScale>(id);
                     avatar_instances.push(super::AvatarInstance {
                         position: Vec3::new(player_pos.x, player_pos.y, player_pos.z),
                         yaw_deg: input.yaw,
                         avatar: avatar_name,
+                        scale: player_scale.value,
                     });
                     continue;
                 }
@@ -540,10 +546,12 @@ impl Game {
                     .map(|a| a.has_avatar(&local_avatar))
                     .unwrap_or(false)
                 {
+                    let local_scale = ecs.get_local_component::<CPlayerScale>();
                     avatar_instances.push(super::AvatarInstance {
                         position: Vec3::new(local_pos.x, local_pos.y, local_pos.z),
                         yaw_deg: local_input.yaw,
                         avatar: local_avatar,
+                        scale: local_scale.value,
                     });
                 }
             }
