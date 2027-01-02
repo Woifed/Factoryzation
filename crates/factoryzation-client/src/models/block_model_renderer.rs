@@ -297,6 +297,10 @@ impl ItemPipeline {
             label: Some("item sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
+            // UV в bbmodel могут выходить за [0,1] (например, отрицательные
+            // UV сегментов хвоста аватара) — Blockbench оборачивает текстуру.
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 

@@ -59,6 +59,26 @@ pub struct BbElement {
     pub parent_bone_uuid: Option<String>,
     pub root_group_uuid: Option<String>,
     pub faces: BbFaceData,
+    /// Mesh-элемент (`type: "mesh"`): вершины в локальных координатах
+    /// относительно `origin` (в пикселях bbmodel), грани с per-vertex UV.
+    pub mesh: Option<BbMeshData>,
+}
+
+/// Геометрия mesh-элемента bbmodel.
+#[derive(Clone, Debug, Default)]
+pub struct BbMeshData {
+    pub vertices: Vec<Vec3>,
+    pub faces: Vec<BbMeshFace>,
+}
+
+/// Грань mesh-элемента (треугольник/четырёхугольник/n-угольник).
+#[derive(Clone, Debug, Default)]
+pub struct BbMeshFace {
+    /// Индексы в `BbMeshData::vertices` в порядке обхода.
+    pub vertices: Vec<u32>,
+    /// UV-координаты в пикселях текстуры, параллельны `vertices`.
+    pub uvs: Vec<[f32; 2]>,
+    pub texture: i32,
 }
 
 /// Граневые данные куба: north/south/east/west/up/down.

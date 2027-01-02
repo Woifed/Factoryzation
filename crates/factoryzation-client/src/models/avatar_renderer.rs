@@ -6,9 +6,11 @@ use wgpu::util::DeviceExt;
 
 use factoryzation_engine::rendering::ModelTextureRegistry;
 
-use super::abstractions::IMeshBuilder;
+use super::abstractions::{IMeshBuilder, ISkeletalAnimator};
+use super::bb_animation_player::BbAnimationPlayer;
 use super::bb_mesh_builder::BbMeshBuilder;
 use super::bb_model_loader::BbModelLoader;
+use super::bb_skeletal_animator::BbSkeletalAnimator;
 use super::block_model_renderer::{ItemPipeline, ModelUniform, MAX_UNIFORM_DRAWS};
 use super::model_texture::register_model_texture;
 
@@ -107,7 +109,7 @@ impl AvatarRenderer {
             eprintln!("[AvatarRenderer] invalid bbmodel: {rel}");
             return None;
         }
-        let model = BbModelLoader::parse_json(&json, -1);
+        let model = Arc::new(BbModelLoader::parse_json(&json, -1));
 
         let mut mesh = BbMeshBuilder::new();
         mesh.build(&model);
@@ -116,9 +118,21 @@ impl AvatarRenderer {
             return None;
         }
 
+        // Локальные вершины элементов заданы относительно костей-родителей;
+        // применяем rest-pose скелета (повороты групп/костей), иначе модель
+        // разваливается.
+        let mut animator = BbSkeletalAnimator::new();
+        animator.initialize(&mesh, &model);
+        let player = BbAnimationPlayer::from_arc(Arc::clone(&model));
+        let posed_vertices = animator.apply_animation(&player);
+        if posed_vertices.is_empty() {
+            eprintln!("[AvatarRenderer] empty posed mesh: {rel}");
+            return None;
+        }
+
         let mut min = Vec3::splat(f32::MAX);
         let mut max = Vec3::splat(f32::MIN);
-        for v in mesh.vertices() {
+        for v in &posed_vertices {
             min = min.min(v.position);
             max = max.max(v.position);
         }
@@ -128,8 +142,10 @@ impl AvatarRenderer {
         } else {
             1.0
         };
-        // Ступни модели ставим в позицию игрока, центрируем по X/Z.
-        let center = Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5);
+        // Ступни модели ставим в позицию игрока. По X/Z центрируем по
+        // началу координат модели (центр персонажа), а не по bbox: хвост
+        // или уши могут сильно смещать габаритный центр.
+        let center = Vec3::new(0.0, min.y, 0.0);
 
         let texture_name = register_model_texture(&self.texture_registry, &model);
         let texture = self.texture_registry.get_or_load_texture(
@@ -144,7 +160,7 @@ impl AvatarRenderer {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("avatar vertex buffer"),
-                    contents: bytemuck::cast_slice(mesh.vertices()),
+                    contents: bytemuck::cast_slice(&posed_vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
         let index_buffer =
@@ -233,5 +249,59 @@ impl AvatarRenderer {
                 draw_index,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_name_accepts_only_bbmodel_files() {
+        assert_eq!(
+            AvatarRenderer::sanitize_name(DEFAULT_AVATAR),
+            Some(DEFAULT_AVATAR)
+        );
+        assert_eq!(
+            AvatarRenderer::sanitize_name("  MyHero.BBMODEL  "),
+            Some("MyHero.BBMODEL")
+        );
+        assert_eq!(AvatarRenderer::sanitize_name(""), None);
+        assert_eq!(AvatarRenderer::sanitize_name("../evil.bbmodel"), None);
+        assert_eq!(AvatarRenderer::sanitize_name("sub/hero.bbmodel"), None);
+        assert_eq!(AvatarRenderer::sanitize_name("sub\\hero.bbmodel"), None);
+        assert_eq!(AvatarRenderer::sanitize_name("hero.json"), None);
+    }
+
+    #[test]
+    fn default_avatar_is_resolvable_and_parses() {
+        let rel = format!("Avatars/{DEFAULT_AVATAR}");
+        // В тестовом бинарнике ResourceLocator может не найти корень проекта
+        // (cwd = crates/factoryzation-client), поэтому есть fallback на
+        // путь относительно манифеста крейта.
+        let path = factoryzation_engine::ResourceLocator::try_resolve(&rel)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(&rel)
+            });
+        assert!(path.exists(), "resource not found: {rel} ({path:?})");
+        let json = std::fs::read_to_string(&path).expect("read avatar bbmodel");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&json).is_ok(),
+            "avatar file is not valid JSON"
+        );
+
+        let model = BbModelLoader::parse_json(&json, -1);
+        assert_eq!(model.name, "LucasDust");
+        assert_eq!(model.bones.len(), 52);
+        assert_eq!(model.elements.len(), 90);
+        assert_eq!(model.animations.len(), 7);
+        assert!(model.texture_data.is_some(), "texture should be embedded");
+
+        let mut mesh = BbMeshBuilder::new();
+        mesh.build(&model);
+        assert!(mesh.vertex_count() > 0, "avatar mesh must not be empty");
+        assert_eq!(mesh.vertex_count(), mesh.index_count());
     }
 }

@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec3};
 
 use super::bb_math_helper::BbMathHelper;
-use super::bb_model_data::{BbElement, BbFace, BbModelData};
+use super::bb_model_data::{BbElement, BbFace, BbMeshData, BbModelData};
 use super::abstractions::IMeshBuilder;
 
 /// Вершина bbmodel-меша (аналог `BbVertex` из C#, stride 32 байта).
@@ -138,6 +138,74 @@ impl BbMeshBuilder {
         );
     }
 
+    /// Строит mesh-элемент (произвольные вершины/грани с per-vertex UV).
+    /// вершины в `BbMeshData` заданы локально относительно `elem.origin`,
+    /// а `elem.origin` здесь уже сдвинут на `-parent_bone.origin`.
+    fn build_mesh(
+        elem: &BbElement,
+        mesh: &BbMeshData,
+        vertices: &mut Vec<BbVertex>,
+        indices: &mut Vec<u32>,
+        vertex_offset: &mut u32,
+        tex_w: i32,
+        tex_h: i32,
+    ) {
+        const SCALE: f32 = 1.0 / 16.0;
+
+        let origin = elem.origin * SCALE;
+        let has_elem_rotation = elem.rotation != Vec3::ZERO;
+        let elem_rot_matrix = if has_elem_rotation {
+            BbMathHelper::create_from_euler_degrees(elem.rotation)
+        } else {
+            glam::Mat4::IDENTITY
+        };
+
+        for face in &mesh.faces {
+            if face.vertices.len() < 3 {
+                continue;
+            }
+            let mut points: Vec<Vec3> = Vec::with_capacity(face.vertices.len());
+            let mut uvs: Vec<Vec2> = Vec::with_capacity(face.vertices.len());
+            let mut valid = true;
+            for (i, &vertex_index) in face.vertices.iter().enumerate() {
+                let Some(v) = mesh.vertices.get(vertex_index as usize) else {
+                    valid = false;
+                    break;
+                };
+                let local = *v * SCALE;
+                let rotated = if has_elem_rotation {
+                    elem_rot_matrix.transform_vector3(local)
+                } else {
+                    local
+                };
+                points.push(origin + rotated);
+                let uv = face.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                uvs.push(Vec2::new(uv[0] / tex_w as f32, uv[1] / tex_h as f32));
+            }
+            if !valid {
+                continue;
+            }
+
+            let normal = (points[1] - points[0])
+                .cross(points[2] - points[0])
+                .normalize_or_zero();
+
+            // Триангулируем веером из первой вершины.
+            for i in 1..points.len() - 1 {
+                for (point, uv) in [
+                    (points[0], uvs[0]),
+                    (points[i], uvs[i]),
+                    (points[i + 1], uvs[i + 1]),
+                ] {
+                    let v = *vertex_offset;
+                    vertices.push(BbVertex::new(point, normal, uv));
+                    indices.push(v);
+                    *vertex_offset += 1;
+                }
+            }
+        }
+    }
+
     fn rotate_vertex(pos: Vec3, rot_matrix: &glam::Mat4, origin: Vec3) -> Vec3 {
         let p = pos - origin;
         let p = rot_matrix.transform_point3(p);
@@ -244,17 +312,30 @@ impl IMeshBuilder for BbMeshBuilder {
                 parent_bone_uuid: elem.parent_bone_uuid.clone(),
                 root_group_uuid: elem.root_group_uuid.clone(),
                 faces: elem.faces.clone(),
+                mesh: elem.mesh.clone(),
             };
 
             let start_vertex = vertices.len();
-            Self::build_cube(
-                &local_elem,
-                &mut vertices,
-                &mut indices,
-                &mut vertex_offset,
-                tex_w,
-                tex_h,
-            );
+            if let Some(mesh) = &local_elem.mesh {
+                Self::build_mesh(
+                    &local_elem,
+                    mesh,
+                    &mut vertices,
+                    &mut indices,
+                    &mut vertex_offset,
+                    tex_w,
+                    tex_h,
+                );
+            } else {
+                Self::build_cube(
+                    &local_elem,
+                    &mut vertices,
+                    &mut indices,
+                    &mut vertex_offset,
+                    tex_w,
+                    tex_h,
+                );
+            }
             elem_ranges.push(start_vertex);
         }
 

@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::abstractions::IModelLoader;
 use super::bb_model_data::{
-    BbAnimatorData, BbAnimationData, BbElement, BbFace, BbFaceData, BbKeyframe, BbModelData,
+    BbAnimatorData, BbAnimationData, BbElement, BbFace, BbFaceData, BbKeyframe, BbMeshData,
+    BbMeshFace, BbModelData,
 };
 
 /// Загрузчик bbmodel-файлов (аналог `BbModelLoader` из C#).
@@ -388,8 +389,72 @@ fn parse_element(elem: &Value) -> BbElement {
     if let Some(faces) = elem.get("faces") {
         element.faces = parse_faces(faces);
     }
+    if as_str(elem.get("type"), "") == "mesh" {
+        element.mesh = parse_mesh(elem);
+    }
 
     element
+}
+
+/// Разбор mesh-элемента: `vertices` (id → локальные координаты относительно
+/// `origin`) и `faces` (порядок вершин + UV на каждую вершину).
+fn parse_mesh(elem: &Value) -> Option<BbMeshData> {
+    let vertex_map = elem.get("vertices")?.as_object()?;
+    let mut vertices = Vec::with_capacity(vertex_map.len());
+    let mut id_to_index: HashMap<&str, u32> = HashMap::with_capacity(vertex_map.len());
+    for (id, coords) in vertex_map {
+        let arr = coords.as_array()?;
+        if arr.len() < 3 {
+            continue;
+        }
+        id_to_index.insert(id.as_str(), vertices.len() as u32);
+        vertices.push(vec3_from(&arr[..3]));
+    }
+    if vertices.is_empty() {
+        return None;
+    }
+
+    let mut faces = Vec::new();
+    if let Some(face_map) = elem.get("faces").and_then(|f| f.as_object()) {
+        for face in face_map.values() {
+            let Some(face_vertices) = face.get("vertices").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let uv_map = face.get("uv").and_then(|u| u.as_object());
+            let mut indices = Vec::with_capacity(face_vertices.len());
+            let mut uvs = Vec::with_capacity(face_vertices.len());
+            let mut valid = true;
+            for v in face_vertices {
+                let Some(id) = v.as_str() else {
+                    valid = false;
+                    break;
+                };
+                let Some(&index) = id_to_index.get(id) else {
+                    valid = false;
+                    break;
+                };
+                indices.push(index);
+                let uv = uv_map
+                    .and_then(|m| m.get(id))
+                    .and_then(|u| u.as_array())
+                    .map(|a| [as_f32(a.get(0), 0.0), as_f32(a.get(1), 0.0)])
+                    .unwrap_or([0.0, 0.0]);
+                uvs.push(uv);
+            }
+            if valid && indices.len() >= 3 {
+                faces.push(BbMeshFace {
+                    vertices: indices,
+                    uvs,
+                    texture: as_i32(face.get("texture"), 0),
+                });
+            }
+        }
+    }
+    if faces.is_empty() {
+        return None;
+    }
+
+    Some(BbMeshData { vertices, faces })
 }
 
 fn parse_faces(faces: &Value) -> BbFaceData {
@@ -582,4 +647,404 @@ fn vec3_from(values: &[Value]) -> Vec3 {
         as_f32(values.get(1), 0.0),
         as_f32(values.get(2), 0.0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use glam::Vec3;
+
+    use super::super::abstractions::{IAnimationPlayer, IMeshBuilder, ISkeletalAnimator};
+    use super::super::bb_animation_player::BbAnimationPlayer;
+    use super::super::bb_mesh_builder::BbMeshBuilder;
+    use super::super::bb_skeletal_animator::BbSkeletalAnimator;
+    use super::*;
+
+    fn load_lucas_dust() -> BbModelData {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Avatars/LucasDust.bbmodel");
+        let json = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {:?}: {e}", path));
+        BbModelLoader::parse_json(&json, -1)
+    }
+
+    #[test]
+    fn lucas_dust_parses_metadata_and_embedded_texture() {
+        let model = load_lucas_dust();
+
+        assert_eq!(model.name, "LucasDust");
+        assert_eq!(model.texture_width, 128);
+        assert_eq!(model.texture_height, 128);
+
+        let texture = model
+            .texture_data
+            .as_deref()
+            .expect("embedded base64 texture");
+        let image = image::load_from_memory(texture).expect("decode texture png");
+        assert_eq!(image.width(), 128);
+        assert_eq!(image.height(), 128);
+    }
+
+    #[test]
+    fn lucas_dust_parses_bones_hierarchy_and_rest_rotations() {
+        let model = load_lucas_dust();
+
+        assert_eq!(model.bones.len(), 52, "groups/bones count");
+
+        let bone = |name: &str| {
+            model
+                .bones
+                .iter()
+                .find(|b| b.name == name)
+                .unwrap_or_else(|| panic!("missing bone '{name}'"))
+        };
+        let parent_name = |name: &str| {
+            bone(name)
+                .parent_uuid
+                .as_deref()
+                .and_then(|p| model.bones.iter().find(|b| b.uuid == p))
+                .map(|b| b.name.as_str())
+        };
+
+        assert_eq!(parent_name("Lucas"), None);
+        assert_eq!(parent_name("Head"), Some("Lucas"));
+        assert_eq!(parent_name("Ears"), Some("Head"));
+        assert_eq!(parent_name("ear"), Some("Ears"));
+        assert_eq!(parent_name("ear2"), Some("Ears"));
+        assert_eq!(parent_name("bone"), Some("Tail"));
+        assert_eq!(parent_name("bone2"), Some("bone"));
+        assert_eq!(parent_name("bone3"), Some("bone2"));
+        assert_eq!(parent_name("MainTooths2"), Some("UpGroup"));
+
+        assert_eq!(bone("Head").origin, Vec3::new(0.0, 24.0, 0.0));
+        assert_eq!(bone("ear").rotation, Vec3::new(0.0, -20.0, 0.0));
+        assert_eq!(bone("ear2").rotation, Vec3::new(0.0, 20.0, 0.0));
+        assert_eq!(bone("ear3").rotation, Vec3::new(-20.0, -20.0, 0.0));
+        assert_eq!(bone("MainTooths2").rotation, Vec3::new(0.0, 0.0, -180.0));
+        assert_eq!(bone("bone").rotation, Vec3::new(20.0, 0.0, 0.0));
+        assert_eq!(bone("bone2").rotation, Vec3::new(-10.0, 0.0, 0.0));
+        assert_eq!(bone("bone3").rotation, Vec3::new(-5.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn lucas_dust_parses_elements_and_cube_faces() {
+        let model = load_lucas_dust();
+
+        // В файле 80 cube + 10 mesh; парсер на данный момент создаёт запись
+        // на каждый элемент.
+        assert_eq!(model.elements.len(), 90);
+
+        let cubes: Vec<&BbElement> = model
+            .elements
+            .iter()
+            .filter(|e| e.from != e.to)
+            .collect();
+        assert_eq!(cubes.len(), 80, "cube elements with from != to");
+
+        for elem in &cubes {
+            let size = elem.to - elem.from;
+            assert!(
+                size.x > 0.0 && size.y > 0.0 && size.z > 0.0,
+                "cube '{}' has non-positive size {}",
+                elem.name,
+                size
+            );
+            assert!(
+                elem.parent_bone_uuid.is_some(),
+                "cube '{}' has no parent bone",
+                elem.name
+            );
+            for face in [
+                &elem.faces.north,
+                &elem.faces.south,
+                &elem.faces.east,
+                &elem.faces.west,
+                &elem.faces.up,
+                &elem.faces.down,
+            ] {
+                let [u0, v0, u1, v1] = face.uv;
+                // UV-координаты в bbmodel — в пикселях текстуры и могут
+                // выходить за её границы (например, уши используют
+                // отрицательные UV с оборачиванием текстуры).
+                assert!(u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite());
+                assert!(
+                    u0.abs() <= 256.0 && u1.abs() <= 256.0 && v0.abs() <= 256.0 && v1.abs() <= 256.0,
+                    "face uv {:?} wildly outside texture",
+                    face.uv
+                );
+            }
+        }
+
+        let head = model
+            .elements
+            .iter()
+            .find(|e| e.name == "Head")
+            .expect("Head element");
+        assert_eq!(head.from, Vec3::new(-4.0, 24.0, -4.0));
+        assert_eq!(head.to, Vec3::new(4.0, 32.0, 4.0));
+        assert_eq!(head.faces.north.uv, [8.0, 8.0, 16.0, 16.0]);
+
+        // Сегменты хвоста используют отрицательные UV — лоадер должен
+        // сохранять их без обрезки, а рендер обязан поддерживать wrap текстуры.
+        let tail_cube = model
+            .elements
+            .iter()
+            .find(|e| {
+                e.from == Vec3::new(-1.0, 12.0, -2.0)
+                    && e.to == Vec3::new(1.0, 14.0, 3.0)
+            })
+            .expect("tail cube");
+        assert_eq!(tail_cube.faces.east.uv, [-3.0, 2.0, 2.0, 4.0]);
+        assert_eq!(tail_cube.faces.up.uv, [4.0, 2.0, 2.0, -3.0]);
+
+        // Часть мелких кубов (глаза/брови/зубы) имеет UV-грани нулевой
+        // площади по одной оси — такие грани пропускаются билдером.
+        let degenerate_faces = cubes
+            .iter()
+            .flat_map(|e| {
+                [
+                    &e.faces.north,
+                    &e.faces.south,
+                    &e.faces.east,
+                    &e.faces.west,
+                    &e.faces.up,
+                    &e.faces.down,
+                ]
+            })
+            .filter(|f| {
+                let [u0, v0, u1, v1] = f.uv;
+                u0 == u1 || v0 == v1
+            })
+            .count();
+        // 12 элементов * 4 нулевые грани.
+        assert_eq!(degenerate_faces, 48);
+    }
+
+    #[test]
+    fn lucas_dust_json_has_mesh_elements_with_per_vertex_uv() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Avatars/LucasDust.bbmodel");
+        let json = std::fs::read_to_string(&path).expect("read lucas dust");
+        let root: Value = serde_json::from_str(&json).expect("parse json");
+        let elements = root["elements"].as_array().expect("elements array");
+
+        let meshes: Vec<&Value> = elements
+            .iter()
+            .filter(|e| e.get("type").and_then(|t| t.as_str()) == Some("mesh"))
+            .collect();
+        assert_eq!(meshes.len(), 10);
+
+        for mesh in &meshes {
+            let vertices = mesh["vertices"].as_object().expect("mesh vertices map");
+            assert_eq!(vertices.len(), 8, "mesh element should have 8 vertices");
+            let faces = mesh["faces"].as_object().expect("mesh faces map");
+            assert_eq!(faces.len(), 6, "mesh element should have 6 faces");
+            for (_, face) in faces {
+                let face_vertices = face["vertices"].as_array().expect("face vertex ids");
+                assert_eq!(face_vertices.len(), 4);
+                let uv = face["uv"].as_object().expect("per-vertex uv map");
+                for id in face_vertices {
+                    let id = id.as_str().expect("vertex id string");
+                    assert!(vertices.contains_key(id), "face references unknown vertex {id}");
+                    let uvw = uv.get(id).and_then(|v| v.as_array());
+                    assert!(
+                        uvw.map(|a| a.len() == 2).unwrap_or(false),
+                        "missing per-vertex uv for {id}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lucas_dust_parses_all_animations() {
+        let model = load_lucas_dust();
+
+        assert_eq!(model.animations.len(), 7);
+        let mut names = model.ordered_animation_names();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec![
+                "blinking",
+                "idle",
+                "jump",
+                "openMaw",
+                "startwalking",
+                "talking",
+                "walking"
+            ]
+        );
+
+        assert_eq!(model.animations["idle"].animators.len(), 2);
+        assert_eq!(model.animations["walking"].animators.len(), 6);
+        assert_eq!(model.animations["jump"].animators.len(), 9);
+        assert_eq!(model.animations["blinking"].animators.len(), 52);
+        assert_eq!(model.animations["openMaw"].loop_mode, "hold");
+        assert_eq!(model.animations["walking"].loop_mode, "loop");
+    }
+
+    #[test]
+    fn lucas_dust_cube_mesh_builds_expected_counts() {
+        let model = load_lucas_dust();
+        let mut mesh = BbMeshBuilder::new();
+        mesh.build(&model);
+
+        // Кубы: 432 невырожденных грани * 6 вершин/индексов
+        // (80 кубов, из них у 12 по 4 грани с нулевой UV-площадью).
+        // Mesh-элементы: 10 * 6 граней * 2 треугольника * 3 вершины.
+        let cube_verts = 432 * 6;
+        let mesh_verts = 10 * 6 * 2 * 3;
+        assert_eq!(mesh.vertex_count(), cube_verts + mesh_verts);
+        assert_eq!(mesh.index_count(), cube_verts + mesh_verts);
+        assert_eq!(mesh.element_vertex_ranges().len(), 90);
+
+        // У всех 10 mesh-элементов должен быть непустой диапазон вершин.
+        let mesh_elements = model.elements.iter().filter(|e| e.mesh.is_some()).count();
+        assert_eq!(mesh_elements, 10);
+        for (i, elem) in model.elements.iter().enumerate() {
+            if elem.mesh.is_some() {
+                let start = mesh.element_vertex_ranges()[i];
+                let end = mesh
+                    .element_vertex_ranges()
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or(mesh.vertex_count());
+                assert!(end > start, "mesh element #{i} has no vertices");
+            }
+        }
+
+        // Все индексы ссылаются на существующие вершины.
+        let vcount = mesh.vertex_count() as u32;
+        assert!(mesh.indices().iter().all(|&i| i < vcount));
+
+        // Базовые (до скелета) координаты вершины Head — локальны
+        // относительно кости-родителя (origin Head = (0,24,0)).
+        let head_y: Vec<f32> = mesh.vertices()[..36]
+            .iter()
+            .map(|v| v.position.y)
+            .collect();
+        let min_y = head_y.iter().copied().fold(f32::MAX, f32::min);
+        let max_y = head_y.iter().copied().fold(f32::MIN, f32::max);
+        assert!((min_y - 0.0).abs() < 1e-4, "min_y={min_y}");
+        assert!((max_y - 0.5).abs() < 1e-4, "max_y={max_y}");
+    }
+
+    #[test]
+    fn lucas_dust_rest_pose_skeleton_places_head_correctly() {
+        let model = load_lucas_dust();
+        let mut mesh = BbMeshBuilder::new();
+        mesh.build(&model);
+
+        let mut animator = BbSkeletalAnimator::new();
+        animator.initialize(&mesh, &model);
+        let player = BbAnimationPlayer::from_arc(Arc::new(model.clone()));
+
+        let rest = animator.apply_animation(&player);
+        assert_eq!(rest.len(), mesh.vertex_count());
+
+        // Head: локально [0..0.5] по Y, после rest-pose кости Head
+        // должен оказаться на высоте [1.5..2.0] (24..32 / 16).
+        let head = &rest[..36];
+        let min = head
+            .iter()
+            .fold(Vec3::splat(f32::MAX), |acc, v| acc.min(v.position));
+        let max = head
+            .iter()
+            .fold(Vec3::splat(f32::MIN), |acc, v| acc.max(v.position));
+        assert!((min.x + 0.25).abs() < 1e-4, "min={min:?}");
+        assert!((min.y - 1.5).abs() < 1e-4, "min={min:?}");
+        assert!((min.z + 0.25).abs() < 1e-4, "min={min:?}");
+        assert!((max.x - 0.25).abs() < 1e-4, "max={max:?}");
+        assert!((max.y - 2.0).abs() < 1e-4, "max={max:?}");
+        assert!((max.z - 0.25).abs() < 1e-4, "max={max:?}");
+
+        // Общий bbox в rest-pose сопоставим с габаритами модели:
+        // рост ~2.05 (32px + inflate/поворот ушей), ширина ~0.9,
+        // голова в -Z, хвост уходит в +Z.
+        let all_min = rest
+            .iter()
+            .fold(Vec3::splat(f32::MAX), |acc, v| acc.min(v.position));
+        let all_max = rest
+            .iter()
+            .fold(Vec3::splat(f32::MIN), |acc, v| acc.max(v.position));
+        assert!(all_min.y > -0.03 && all_min.y <= 0.01, "all_min={all_min:?}");
+        assert!((all_max.y - 2.05).abs() < 0.03, "all_max={all_max:?}");
+        assert!((all_max.x - 0.453).abs() < 0.02, "all_max={all_max:?}");
+        assert!((all_min.x + 0.453).abs() < 0.02, "all_min={all_min:?}");
+        assert!(all_max.z > 0.85, "tail should extend to +Z, got {all_max:?}");
+        assert!(all_min.z < -0.35, "head should extend to -Z, got {all_min:?}");
+    }
+
+    #[test]
+    fn lucas_dust_mesh_elements_are_placed_inside_mouth_after_rest_pose() {
+        let model = load_lucas_dust();
+        let mut mesh = BbMeshBuilder::new();
+        mesh.build(&model);
+
+        let mut animator = BbSkeletalAnimator::new();
+        animator.initialize(&mesh, &model);
+        let player = BbAnimationPlayer::from_arc(Arc::new(model.clone()));
+        let rest = animator.apply_animation(&player);
+
+        let ranges = mesh.element_vertex_ranges();
+        let mut checked = 0;
+        for (i, elem) in model.elements.iter().enumerate() {
+            if elem.mesh.is_none() {
+                continue;
+            }
+            let start = ranges[i];
+            let end = ranges.get(i + 1).copied().unwrap_or(rest.len());
+            let slice = &rest[start..end];
+            assert_eq!(slice.len(), 36, "element #{i} should be 6 quads (36 verts)");
+            for v in slice {
+                // Зубы должны оказаться в районе пасти:
+                // |x| <= ~0.15, y ~1.5..1.65, z ~-0.45..-0.25.
+                assert!(v.position.x.abs() < 0.15, "tooth x={:?}", v.position);
+                assert!(
+                    v.position.y > 1.45 && v.position.y < 1.65,
+                    "tooth y={:?}",
+                    v.position
+                );
+                assert!(
+                    v.position.z > -0.45 && v.position.z < -0.25,
+                    "tooth z={:?}",
+                    v.position
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 10);
+    }
+
+    #[test]
+    fn lucas_dust_idle_animation_changes_posed_vertices() {
+        let model = load_lucas_dust();
+        let mut mesh = BbMeshBuilder::new();
+        mesh.build(&model);
+
+        let mut animator = BbSkeletalAnimator::new();
+        animator.initialize(&mesh, &model);
+
+        let mut player = BbAnimationPlayer::from_arc(Arc::new(model));
+        let rest = animator.apply_animation(&player);
+
+        player.play("idle");
+        assert!(player.is_playing());
+        assert_eq!(player.current_animation(), "idle");
+        player.update(0.75);
+
+        let posed = animator.apply_animation(&player);
+        assert_eq!(posed.len(), rest.len());
+        // idle включает анимацию костей хвоста/чего-то ещё: вершины должны
+        // заметно сдвинуться относительно rest-pose.
+        let max_delta = rest
+            .iter()
+            .zip(posed.iter())
+            .map(|(a, b)| (a.position - b.position).length())
+            .fold(0.0f32, f32::max);
+        assert!(max_delta > 0.001, "idle animation had no visible effect: {max_delta}");
+    }
 }
