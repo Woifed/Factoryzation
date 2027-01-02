@@ -24,7 +24,7 @@ use factoryzation_engine::rendering::{BlurRenderer, Frustum, ModelTextureRegistr
 use crate::engine::{
     AfterimageRenderer, BlockHighlightRenderer, BlockPreviewRenderer, BulletHoles, ChatMessage, ChunkRenderer,
     CrosshairRenderer, DroppedItemBatchRenderer, EntityTrailEntry, FallingBlockRenderer,
-    GrassRenderer, HudRenderer, PlayerWireframeRenderer, SunRenderer, WorldShader,
+    GrassRenderer, HudRenderer, ModRenderBackend, PlayerWireframeRenderer, SunRenderer, WorldShader,
 };
 
 /// C#: `GLRenderer.MaxPointLights`.
@@ -198,6 +198,9 @@ pub struct GlRenderer {
     hole_pos_data: RefCell<Vec<f32>>,
     hole_normal_data: RefCell<Vec<f32>>,
     hole_age_data: RefCell<Vec<f32>>,
+
+    /// GPU-бэкенд рендера модов (очередь `ModGraphics` → wgpu).
+    mod_render: RefCell<ModRenderBackend>,
 }
 
 fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -471,6 +474,10 @@ impl GlRenderer {
 
         hud_renderer.initialize(&atlas, &*crystal_texture);
 
+        // Рендер модов создаётся вместе с устройством (очередь команд
+        // живёт отдельно и заполняется до появления рендера).
+        let mod_render = ModRenderBackend::new(&device, surface_format);
+
         Ok(Self {
             device,
             queue,
@@ -518,6 +525,7 @@ impl GlRenderer {
             hole_pos_data: RefCell::new(vec![0.0; BulletHoles::MAX * 3]),
             hole_normal_data: RefCell::new(vec![0.0; BulletHoles::MAX * 3]),
             hole_age_data: RefCell::new(vec![0.0; BulletHoles::MAX]),
+            mod_render: RefCell::new(mod_render),
         })
     }
 
@@ -533,6 +541,33 @@ impl GlRenderer {
 
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
+    }
+
+    /// Текущий размер поверхности (пиксели) — вьюпорт для рендера модов.
+    pub fn surface_size(&self) -> (u32, u32) {
+        let config = self.surface_config.borrow();
+        (config.width, config.height)
+    }
+
+    // ===================== Рендер модов =====================
+
+    /// GPU-бэкенд рендера модов (подготовка кадра и отрисовка).
+    pub(crate) fn mod_render(&self) -> std::cell::Ref<'_, ModRenderBackend> {
+        self.mod_render.borrow()
+    }
+
+    pub(crate) fn mod_render_mut(&self) -> std::cell::RefMut<'_, ModRenderBackend> {
+        self.mod_render.borrow_mut()
+    }
+
+    /// Доступ к шрифтовому рендереру HUD (текст модов идёт после `hud_flush`).
+    pub(crate) fn with_hud_text<R>(
+        &self,
+        f: impl FnOnce(&mut crate::engine::TextRenderer) -> R,
+    ) -> Option<R> {
+        let hud = self.hud_renderer.borrow();
+        let mut text = hud.text.borrow_mut();
+        text.as_mut().map(f)
     }
 
     pub fn texture_registry(&self) -> Option<Arc<ModelTextureRegistry>> {

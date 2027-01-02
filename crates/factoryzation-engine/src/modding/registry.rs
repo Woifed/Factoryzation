@@ -6,12 +6,15 @@
 //! (через [`ModRegistry::scheduler`] / [`ModRegistry::event_bus`]).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use super::api::Mod;
 use super::context::ModContext;
 use super::events::EventBus;
+use super::graphics::SharedModGraphics;
+use super::gui::{ModPanel, SharedModGui};
 use super::manifest::{ModError, ModId, ModManifest};
 use super::systems::{SharedScheduler, SystemScheduler};
 
@@ -69,6 +72,10 @@ pub struct ModRegistry {
     errors: Vec<ModError>,
     /// Тик, на котором мы находимся (для контекстов и событий).
     tick: i64,
+    /// Сервис рендера модов (подключает клиент до `boot`).
+    graphics: Option<SharedModGraphics>,
+    /// Сервис GUI-панелей (подключает клиент до `boot`).
+    gui: Option<SharedModGui>,
 }
 
 impl Default for ModRegistry {
@@ -86,6 +93,8 @@ impl ModRegistry {
             events: Rc::new(RefCell::new(EventBus::new())),
             errors: Vec::new(),
             tick: 0,
+            graphics: None,
+            gui: None,
         }
     }
 
@@ -99,6 +108,45 @@ impl ModRegistry {
     /// Общая ячейка шины событий.
     pub fn event_bus(&self) -> Rc<RefCell<EventBus>> {
         Rc::clone(&self.events)
+    }
+
+    /// Подключает сервисы рендера/GUI. Вызывается клиентом **до** `boot`
+    /// (тогда моды получают их в контекстах уже при `load`/`init`); без
+    /// вызова моды работают headless — методы `ctx.graphics()` вернут ошибку.
+    pub fn set_services(&mut self, graphics: SharedModGraphics, gui: SharedModGui) {
+        self.graphics = Some(graphics);
+        self.gui = Some(gui);
+    }
+
+    /// Подключённый сервис рендера (для игрового цикла/рендера).
+    pub fn graphics(&self) -> Option<SharedModGraphics> {
+        self.graphics.clone()
+    }
+
+    /// Подключённый реестр GUI (для UI-слоя).
+    pub fn gui(&self) -> Option<SharedModGui> {
+        self.gui.clone()
+    }
+
+    /// Корни каталогов дисковых модов (`mod_id → путь`) — для раздачи файлов
+    /// мода через custom protocol (`fz://mod/<id>/<path>`).
+    pub fn roots(&self) -> HashMap<String, PathBuf> {
+        self.mods
+            .iter()
+            .filter_map(|m| m.root.clone().map(|r| (m.id.as_str().to_string(), r)))
+            .collect()
+    }
+
+    /// UI-скрипты модов (`mod_id → путь относительно корня`) из манифестов —
+    /// React подгружает их как `fz://mod/<id>/<путь>`.
+    pub fn ui_scripts(&self) -> Vec<(String, String)> {
+        self.mods
+            .iter()
+            .filter_map(|m| {
+                let ui = m.manifest().ui.clone()?;
+                Some((m.id.as_str().to_string(), ui))
+            })
+            .collect()
     }
 
     // ===================== Регистрация =====================
@@ -202,11 +250,66 @@ impl ModRegistry {
 
             let mut ctx = self.context_for(idx);
             match self.mods[idx].module.load(&mut ctx) {
-                Ok(()) => self.mods[idx].state = ModState::Loaded,
+                Ok(()) => {
+                    self.mods[idx].state = ModState::Loaded;
+                    // Декларативные GUI-панели дискового мода: `gui/*.json`
+                    // в папке мода. Ошибки нефатальны — мод продолжает жить.
+                    self.load_gui_files(idx);
+                }
                 Err(err) => self.record_failure(idx, &err, builtin)?,
             }
         }
         Ok(())
+    }
+
+    /// Авто-загрузка панелей из `<корень мода>/gui/*.json` (после `load`).
+    ///
+    /// Каждый файл — один объект [`ModPanel`] или массив панелей. Панель с
+    /// уже существующим id заменяется. Ошибка парсинга попадает в лог, но
+    /// не валит мод.
+    fn load_gui_files(&self, idx: usize) {
+        let Some(gui) = self.gui.as_ref() else {
+            return; // headless — некому рисовать
+        };
+        let Some(root) = self.mods[idx].root.as_ref() else {
+            return; // встроенный мод — панели регистрирует кодом
+        };
+        let dir = root.join("gui");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let mod_id = self.mods[idx].id.as_str();
+        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files {
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("[Mods] cannot read {}: {err}", path.display());
+                    continue;
+                }
+            };
+            match ModPanel::parse_list(&text) {
+                Ok(panels) => {
+                    for panel in panels {
+                        // `"open": true` — показать панель сразу (датамоды
+                        // без кода не могут открыть её сами).
+                        let open_now = panel.open;
+                        let panel_id = panel.id.clone();
+                        gui.upsert(mod_id, panel);
+                        if open_now {
+                            gui.open(mod_id, &panel_id);
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[Mods] invalid {}: {err}", path.display());
+                }
+            }
+        }
     }
 
     /// [`Mod::init`] для всех загруженных модов в порядке зависимостей.
@@ -365,6 +468,7 @@ impl ModRegistry {
             Rc::clone(&self.scheduler),
             Rc::clone(&self.events),
         )
+        .with_services(self.graphics.clone(), self.gui.clone())
     }
 
     /// Проверяет, что все зависимости мода в состоянии, удовлетворяющем `ok`.
@@ -408,10 +512,16 @@ impl ModRegistry {
         Ok(())
     }
 
-    /// Убирает системы и очередь событий выгруженного мода.
+    /// Убирает системы, очередь событий и ресурсы рендера/GUI выгруженного мода.
     fn release_mod(&mut self, id: &ModId) {
         self.scheduler.borrow_mut().remove_systems_of(id);
         self.events.borrow_mut().unsubscribe(id);
+        if let Some(gui) = self.gui.as_ref() {
+            gui.remove_mod(id.as_str());
+        }
+        if let Some(graphics) = self.graphics.as_ref() {
+            graphics.release_mod(id.as_str());
+        }
     }
 }
 

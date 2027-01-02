@@ -4,6 +4,7 @@
 // Р С—РЎР‚Р С‘ Р Р…Р ВµР С•Р В±РЎвЂ¦Р С•Р Т‘Р С‘Р СР С•РЎРѓРЎвЂљР С‘ Р СР С‘Р С–РЎР‚Р В°РЎвЂ Р С‘Р С‘ Р Р…Р В° ApplicationHandler Р В±РЎС“Р Т‘Р ВµРЎвЂљ Р Р…Р В° РЎРЊРЎвЂљР В°Р С—Р Вµ Р С•РЎв‚¬Р С‘Р В±Р С•Р С”.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,9 @@ use factoryzation_common::world::{
 };
 use factoryzation_engine::audio::AudioManager;
 use factoryzation_engine::diagnostics::{GpuProfiler, Profiler};
-use factoryzation_engine::modding::{ModLoader, ModRegistry};
+use factoryzation_engine::modding::{
+    ModLoader, ModRegistry, SharedModGraphics, SharedModGui,
+};
 use factoryzation_game::GameMod;
 use factoryzation_game::content::{
     Chat, GameMode, GameSettings, GameState, SaveHeader, SprayPatternSet, WorldSaveManager,
@@ -113,6 +116,11 @@ pub struct Game {
     /// Владеет общим ECS-планировщиком и шиной событий, которыми
     /// пользуется `WorldFacade`.
     pub(crate) mods: ModRegistry,
+    /// Очередь команд рендера модов. Создаётся **до** бутстрапа модов, чтобы
+    /// моды получили сервис уже в `load`/`init` (GPU-ресурсы заводит клиент).
+    pub(crate) mod_graphics: SharedModGraphics,
+    /// Реестр GUI-панелей модов (тот же жизненный цикл, что и `mods`).
+    pub(crate) mod_gui: SharedModGui,
     pub(crate) render_frame_open: bool,
 
     pub(crate) world: Option<Arc<VoxelWorld>>,
@@ -334,8 +342,10 @@ impl Default for Game {
 impl Game {
     /// Загрузка модов движка: встроенный игровой мод + дисковые моды из
     /// каталогов `mods/` (рядом с exe, в dist-rust, в текущей директории).
-    fn boot_mods() -> ModRegistry {
+    fn boot_mods(graphics: SharedModGraphics, gui: SharedModGui) -> ModRegistry {
         let mut loader = ModLoader::new();
+        // Сервисы рендера/GUI — до жизненного цикла модов.
+        loader.with_services(graphics, gui);
         // Игра — мод на движок: без него клиент не стартует (ошибка фатальна).
         loader.register(GameMod::new());
         loader.add_search_root("mods");
@@ -353,7 +363,9 @@ impl Game {
     }
 
     pub fn new(enable_profiler: bool) -> Self {
-        let mods = Self::boot_mods();
+        let mod_graphics: SharedModGraphics = Rc::new(factoryzation_engine::modding::ModGraphics::new());
+        let mod_gui: SharedModGui = Rc::new(factoryzation_engine::modding::ModGuiRegistry::new());
+        let mods = Self::boot_mods(Rc::clone(&mod_graphics), Rc::clone(&mod_gui));
         let mut game = Self {
             window: None,
             quit_requested: false,
@@ -373,6 +385,8 @@ impl Game {
             profiler: Profiler::new(),
             gpu_profiler: None,
             mods,
+            mod_graphics,
+            mod_gui,
             render_frame_open: false,
             world: None,
             applying_remote_block_change: false,
@@ -722,6 +736,7 @@ impl Game {
         match UiBridge::new(
             window,
             self.atlas_png_shared.clone(),
+            self.mods.roots(),
             size_w,
             size_h,
             true,

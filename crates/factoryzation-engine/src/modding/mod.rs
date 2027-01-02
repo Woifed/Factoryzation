@@ -36,6 +36,8 @@
 pub mod api;
 pub mod context;
 pub mod events;
+pub mod graphics;
+pub mod gui;
 pub mod loader;
 pub mod manifest;
 pub mod registry;
@@ -44,6 +46,11 @@ pub mod systems;
 pub use api::{DataMod, Mod};
 pub use context::ModContext;
 pub use events::{EventBus, ModEvent};
+pub use graphics::{
+    DrawCommand, DrawPayload, DrawSpec, GraphicsCommand, ModGraphics, ModUniforms, ModVertex,
+    RenderSpace, SharedModGraphics,
+};
+pub use gui::{ModGuiAction, ModGuiRegistry, ModPanel, ModWidget, SharedModGui};
 pub use loader::{MOD_CREATE_SYMBOL, MOD_MANIFEST_FILE, ModCreateFn, ModLoader};
 pub use manifest::{ModError, ModId, ModManifest, ModSide};
 pub use registry::{ModRegistry, ModState, verify_global_mods};

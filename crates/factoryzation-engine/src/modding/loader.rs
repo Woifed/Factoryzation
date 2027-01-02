@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use super::api::{DataMod, Mod};
+use super::graphics::SharedModGraphics;
+use super::gui::SharedModGui;
 use super::manifest::{ModError, ModManifest};
 use super::registry::ModRegistry;
 
@@ -39,11 +41,22 @@ pub const MOD_CREATE_SYMBOL: &[u8] = b"fz_mod_create";
 pub struct ModLoader {
     builtins: Vec<Box<dyn Mod>>,
     roots: Vec<PathBuf>,
+    /// Сервисы рендера/GUI — подключаются в реестр до жизненного цикла.
+    graphics: Option<SharedModGraphics>,
+    gui: Option<SharedModGui>,
 }
 
 impl ModLoader {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Подключает сервисы рендера/GUI, которые моды получат в контекстах
+    /// при `load`/`init` (вызывать до [`ModLoader::boot`]).
+    pub fn with_services(&mut self, graphics: SharedModGraphics, gui: SharedModGui) -> &mut Self {
+        self.graphics = Some(graphics);
+        self.gui = Some(gui);
+        self
     }
 
     /// Регистрирует встроенный мод (например — саму игру).
@@ -77,8 +90,17 @@ impl ModLoader {
     /// в [`ModRegistry::errors`] — такие моды помечаются `Failed`,
     /// а игра продолжает работу без них.
     pub fn boot(self) -> Result<ModRegistry, ModError> {
-        let Self { builtins, roots } = self;
+        let Self {
+            builtins,
+            roots,
+            graphics,
+            gui,
+        } = self;
         let mut registry = ModRegistry::new();
+        // Сервисы — до load_all: моды получают их в контекстах при load/init.
+        if let (Some(graphics), Some(gui)) = (graphics, gui) {
+            registry.set_services(graphics, gui);
+        }
 
         for module in builtins {
             registry.push(module, None, None, true)?;

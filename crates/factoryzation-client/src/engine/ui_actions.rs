@@ -193,6 +193,15 @@ pub fn build_ui_snapshot(game: &mut Game, include_meta: bool) -> String {
     let mut snapshot = json!({
         "screen": state,
         "inventory_open": mode.inventory_open(),
+        // Открытые панели модов (массив {mod, id, title, width, widgets}).
+        "mod_gui": game.mod_gui.snapshot(),
+        // UI-скрипты модов из манифестов: React подгружает их один раз.
+        "mod_ui_scripts": game
+            .mods
+            .ui_scripts()
+            .into_iter()
+            .map(|(id, path)| json!({ "mod": id, "url": format!("/mod/{id}/{path}") }))
+            .collect::<Vec<_>>(),
     });
     if include_meta {
         snapshot["meta"] = game.ui_meta.clone().unwrap_or(Value::Null);
@@ -426,6 +435,14 @@ pub(crate) fn handle_escape(game: &mut Game) {
         }
     }
 
+    // Escape в оверлее GUI модов закрывает все открытые панели; когда
+    // панелей не остаётся, auto-switch в `sync_ui` возвращает Playing.
+    if game.ui_mode() == UiMode::ModGui {
+        game.mod_gui.close_all();
+        game.ui_dirty = true;
+        return;
+    }
+
     game.send_ui_action(UiAction::Escape);
 }
 
@@ -461,6 +478,32 @@ fn apply_action(game: &mut Game, kind: &str, a: &Value) {
         }
         // ===================== Общие переходы =====================
         "escape" => handle_escape(game),
+        // Действие пользователя с панелью мода → моду (drain в его tick).
+        "mod_gui_action" => {
+            let Some(mod_id) = str_field(a, "mod") else {
+                return;
+            };
+            let Some(panel) = str_field(a, "panel") else {
+                return;
+            };
+            let Some(action) = str_field(a, "action") else {
+                return;
+            };
+            let value = a.get("value").cloned().unwrap_or(Value::Null);
+            game.mod_gui.push_action(mod_id, panel, action, value);
+            game.ui_dirty = true;
+        }
+        // Закрытие панели крестиком из React.
+        "mod_gui_close" => {
+            let Some(mod_id) = str_field(a, "mod") else {
+                return;
+            };
+            let Some(panel) = str_field(a, "panel") else {
+                return;
+            };
+            game.mod_gui.close(mod_id, panel);
+            game.ui_dirty = true;
+        }
         "play" | "open_world_select" => {
             if mode == UiMode::MainMenu {
                 if let Some(menu) = game.menu.as_mut() {
@@ -977,6 +1020,19 @@ pub fn sync_ui(game: &mut Game) {
 
     // WebView видим всегда: в меню/инвентаре/чате — на всё окно и с фокусом,
     // в геймплее — нижняя полоса HUD (хотбар/чат), ввод остаётся у winit.
+    //
+    // Панели модов переключают Playing ↔ ModGui по своему наличию: открытие
+    // первой панели уводит в оверлей, закрытие последней — возвращает назад.
+    if game.mod_gui.take_dirty() {
+        game.ui_dirty = true;
+    }
+    let any_mod_panel = game.mod_gui.any_open();
+    match game.ui_mode() {
+        UiMode::Playing if any_mod_panel => game.force_ui_mode(UiMode::ModGui),
+        UiMode::ModGui if !any_mod_panel => game.force_ui_mode(UiMode::Playing),
+        _ => {}
+    }
+
     let mode = game.ui_mode();
     let interactive = mode.is_interactive();
     let (win_w, win_h) = game.window_size();

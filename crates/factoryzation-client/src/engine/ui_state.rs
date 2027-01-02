@@ -22,6 +22,8 @@ pub(crate) enum UiMode {
     MultiplayerConnect,
     Mods,
     Playing,
+    /// Оверлей GUI-панелей модов поверх геймплея (см. `ModGuiRegistry`).
+    ModGui,
     Chat,
     Inventory,
     Paused,
@@ -37,7 +39,9 @@ impl UiMode {
             UiMode::CreateWorld => GameState::CreateWorld,
             UiMode::MultiplayerConnect => GameState::MultiplayerConnect,
             UiMode::Mods => GameState::Mods,
-            UiMode::Playing | UiMode::Chat | UiMode::Inventory => GameState::Playing,
+            UiMode::Playing | UiMode::Chat | UiMode::Inventory | UiMode::ModGui => {
+                GameState::Playing
+            }
             UiMode::Paused => GameState::Paused,
             UiMode::Settings => GameState::Settings,
         }
@@ -53,6 +57,7 @@ impl UiMode {
                 | UiMode::Inventory
                 | UiMode::Paused
                 | UiMode::Settings
+                | UiMode::ModGui
         )
     }
 
@@ -110,6 +115,7 @@ pub(crate) fn next_mode(from: UiMode, action: UiAction) -> Option<UiMode> {
         (WorldSelect | CreateWorld | MultiplayerConnect | Mods, Escape) => Some(MainMenu),
         (Playing, Escape | Pause) => Some(Paused),
         (Chat | Inventory | Paused, Escape) => Some(Playing),
+        (ModGui, Escape) => Some(Playing),
         (Settings, Escape) => Some(Paused),
 
         // Главное меню и навигация по экранам.
@@ -284,6 +290,15 @@ mod tests {
         assert_eq!(step(Playing, Escape), Some(Paused));
         assert_eq!(step(Settings, Escape), Some(Paused));
         assert_eq!(step(MainMenu, Escape), None);
+        // ModGui — оверлей над Playing: Escape возвращает в геймплей,
+        // геймплейные действия из него недопустимы (закрытие панелей —
+        // отдельное действие, оно гасит режим через auto-switch).
+        assert_eq!(step(ModGui, Escape), Some(Playing));
+        assert_eq!(step(ModGui, ToggleInventory), None);
+        assert_eq!(step(ModGui, OpenChat), None);
+        assert_eq!(step(ModGui, Pause), None);
+        assert_eq!(step(ModGui, Resume), None);
+        assert_eq!(step(Playing, Escape), Some(Paused));
     }
 
     #[test]

@@ -64,6 +64,46 @@ export interface MultiplayerView {
 
 export type ModSide = 'client' | 'server' | 'global';
 
+/** Виджет панели мода (зеркало `ModWidget` из движка, тег `type`). */
+export type ModWidget =
+  | { type: 'row'; children: ModWidget[] }
+  | { type: 'column'; children: ModWidget[] }
+  | { type: 'label'; text: string }
+  | { type: 'button'; text: string; action: string; disabled?: boolean }
+  | { type: 'checkbox'; label: string; checked?: boolean; action: string }
+  | {
+      type: 'slider';
+      label?: string;
+      min: number;
+      max: number;
+      value: number;
+      action: string;
+    }
+  | {
+      type: 'textfield';
+      placeholder?: string;
+      value?: string;
+      action: string;
+    }
+  | { type: 'progress'; value?: number; label?: string }
+  | { type: 'image'; src: string; width?: number | null; height?: number | null }
+  | { type: 'spacer'; size?: number };
+
+/** Открытая панель мода из `ModGuiRegistry::snapshot`. */
+export interface ModPanelView {
+  mod: string;
+  id: string;
+  title: string;
+  width?: number | null;
+  widgets: ModWidget[];
+}
+
+/** UI-скрипт из манифеста мода (`manifest.ui`). */
+export interface ModUiScript {
+  mod: string;
+  url: string;
+}
+
 export interface ModEntry {
   id: string;
   name: string;
@@ -153,6 +193,10 @@ export interface UiState {
   meta: UiMeta;
   viewport?: Viewport;
   hud?: HudView;
+  /** Открытые GUI-панели модов (оверлей поверх Playing). */
+  mod_gui?: ModPanelView[];
+  /** UI-скрипты модов — подгружаются один раз при первом снапшоте. */
+  mod_ui_scripts?: ModUiScript[];
   world_select?: WorldSelectView;
   create_world?: CreateWorldView;
   multiplayer?: MultiplayerView;

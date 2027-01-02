@@ -49,6 +49,7 @@ impl UiBridge {
     pub fn new(
         window: &Arc<Window>,
         atlas_png: AtlasPngShared,
+        mod_roots: std::collections::HashMap<String, std::path::PathBuf>,
         width: u32,
         height: u32,
         visible: bool,
@@ -64,10 +65,27 @@ impl UiBridge {
         };
 
         let protocol_atlas = atlas_png.clone();
+        // Корни модов канонизируются один раз: дальше — защита от path
+        // traversal (`../`) при чтении файлов мода.
+        let mod_roots: std::collections::HashMap<String, std::path::PathBuf> = mod_roots
+            .into_iter()
+            .filter_map(|(id, root)| root.canonicalize().ok().map(|r| (id, r)))
+            .collect();
         let custom_protocol = move |_id: wry::WebViewId<'_>,
                                     request: wry::http::Request<Vec<u8>>|
               -> Response<Cow<'static, [u8]>> {
             let path = request.uri().path();
+            // Файлы мода: `<корень мода>/<путь>` (JS-скрипты, картинки панелей).
+            if let Some(rest) = path.strip_prefix("/mod/") {
+                return match read_mod_file(&mod_roots, rest) {
+                    Some((bytes, mime)) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, mime)
+                        .body(Cow::Owned(bytes))
+                        .unwrap_or_else(|_| not_found()),
+                    None => not_found(),
+                };
+            }
             let response = match path {
                 "/" | "/index.html" => Some((INDEX_HTML, "text/html; charset=utf-8")),
                 "/assets/app.js" => Some((APP_JS, "text/javascript; charset=utf-8")),
@@ -320,4 +338,44 @@ fn not_found() -> Response<Cow<'static, [u8]>> {
         .header(CONTENT_TYPE, "text/plain")
         .body(Cow::Borrowed(b"Not found".as_slice()))
         .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"".as_slice())))
+}
+
+/// Читает файл мода по `rest = "<mod_id>/<путь>"`. `None` — мода нет, путь
+/// вне корня или файла нет (защита от path traversal).
+fn read_mod_file(
+    roots: &std::collections::HashMap<String, std::path::PathBuf>,
+    rest: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let (mod_id, file) = rest.split_once('/')?;
+    if file.is_empty() {
+        return None;
+    }
+    let root = roots.get(mod_id)?;
+    let candidate = root.join(file);
+    // Канонизация выявляет `../` и симлинки за пределами корня мода.
+    let canonical = candidate.canonicalize().ok()?;
+    if !canonical.starts_with(root) {
+        return None;
+    }
+    let bytes = std::fs::read(&canonical).ok()?;
+    let mime = mime_for(&canonical);
+    Some((bytes, mime))
+}
+
+/// Минимальный набор MIME-типов для файлов модов.
+fn mime_for(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "wgsl" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
 }

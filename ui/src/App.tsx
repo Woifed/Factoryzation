@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { send } from './ipc';
-import type { UiMeta, UiState } from './types';
+import type { ModPanelView, UiMeta, UiState } from './types';
 import { CreateWorld } from './screens/CreateWorld';
 import { Hud } from './screens/Hud';
 import { Inventory } from './screens/Inventory';
 import { MainMenu } from './screens/MainMenu';
+import { ModGui } from './ModGui';
 import { Mods } from './screens/Mods';
 import { MultiplayerConnect } from './screens/MultiplayerConnect';
 import { Pause } from './screens/Pause';
@@ -15,6 +16,22 @@ export function App() {
   const [state, setState] = useState<UiState | null>(null);
   const metaRef = useRef<UiMeta | null>(null);
   const hasStateRef = useRef(false);
+  const loadedScriptsRef = useRef<Set<string>>(new Set());
+
+  // UI-скрипты модов (manifest.ui) подгружаются один раз. Файлы отдаёт
+  // custom protocol по пути `/mod/<id>/<путь>`.
+  useEffect(() => {
+    for (const script of state?.mod_ui_scripts ?? []) {
+      const key = `${script.mod}:${script.url}`;
+      if (loadedScriptsRef.current.has(key)) continue;
+      loadedScriptsRef.current.add(key);
+      const el = document.createElement('script');
+      el.src = script.url;
+      el.async = false;
+      el.onerror = () => console.error('[FZ UI] mod script failed:', script.url);
+      document.head.appendChild(el);
+    }
+  }, [state?.mod_ui_scripts]);
 
   useEffect(() => {
     window.__FZ_SET_STATE__ = (json: string) => {
@@ -60,6 +77,8 @@ export function App() {
       // переключений состояний (пауза/инвентарь/чат).
       if (e.repeat) return;
       if (e.key === 'Escape') {
+        // Escape внутри полей ввода панелей модов — не закрывает панели.
+        if (e.target instanceof HTMLInputElement) return;
         e.preventDefault();
         send({ type: 'escape' });
         return;
@@ -92,10 +111,20 @@ export function App() {
   }
 
   switch (state.screen) {
-    case 'Playing':
-      return state.hud && state.viewport ? (
-        <Hud view={state.hud} meta={state.meta} viewport={state.viewport} />
-      ) : null;
+    case 'Playing': {
+      const hud =
+        state.hud && state.viewport ? (
+          <Hud view={state.hud} meta={state.meta} viewport={state.viewport} />
+        ) : null;
+      const panels: ModPanelView[] = state.mod_gui ?? [];
+      if (!hud && panels.length === 0) return null;
+      return (
+        <>
+          {hud}
+          {panels.length > 0 ? <ModGui panels={panels} /> : null}
+        </>
+      );
+    }
     case 'MainMenu':
       return <MainMenu />;
     case 'WorldSelect':

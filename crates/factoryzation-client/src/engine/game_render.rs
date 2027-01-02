@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use factoryzation_common::ecs::components::{
     CMoveInput, CPhysics, CDroppedItemRender, CPlayerScale, CVelocity,
@@ -27,6 +27,24 @@ use super::Game;
 const MESH_UPLOAD_BUDGET_MS: f64 = 3.0;
 
 impl Game {
+    /// Забирает команды рендера модов из очереди и готовит GPU-бэкенд кадра.
+    ///
+    /// `render == false` — только ресурсы: draw-списки сбрасываются, ничего
+    /// не выгружается (меню-кадр, где геометрия модов не рисуется).
+    fn prepare_mod_graphics(&self, renderer: &super::GlRenderer, world_view_proj: Mat4, render: bool) {
+        let size = renderer.surface_size();
+        self.mod_graphics.set_viewport(size.0, size.1);
+        let commands = self.mod_graphics.drain();
+        renderer.mod_render_mut().prepare(
+            renderer.device(),
+            renderer.queue(),
+            commands,
+            world_view_proj,
+            size,
+            render,
+        );
+    }
+
     pub(crate) fn on_render(&mut self, dt: f64) {
         if !self.initialized {
             return;
@@ -38,8 +56,11 @@ impl Game {
             return;
         };
         if !self.ui_mode().in_world() {
-            // Меню-экраны отрисовываются React в WebView; here только чистый фон.
+            // Меню-экраны рендерятся React в WebView; here только чистый фон.
             if let Some(mut frame) = renderer.begin_frame() {
+                // Моды в меню продолжают регистрировать текстуры/шейдеры,
+                // но их отрисовка не нужна — draw-списки сбрасываются.
+                self.prepare_mod_graphics(&renderer, Mat4::IDENTITY, false);
                 renderer.clear_surface(&mut frame);
                 renderer.finish_frame(frame);
             }
@@ -358,6 +379,9 @@ impl Game {
 
         // ===================== Подготовка данных surface-pass =====================
         let view_proj = matrices.projection * matrices.view;
+        // Команды рендера модов: ресурсы (текстуры/шейдеры/меши) + draw-списки
+        // кадра, отсортированные по слою и выгруженные в uniform/вершинный буферы.
+        self.prepare_mod_graphics(&renderer, view_proj, true);
         let atlas_columns = renderer.atlas_columns();
         let atlas_rows = renderer.atlas_rows();
         let eye_value = eye_pos.value;
@@ -458,6 +482,10 @@ impl Game {
         let mut preview_guard = renderer.block_preview_renderer();
         let player_guard = renderer.player_renderer();
         let afterimage_guard = renderer.afterimage_renderer();
+
+        // Бэкенд модов держится весь surface-pass: его ресурсы — часть
+        // lifetimes'а pass'а (вершинные/uniform-буферы, пайплайны, текстуры).
+        let mod_backend = renderer.mod_render_mut();
 
         if let Some(gpu) = gpu_opt.as_ref() {
             gpu.begin(&mut frame.encoder, "Gpu.SceneEntities");
@@ -643,6 +671,9 @@ impl Game {
             if let Some(portal) = portal_opt.as_deref_mut() {
                 portal.render(&mut pass, view_proj);
             }
+
+            // Мировая геометрия модов (3D, depth-test LessEqual + запись).
+            mod_backend.render_world(&mut pass);
         }
 
         // Оружие рисуется отдельным pass'ом с очисткой depth-буфера (как
@@ -708,6 +739,19 @@ impl Game {
         }
 
         renderer.hud_flush(&mut frame);
+
+        // Экранные квады модов поверх HUD, затем их текст — поверх квадов
+        // (текст идёт через шрифтовой рендерер HUD, слой не учитывается).
+        mod_backend.render_screen(&mut frame.encoder, &frame.view);
+        renderer.with_hud_text(|text| {
+            mod_backend.render_text(
+                renderer.device(),
+                renderer.queue(),
+                &mut frame.encoder,
+                &frame.view,
+                text,
+            );
+        });
 
         if let Some(gpu) = gpu_opt.as_ref() {
             gpu.end(&mut frame.encoder);

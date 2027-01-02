@@ -33,7 +33,8 @@ legacy-csharp/ старый C#-код (архив, не развивается)
 - У манифеста есть сторона `side` (`client`/`server`/`global`, по умолчанию
   `global`): глобальные моды сверяются в сетевом рукопожатии (`ModList`/`ModReject`
   в `MultiplayerPeer`), клиент с несовпадающим набором не подключается.
-- Игра — встроенный мод `factoryzation` (`factoryzation-game::GameMod`): в `init`
+- Игра — встроенный глобальный мод `factoryzation` («Базовый мод»,
+  `factoryzation-game::GameMod`): в `init`
   регистрирует ядроигровые ECS-системы (`ecs/core_systems.rs`) в общий
   `SystemScheduler`; внешние моды добавляют свои системы в тот же пайплайн
   (стадии PreUpdate/Update/PostUpdate, порядок внутри стадии — порядок регистрации).

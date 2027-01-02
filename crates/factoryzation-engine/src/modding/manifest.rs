@@ -207,6 +207,14 @@ pub struct ModManifest {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub entry: Option<String>,
+    /// Путь к UI-скрипту мода относительно корня (например `ui/main.js`).
+    ///
+    /// Скрипт подгружается React-интерфейсом через custom protocol
+    /// `fz://mod/<id>/<path>` и может вызывать `window.FZ.registerComponent`
+    /// для собственных виджетов панелей. Необязательно — панели полностью
+    /// декларативны (JSON в `gui/*.json`).
+    #[serde(default)]
+    pub ui: Option<String>,
     /// Роль мода; по умолчанию [`ModSide::Global`].
     #[serde(default)]
     pub side: ModSide,
@@ -222,8 +230,14 @@ impl ModManifest {
             author: String::new(),
             dependencies: Vec::new(),
             entry: None,
+            ui: None,
             side: ModSide::default(),
         }
+    }
+
+    pub fn with_ui(mut self, ui: impl Into<String>) -> Self {
+        self.ui = Some(ui.into());
+        self
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
