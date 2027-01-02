@@ -55,7 +55,10 @@ struct VsOut {
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     out.uv = in.pos * 0.5 + 0.5;
-    out.clip = vec4<f32>(in.pos, 0.9999, 1.0);
+    // Reversed-Z: «почему-то на бесконечности» = NDC z=-1 (дальняя
+    // плоскость). Пайплайн солнца: Compare::Always, depth не пишется,
+    // так что значение только для корректности, не для теста.
+    out.clip = vec4<f32>(in.pos, -0.9999, 1.0);
     return out;
 }
 

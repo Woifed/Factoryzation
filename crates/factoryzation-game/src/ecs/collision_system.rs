@@ -119,6 +119,23 @@ fn resolve_local(
         phys.is_force_crouching = false;
     }
 
+    let mut was_grounded = phys.is_grounded;
+
+    // Grounded hold: пока на земле без скорости вверх — гасим внизнаправленную
+    // скорость и удерживаем grounded. Без этого цикл «падение → пинок
+    // `block_top + 0.001` → снова свободное падение» тряслся: при микро-масштабе
+    // игрока (/scale set 0.01x) пинок 0.001 — это ~6% отступивания глаз над
+    // полом, и цикл (~0.15 c) виден как тряска из-за гравитации.
+    // ВАЖНО: гасим скорость ДО вычисления displacement — иначе шаг уже
+    // посчитан и позиция продолжает тонуть по 8e-5/кадр до следующего пинка.
+    let mut ground_hold = false;
+    if was_grounded && vel.y <= 0.0 {
+        ground_hold = has_solid_ground(pos, voxel_world, width, h0, up, h1);
+        if ground_hold {
+            vel.y = 0.0;
+        }
+    }
+
     let displacement = vel * dt;
     let max_step = width * 0.9;
     let max_disp = displacement.x.abs().max(displacement.y.abs()).max(displacement.z.abs());
@@ -128,8 +145,6 @@ fn resolve_local(
     }
 
     let step_disp = displacement / steps as f32;
-
-    let mut was_grounded = phys.is_grounded;
 
     // При приседании на земле не даём уйти с края блока (Minecraft-like
     // «sneak on edge»).
@@ -163,6 +178,12 @@ fn resolve_local(
             resolve_axis_collision(&mut pos, &mut vel, phys, voxel_world, 2, height, width, h0, up, h1);
         }
         was_grounded = phys.is_grounded;
+    }
+
+    // Probe подтвердил землю — удерживаем grounded, иначе при нулевой скорости
+    // коллизий нет и grounded будет мигать (а значит тряска вернётся).
+    if ground_hold {
+        phys.is_grounded = true;
     }
 
     (pos, vel)
@@ -788,3 +809,59 @@ impl IVec3 {
 /// Неиспользуемый в Rust-порте тег-фильтр — держим имя для сверки с C#.
 #[allow(dead_code)]
 fn _player_query_marker(_t: CPlayerTag, _b: BlockId) {}
+
+#[cfg(test)]
+mod tests {
+    use factoryzation_common::ecs::components::CArmor;
+
+    use super::*;
+    use crate::ecs::gravity_system;
+    use crate::world::world_generator::WorldGeneratorSettings;
+
+    /// Игрок 0.01x стоит на каменном полу (верх блока y=63 — на y=64):
+    /// позиция после усадки не должна дрожать (иначе виден цикл
+    /// «падение → пинок `block_top + 0.001` → снова падение»).
+    #[test]
+    fn micro_player_stands_still() {
+        let voxel_world = VoxelWorld::new_host(WorldGeneratorSettings {
+            seed: 12345,
+            ..Default::default()
+        });
+        for x in -8..=8 {
+            for z in -8..=8 {
+                voxel_world.set_block(x, 63, z, BlockId::Dustone);
+            }
+        }
+
+        let mut world = archetypes::World::new();
+        world.spawn((
+            CPosition {
+                value: Vec3::new(0.5, 64.0, 0.5),
+            },
+            CVelocity { value: Vec3::ZERO },
+            CPhysics::default(),
+            CMoveInput::default(),
+            CParkour::default(),
+            CArmor::default(),
+            CPlayerScale { value: 0.01 },
+            CGravity::default(),
+        ));
+
+        let dt = 1.0 / 60.0;
+        let mut ys = Vec::new();
+        for _ in 0..300 {
+            gravity_system::update(&mut world, dt, 1.0);
+            update(&mut world, dt, &voxel_world);
+            let mut q = world.query::<&CPosition>();
+            let (_, pos) = q.iter().next().unwrap();
+            ys.push(pos.value.y);
+        }
+
+        // После усадки (первые кадры — свободное падение) позиция замирает.
+        let tail = &ys[ys.len() - 120..];
+        let min = tail.iter().cloned().fold(f32::MAX, f32::min);
+        let max = tail.iter().cloned().fold(f32::MIN, f32::max);
+        println!("settled y range [{min}, {max}] (delta {})", max - min);
+        assert!(max - min < 1e-3, "shake: y range [{min}, {max}]");
+    }
+}

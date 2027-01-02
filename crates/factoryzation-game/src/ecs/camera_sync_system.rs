@@ -12,6 +12,11 @@ pub const EYE_HEIGHT: f32 = 1.62;
 pub const CROUCH_EYE_OFFSET: f32 = 0.4;
 pub const NEAR_PLANE: f32 = 0.1;
 pub const FAR_PLANE: f32 = 2000.0;
+/// Нижняя граница near-планы: при микро-масштабе игрока (`/scale set 0.01x`)
+/// глаза почти на полу, и фиксированный near=0.1 клипил ближайшие блоки.
+/// С reversed-Z точность глубины логарифмическая, поэтому почти любой
+/// маленький near безопасен для Depth32Float.
+const MIN_NEAR_PLANE: f32 = 0.0005;
 const SPRINT_FOV_BOOST: f32 = 10.0;
 const WALL_RUN_FOV_BOOST: f32 = 20.0;
 const FOV_LERP_SPEED: f32 = 14.0;
@@ -25,6 +30,9 @@ const AIM_FOV_MULTIPLIER: f32 = 0.8;
 static BASE_FOV_BITS: AtomicU32 = AtomicU32::new(70f32.to_bits());
 /// РђРєС‚РёРІРµРЅ Р»Рё РїСЂРёС†РµР» (ADS) вЂ” РІР»РёСЏРµС‚ РЅР° FOV.
 static AIM_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Текущая near-плана камеры (записывается `update`, читается рендером
+/// для реконструкции глубины в DOF-шейдере).
+static CAM_NEAR_BITS: AtomicU32 = AtomicU32::new(NEAR_PLANE.to_bits());
 
 pub fn base_fov() -> f32 {
     f32::from_bits(BASE_FOV_BITS.load(Ordering::Relaxed))
@@ -32,6 +40,14 @@ pub fn base_fov() -> f32 {
 
 pub fn set_base_fov(v: f32) {
     BASE_FOV_BITS.store(v.to_bits(), Ordering::Relaxed);
+}
+
+pub fn camera_near() -> f32 {
+    f32::from_bits(CAM_NEAR_BITS.load(Ordering::Relaxed))
+}
+
+pub fn set_camera_near(v: f32) {
+    CAM_NEAR_BITS.store(v.to_bits(), Ordering::Relaxed);
 }
 
 pub fn aim_active() -> bool {
@@ -120,11 +136,20 @@ pub fn update(world: &mut archetypes::World, dt: f32, aspect_ratio: f32) {
         );
 
         matrices.view = Mat4::look_at_rh(eye.value, eye.value + forward, up);
+        // Near-плана масштабируется вместе с игроком: при 0.01x глаза в ~1.6 см
+        // от пола, и фиксированный near=0.1 клипил все ближайшие блоки
+        // («смотреть сквозь блоки»). Reversed-Z: near/far намеренно переставлены
+        // — плоскости проходят в `perspective_rh` как (far, near), поэтому
+        // depth near→1.0, far→0.0, и Precision глубины не зависит от удаления.
+        // Потребители глубины (DOF-шейдер через `camera_near`, clear 0.0,
+        // Greater/Equal depth-compare) учётивают reversed-Z.
+        let near = (NEAR_PLANE * s).max(MIN_NEAR_PLANE);
+        set_camera_near(near);
         matrices.projection = Mat4::perspective_rh(
             matrices.current_fov.to_radians(),
             aspect_ratio,
-            NEAR_PLANE,
             FAR_PLANE,
+            near,
         );
     }
 }
@@ -211,6 +236,10 @@ impl CameraSyncSystem {
 
     pub fn eye_height() -> f32 {
         EYE_HEIGHT
+    }
+
+    pub fn camera_near() -> f32 {
+        camera_near()
     }
 
     pub fn base_fov() -> f32 {

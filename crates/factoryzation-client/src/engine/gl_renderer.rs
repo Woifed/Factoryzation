@@ -75,7 +75,9 @@ fn linear_depth(uv_gl: vec2<f32>) -> f32 {
     let coord = vec2<f32>(uv_gl.x, 1.0 - uv_gl.y);
     let z = textureSampleLevel(u_depth, u_depth_sampler, coord, 0.0);
     // wgpu depth в [0,1] (GL NDC z = 2*z - 1) -> та же линейная глубина.
-    return (u.near * u.far) / (u.far - z * (u.far - u.near));
+    // Reversed-Z: z=1.0 соответствует near-планы, z=0.0 — far-планы,
+    // поэтому реконструкция d = n*f / (n + z*(f - n)) (монотонна по z).
+    return (u.near * u.far) / (u.near + z * (u.far - u.near));
 }
 
 @fragment
@@ -287,7 +289,9 @@ impl GlRenderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: depth_write,
-                depth_compare: wgpu::CompareFunction::LessEqual,
+                // Reversed-Z: ближний фрагмент имеет больше depth-значения,
+                // поэтому сравнение инвертировано (LessEqual -> GreaterEqual).
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -987,7 +991,9 @@ impl GlRenderer {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: fbo.depth_view(),
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
+                            // Reversed-Z: far-плана = 0.0 (небо реконструируется
+                            // в «far» тем же DOF-шейдером, что и раньше).
+                            load: wgpu::LoadOp::Clear(0.0),
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -1062,7 +1068,9 @@ impl GlRenderer {
                 &fbo,
                 BlurParams {
                     rain_blur,
-                    near: 0.1,
+                    // True near камеры (реversed-Z, масштабируется вместе с
+                    // игроком) — реконструкция глубины обязана знать его.
+                    near: factoryzation_game::ecs::CameraSyncSystem::camera_near(),
                     far: 500.0,
                     time,
                     max_radius: 14.0,
